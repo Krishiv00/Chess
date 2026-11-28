@@ -174,7 +174,7 @@ Pick **Online** in New Game. The host gets a short game code, the guest types it
 
 * the game first looks for the host on the **local network**, so nothing else is needed to play at home (it works even with no internet)
 * otherwise it falls back to a small **relay** (`scripts/relay.py`, plain Python, no packages) that passes moves between the two players
-* the host chooses the colour, a custom starting FEN and whether the evaluation bar is shown to both players
+* the host chooses the color, a custom starting FEN and whether the evaluation bar is shown to both players
 * a dropped connection is given a minute to come back, after that the player who stayed wins
 
 Nothing from the other player is trusted blindly: every move is checked against the local legal moves, and a starting position is validated before the engine sees it.

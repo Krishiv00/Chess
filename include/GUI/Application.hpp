@@ -78,13 +78,22 @@ private:
     void startSearch(bool suggestion);
     void playBestMove();
     void toggleInspection();
-    void flipSideToMove();
     void offerDraw();
     void resign();
     void concludeIfOver();
     void endGame();
     void updateEvaluation();
-    void copyFen();
+    void restartEngineGame();
+    void startOfferTimer(float seconds);
+
+    [[nodiscard]]
+    bool canRematch() const noexcept;
+
+    [[nodiscard]]
+    bool engineAssist() const noexcept;
+
+    [[nodiscard]]
+    std::string buildPgn() const;
     void notify(std::string text, float seconds = 3.f);
 
     // Online
@@ -99,7 +108,7 @@ private:
     [[nodiscard]]
     bool evalBarVisible() const noexcept;
 
-    void startHosting(bool playAsBlack, const std::string& fen, bool evalBar);
+    void startHosting(const std::string& fen, bool evalBar, bool assist);
     void startJoining(const std::string& code);
     bool beginOnlineGame(bool playAsBlack, const std::string& fen);
     void leaveInspection();
@@ -132,6 +141,8 @@ private:
     void openNewGame();
     void openConfirm(std::string title, std::string text, std::string confirmLabel, std::function<void()> onConfirm);
     void openOnlineWait();
+    void openNotation();
+    void openWelcome();
 
     Game m_Game;
     EngineRunner m_Engine{m_Game.Board()};
@@ -146,7 +157,8 @@ private:
     float m_ConfigTimer{0.f};
 
     // Resources
-    sf::Font m_Font;
+    sf::Font m_UIFont;
+    sf::Font m_DisplayFont;
     sf::Texture m_IconTexture;
     sf::Texture m_PieceTexture;
     PieceSets m_PieceSets;
@@ -184,12 +196,18 @@ private:
     float m_MessageTimer{0.f};
 
     float m_DrawOfferTimer{0.f};
+    float m_OfferTotal{1.f};
+
+    std::string m_StartFen;
+    bool m_FirstRun{false};
 
     // what the new game dialog shows, lives as long as the app does
     GameMode m_NewGameMode{GameMode::Local};
     bool m_NewGameBlack{false};
     bool m_NewGameJoin{false};
     bool m_NewGameEval{true};
+    bool m_NewGameAssist{false};
+    std::string m_NewGameFen;
 
     // Online
     Net::Session m_Net;
@@ -197,6 +215,7 @@ private:
     bool m_NetHostBlack{false};
     bool m_NetBegun{false};
     bool m_NetEval{true};
+    bool m_NetAssist{false};
     std::string m_NetFen;
 
     enum class Rematch : uint8_t { None, Sent, Received };
@@ -208,7 +227,7 @@ private:
     const UI::Dialog* m_WaitDialog{nullptr};
     UI::Label* m_WaitCode{nullptr};
     UI::Label* m_WaitStatus{nullptr};
-    UI::Label* m_WaitInfo{nullptr};
+    UI::Header* m_WaitHeader{nullptr};
 
 public:
     Application();
@@ -223,6 +242,9 @@ public:
 
     void Update(float deltaTime, sf::Vector2i mousePosition);
     void Render(sf::RenderTarget& target, sf::Vector2i mousePosition) const;
+
+    [[nodiscard]]
+    UI::CursorKind CursorAt(sf::Vector2i position) const;
 
     [[nodiscard]]
     bool HandleKeyPressed(sf::Keyboard::Scancode key, bool control);

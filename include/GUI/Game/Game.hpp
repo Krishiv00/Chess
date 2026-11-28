@@ -75,7 +75,6 @@ public:
     bool Reset(const std::string& fen = Chess::DefaultFEN);
 
     void DoMove(Chess::Move move);
-    void FlipSideToMove();
 
     void Resign(Chess::PieceColor loser);
     void Abandon(Chess::PieceColor loser);

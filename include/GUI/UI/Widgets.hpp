@@ -28,6 +28,14 @@ namespace Utils {
         sf::Vector2f size
     );
 
+    void RenderGradient(
+        sf::RenderTarget& target,
+        sf::Color top,
+        sf::Color bottom,
+        sf::Vector2f position,
+        sf::Vector2f size
+    );
+
     void RenderRoundedRect(
         sf::RenderTarget& target,
         sf::Color color,

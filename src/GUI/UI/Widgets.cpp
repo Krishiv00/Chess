@@ -74,6 +74,19 @@ void Utils::RenderQuad(sf::RenderTarget& target, sf::Color color, sf::Vector2f p
     target.draw(vertices, 4, sf::PrimitiveType::TriangleStrip);
 }
 
+void Utils::RenderGradient(
+    sf::RenderTarget& target, sf::Color top, sf::Color bottom, sf::Vector2f position, sf::Vector2f size
+) {
+    const sf::Vertex vertices[] = {
+        sf::Vertex(position, top),
+        sf::Vertex(sf::Vector2f(position.x + size.x, position.y), top),
+        sf::Vertex(sf::Vector2f(position.x, position.y + size.y), bottom),
+        sf::Vertex(position + size, bottom)
+    };
+
+    target.draw(vertices, 4, sf::PrimitiveType::TriangleStrip);
+}
+
 void Utils::RenderRoundedRect(
     sf::RenderTarget& target, sf::Color color, sf::Vector2f position, sf::Vector2f size, float radius
 ) {

@@ -821,16 +821,16 @@ static void RegisterTests() {
         return b.HasInsufficientMaterial();
     });
 
-    // K+B vs K+B same colour - bishops on same colour squares, both light
-    RegisterTest("Draw: Insufficient K+B vs K+B same colour squares", []() {
+    // K+B vs K+B same color - bishops on same color squares, both light
+    RegisterTest("Draw: Insufficient K+B vs K+B same color squares", []() {
         Chess::Board b;
         load(b, "2b1k3/8/8/8/8/8/8/4KB2 w - - 0 1");
         return b.HasInsufficientMaterial();
     });
 
-    // K+B vs K+B different colour squares - one light, one dark -> NOT a draw.
+    // K+B vs K+B different color squares - one light, one dark -> NOT a draw.
     // White bishop on f1 (light), black bishop on d8 (dark: rank 0, file 3 -> (0+3)%2=1 -> dark).
-    RegisterTest("Draw: Sufficient K+B vs K+B different colour squares", []() {
+    RegisterTest("Draw: Sufficient K+B vs K+B different color squares", []() {
         Chess::Board b;
         load(b, "3bk3/8/8/8/8/8/8/4KB2 w - - 0 1");
         return !b.HasInsufficientMaterial();
@@ -961,7 +961,7 @@ static void RegisterTests() {
     );
 
     // =======================================================================
-    // Incremental state (material / PST / phase / colour occupancy) sanity.
+    // Incremental state (material / PST / phase / color occupancy) sanity.
     // =======================================================================
 
     RegisterTest("Incremental: survives a normal move + undo-by-copy", []() {

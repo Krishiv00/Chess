@@ -696,11 +696,11 @@ void Net::Session::lostPeer(const std::string& reason) {
     }
 }
 
-void Net::Session::Send(EventType type, const std::string& text, bool flag, bool option) {
+void Net::Session::Send(EventType type, const std::string& text, bool flag, bool option, bool assist) {
     if (!Connected()) return;
 
     switch (type) {
-    case EventType::Start: if (IsFenText(text)) m_Peer.Send(std::string("START ") + (flag ? "w " : "b ") + (option ? "1 " : "0 ") + text); break;
+    case EventType::Start: if (IsFenText(text)) m_Peer.Send(std::string("START ") + (flag ? "w " : "b ") + static_cast<char>('0' + (option ? 1 : 0) + (assist ? 2 : 0)) + " " + text); break;
     case EventType::Move: if (IsMoveToken(text)) m_Peer.Send("MOVE " + text); break;
     case EventType::Resign: m_Peer.Send("RESIGN"); break;
     case EventType::DrawOffer: m_Peer.Send("DRAW"); break;
@@ -1020,9 +1020,10 @@ void Net::Session::handleLine(const std::string& line) {
             m_PeerName = CleanName(argument.substr(second + 1));
         }
     } else if (command == "START") {
-        if (argument.size() > 4 && argument[1] == ' ' && (argument[0] == 'w' || argument[0] == 'b') && argument[2] >= '0' && argument[2] <= '1' && argument[3] == ' ' && IsFenText(argument.substr(4))) {
+        if (argument.size() > 4 && argument[1] == ' ' && (argument[0] == 'w' || argument[0] == 'b') && argument[2] >= '0' && argument[2] <= '3' && argument[3] == ' ' && IsFenText(argument.substr(4))) {
             queue(EventType::Start, argument.substr(4), argument[0] == 'w');
-            m_Events.back().Option = argument[2] == '1';
+            m_Events.back().Option = (argument[2] - '0') & 1;
+            m_Events.back().Assist = (argument[2] - '0') & 2;
         }
     } else if (command == "MOVE") {
         if (IsMoveToken(argument)) queue(EventType::Move, argument);
@@ -1075,17 +1076,17 @@ std::string Net::Session::Status() const {
     }
 }
 
-std::string Net::Session::RelayInfo() const {
-    if (m_State != State::Hosting && m_State != State::Joining) return {};
+Net::Session::Link Net::Session::GetLink() const {
+    switch (m_State) {
+    case State::Closed: return Link::Error;
+    case State::Connected: return Link::Connected;
+    case State::Hosting:
+    case State::Joining:
+        if (!m_RelayEnabled) return Link::Connected;
+        if (!m_Relay) return Link::Connecting;
+        if (m_Relay->Failing()) return Link::Error;
 
-    if (!m_RelayEnabled) return "Local network only";
-    if (!m_Relay) return m_State == State::Hosting ? "Online server: starting..." : std::string();
-    if (m_Relay->Failing()) {
-        if (const int status = m_Relay->LastStatus(); status >= 300 && status < 1000) return "Online server: unexpected reply (HTTP " + std::to_string(status) + "), trying again...";
-
-        return "Online server: not reachable, trying again...";
+        return m_Relay->Reached() ? Link::Connected : Link::Connecting;
+    default: return Link::Connecting;
     }
-    if (!m_Relay->Reached()) return "Online server: connecting, it may take a moment to wake up...";
-
-    return "Online server: connected";
 }

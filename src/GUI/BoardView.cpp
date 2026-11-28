@@ -9,8 +9,27 @@ namespace {
     constexpr float GameOverFadeIn = 0.45f;
     constexpr std::size_t GameOverParticles = 150;
 
+    constexpr float VersusIn = 0.70f;
+    constexpr float VersusHold = 1.60f;
+    constexpr float VersusOut = 0.70f;
+    constexpr float VersusTotal = VersusIn + VersusHold + VersusOut;
+
+    sf::Color ToneColor(const UI::Context& ctx, BannerTone tone) {
+        switch (tone) {
+        case BannerTone::Win: return ctx.Pal.Accent;
+        case BannerTone::Loss: return ctx.Pal.StatusError;
+        case BannerTone::Draw: return sf::Color(148, 163, 184);
+        default: return ctx.Pal.Accent;
+        }
+    }
+
     float Smooth(float t) {
         return t * t * (3.f - 2.f * t);
+    }
+
+    float Smoother(float t) {
+        t = std::clamp(t, 0.f, 1.f);
+        return t * t * t * (t * (t * 6.f - 15.f) + 10.f);
     }
 
     sf::Vector2f Normalized(sf::Vector2f v, float length) {
@@ -96,6 +115,7 @@ void BoardView::NewGame() {
     m_Animations.clear();
     m_IllegalTimer = 0.f;
     m_GameOverTimer = 0.f;
+    m_VersusTimer = 0.f;
     m_Particles.RemoveAll();
     m_DragTilt = 0.f;
 }
@@ -141,7 +161,15 @@ void BoardView::AnimateMove(Chess::Move move, bool animate) {
     if (animate) m_Animations.emplace_back(move.StartingSquare, move.TargetSquare);
 }
 
-void BoardView::ShowGameOver(std::string title, std::string subtitle, bool confetti) {
+void BoardView::ShowVersus(std::string top, std::string bottom) {
+    m_VersusTop = std::move(top);
+    m_VersusBottom = std::move(bottom);
+    m_VersusTimer = 0.0001f;
+}
+
+void BoardView::ShowGameOver(BannerTone tone, std::string title, std::string subtitle, bool confetti) {
+    m_VersusTimer = 0.f;
+    m_GameOverTone = tone;
     m_GameOverTitle = std::move(title);
     m_GameOverSubtitle = std::move(subtitle);
     m_GameOverTimer = 0.0001f;
@@ -163,6 +191,12 @@ void BoardView::Update(float deltaTime) {
 
     if (m_GameOverTimer > 0.f) m_GameOverTimer += deltaTime;
 
+    if (m_VersusTimer > 0.f) {
+        m_VersusTimer += deltaTime;
+
+        if (m_VersusTimer >= VersusTotal) m_VersusTimer = 0.f;
+    }
+
     if (m_IllegalTimer > 0.f) m_IllegalTimer = std::max(0.f, m_IllegalTimer - deltaTime);
 
     m_Particles.Update(deltaTime);
@@ -173,13 +207,37 @@ void BoardView::Update(float deltaTime) {
 
 #pragma region Input
 
-void BoardView::select(int idx) {
-    if (!m_Interactive) return;
+bool BoardView::canGrab(int idx) const {
+    return m_Interactive && (m_Game.Board().GetOccupancyMap(m_Game.SideToMove()) & Chess::IndexToMask(idx));
+}
 
-    if (m_Game.Board().GetOccupancyMap(m_Game.SideToMove()) & Chess::IndexToMask(idx)) {
-        m_Selected = static_cast<uint8_t>(idx);
-        m_LegalMoves = m_Game.Board().GetLegalMoves(idx);
+void BoardView::select(int idx) {
+    if (!canGrab(idx)) return;
+
+    m_Selected = static_cast<uint8_t>(idx);
+    m_LegalMoves = m_Game.Board().GetLegalMoves(idx);
+}
+
+UI::CursorKind BoardView::CursorAt(sf::Vector2i position) const {
+    if (m_PromotionActive) return hitTestPromotionMenu(position) ? UI::CursorKind::Hand : UI::CursorKind::Arrow;
+
+    const std::optional<int> idx = squareAt(position);
+
+    if (idx) {
+        if (hasSelection() && sf::Mouse::isButtonPressed(sf::Mouse::Button::Left)) return UI::CursorKind::Grabbing;
+        if (canGrab(*idx)) return UI::CursorKind::Grab;
+
+        if (hasSelection()) {
+            const Chess::Move probe(m_Selected, static_cast<uint8_t>(*idx));
+
+            if (std::find(m_LegalMoves.begin(), m_LegalMoves.end(), probe) != m_LegalMoves.end()) return UI::CursorKind::Hand;
+        }
     }
+
+    if (m_VersusTimer > 0.f && m_Interactive) return UI::CursorKind::Hand;
+    if (m_GameOverTimer > GameOverFadeIn && m_Particles.GetParticles().empty()) return UI::CursorKind::Hand;
+
+    return UI::CursorKind::Arrow;
 }
 
 void BoardView::clearSelection() {
@@ -264,6 +322,9 @@ int BoardView::hitTestPromotionMenu(sf::Vector2i position) const noexcept {
 
 void BoardView::HandlePressed(sf::Mouse::Button button, sf::Vector2i position) {
     if (button == sf::Mouse::Button::Left) {
+        // the side to move clicking removes the banner instantly
+        if (m_Interactive) m_VersusTimer = 0.f;
+
         if (m_PromotionActive) {
             if (const int hit = hitTestPromotionMenu(position)) {
                 commitPromotion(Chess::PromotionFlags[hit - 1]);
@@ -382,7 +443,7 @@ void BoardView::renderBoard(const UI::Painter& painter) const {
 
     if (!m_ShowCoordinates) return;
 
-    if (m_CoordinatesDirty) rebuildCoordinates(*painter.Ctx.Font);
+    if (m_CoordinatesDirty) rebuildCoordinates(*painter.Ctx.UIFont);
 
     for (const sf::Text& text : m_Coordinates) target.draw(text);
 }
@@ -408,7 +469,7 @@ void BoardView::appendPiece(std::vector<sf::Vertex>& out, Chess::Piece piece, fl
             const float dy = point.y - cy;
 
             point = sf::Vector2f(cx + dx * cosA - dy * sinA, cy + dx * sinA + dy * cosA);
-        };
+            };
 
         rotate(topLeft);
         rotate(topRight);
@@ -492,7 +553,7 @@ void BoardView::renderHighlights(const UI::Painter& painter, sf::Vector2i mouse)
         if (m_Markers & Chess::IndexToMask(square)) return;
 
         Utils::RenderQuad(target, color, squarePosition(square), squareSize);
-    };
+        };
 
     for (uint64_t remaining = m_Markers; remaining; remaining &= remaining - 1) {
         m_Theme->RenderMarker(target, squarePosition(Chess::MaskToIndex(remaining)), m_Square);
@@ -693,14 +754,12 @@ void BoardView::renderGameOver(const UI::Painter& painter) const {
 
     Utils::RenderQuad(target, Utils::ConvertAlpha(ctx.Pal.Scrim, eased), m_Origin, {boardSize, boardSize});
 
-    m_Particles.Render(target, m_Theme->GetParticles(), eased);
-
-    const unsigned int titleSize = static_cast<unsigned int>(m_Square * 0.55f);
+    const unsigned int titleSize = static_cast<unsigned int>(m_Square * 0.85f);
     const unsigned int subSize = static_cast<unsigned int>(m_Square * 0.22f);
 
-    const float titleWidth = ctx.TextWidth(m_GameOverTitle, titleSize, true);
+    const float titleWidth = ctx.DisplayWidth(m_GameOverTitle, titleSize);
     const float subWidth = ctx.TextWidth(m_GameOverSubtitle, subSize);
-    const float titleHeight = ctx.CapMetrics(titleSize, true).second;
+    const float titleHeight = ctx.DisplayCapMetrics(titleSize).second;
     const float subHeight = ctx.CapMetrics(subSize, false).second;
 
     const float padH = m_Square * 0.60f;
@@ -716,21 +775,115 @@ void BoardView::renderGameOver(const UI::Painter& painter) const {
 
     Utils::RenderRoundedQuad(target, Utils::ConvertAlpha(ctx.Pal.Panel, eased), cardPosition, {cardWidth, cardHeight}, 0.1f);
 
-    // separator in the accent colour
+    // separator in the color of the outcome
     const float lineWidth = cardWidth * 0.5f;
     const float lineY = cardPosition.y + padV + titleHeight + gap * 0.5f;
 
-    Utils::RenderQuad(target, Utils::ConvertAlpha(ctx.Pal.Accent, eased), {center.x - lineWidth * 0.5f, lineY}, {lineWidth, 2.f});
+    Utils::RenderQuad(target, Utils::ConvertAlpha(ToneColor(ctx, m_GameOverTone), eased), {center.x - lineWidth * 0.5f, lineY}, {lineWidth, 2.f});
 
-    painter.Text(
+    painter.Display(
         m_GameOverTitle, sf::FloatRect({cardPosition.x, cardPosition.y + padV}, {cardWidth, titleHeight}),
-        titleSize, Utils::ConvertAlpha(ctx.Pal.Text, eased), UI::Align::Center, true
+        titleSize, Utils::ConvertAlpha(ctx.Pal.Text, eased), UI::Align::Center
     );
 
     painter.Text(
         m_GameOverSubtitle, sf::FloatRect({cardPosition.x, cardPosition.y + padV + titleHeight + gap}, {cardWidth, subHeight}),
         subSize, Utils::ConvertAlpha(ctx.Pal.TextDim, eased), UI::Align::Center
     );
+
+    // confetti falls in front of the card
+    m_Particles.Render(target, m_Theme->GetParticles(), eased);
+}
+
+void BoardView::renderVersus(const UI::Painter& painter) const {
+    sf::RenderTarget& target = painter.Target;
+    const UI::Context& ctx = painter.Ctx;
+
+    float eased = 1.f;
+
+    if (m_VersusTimer < VersusIn) eased = Smoother(m_VersusTimer / VersusIn);
+    else if (m_VersusTimer > VersusIn + VersusHold) eased = 1.f - Smoother((m_VersusTimer - VersusIn - VersusHold) / VersusOut);
+
+    if (eased <= 0.f) return;
+
+    const float boardSize = Chess::Files * m_Square;
+    const float middle = m_Origin.y + boardSize * 0.5f;
+    const float halfHeight = boardSize * 0.5f;
+
+    const float topY = middle - halfHeight - (1.f - eased) * (boardSize * 0.5f);
+    const float bottomY = middle + (1.f - eased) * (boardSize * 0.5f);
+
+    const sf::Color band = Utils::ConvertAlpha(sf::Color(16, 15, 14, 205), eased);
+
+    const float left = std::floor(m_Origin.x);
+    const float width = std::ceil(m_Origin.x + boardSize) - left;
+
+    const float topStart = std::floor(topY - 0.01f);
+    const float topEnd = std::round(topY + halfHeight);
+    const float bottomStart = std::round(bottomY);
+    const float bottomEnd = std::ceil(bottomY + halfHeight + 0.01f);
+
+    Utils::RenderQuad(target, band, {left, topStart}, {width, topEnd - topStart});
+    Utils::RenderQuad(target, band, {left, bottomStart}, {width, bottomEnd - bottomStart});
+
+    const float pop = 0.88f + 0.12f * eased;
+
+    const auto fitted = [&](const std::string& name) {
+        unsigned int size = static_cast<unsigned int>(boardSize * 0.085f * pop);
+        const float maxWidth = boardSize * 0.66f;
+        const float measured = ctx.DisplayWidth(name, size);
+
+        if (measured > maxWidth) size = std::max(8u, static_cast<unsigned int>(static_cast<float>(size) * maxWidth / measured));
+
+        return size;
+    };
+
+    const unsigned int topSize = fitted(m_VersusTop), bottomSize = fitted(m_VersusBottom);
+    const unsigned int vsSize = std::max(8u, static_cast<unsigned int>(boardSize * 0.04f * pop));
+
+    const float topCap = ctx.DisplayCapMetrics(topSize).second;
+    const float bottomCap = ctx.DisplayCapMetrics(bottomSize).second;
+    const float vsCap = ctx.DisplayCapMetrics(vsSize).second;
+    const float vsWidth = ctx.DisplayWidth("VS", vsSize);
+
+    const float padH = boardSize * 0.06f * pop;
+    const float padV = boardSize * 0.04f * pop;
+    const float gap = boardSize * 0.03f * pop;
+
+    const float contentWidth = std::max({ctx.DisplayWidth(m_VersusTop, topSize), ctx.DisplayWidth(m_VersusBottom, bottomSize), boardSize * 0.36f * pop});
+    const sf::Vector2f card(contentWidth + padH * 2.f, topCap + bottomCap + vsCap + gap * 2.f + padV * 2.f);
+    const sf::Vector2f cardPosition(m_Origin.x + (boardSize - card.x) * 0.5f, middle - card.y * 0.5f);
+
+    const float stroke = std::max(2.f, std::round(m_Square * 0.03f));
+    const float border = std::max(1.f, std::round(m_Square * 0.02f));
+
+    Utils::RenderRoundedQuad(target, Utils::ConvertAlpha(ctx.Pal.Border, eased), cardPosition - sf::Vector2f(border, border), card + sf::Vector2f(border, border) * 2.f, 0.1f);
+    Utils::RenderRoundedQuad(target, Utils::ConvertAlpha(ctx.Pal.Panel, eased), cardPosition, card, 0.1f);
+
+    const float topY0 = cardPosition.y + padV;
+    const float vsY = topY0 + topCap + gap;
+    const float bottomY0 = vsY + vsCap + gap;
+
+    painter.Display(
+        m_VersusTop, sf::FloatRect({cardPosition.x, topY0}, {card.x, topCap}),
+        topSize, Utils::ConvertAlpha(ctx.Pal.Text, eased), UI::Align::Center
+    );
+
+    painter.Display(
+        m_VersusBottom, sf::FloatRect({cardPosition.x, bottomY0}, {card.x, bottomCap}),
+        bottomSize, Utils::ConvertAlpha(ctx.Pal.Text, eased), UI::Align::Center
+    );
+
+    const sf::Color accent = Utils::ConvertAlpha(ctx.Pal.Accent, eased);
+    const float center = m_Origin.x + boardSize * 0.5f;
+    const float lineY = std::round(vsY + vsCap * 0.5f - stroke * 0.5f);
+    const float lineGap = boardSize * 0.025f * pop;
+    const float lineLength = contentWidth * 0.5f - vsWidth * 0.5f - lineGap;
+
+    Utils::RenderQuad(target, accent, {center - vsWidth * 0.5f - lineGap - lineLength, lineY}, {lineLength, stroke});
+    Utils::RenderQuad(target, accent, {center + vsWidth * 0.5f + lineGap, lineY}, {lineLength, stroke});
+
+    painter.Display("VS", sf::FloatRect({cardPosition.x, vsY}, {card.x, vsCap}), vsSize, accent, UI::Align::Center);
 }
 
 void BoardView::Render(const UI::Painter& painter, sf::Vector2i mouse) const {
@@ -761,6 +914,8 @@ void BoardView::Render(const UI::Painter& painter, sf::Vector2i mouse) const {
             static_cast<float>(mouse.x) - m_Square * 0.5f, static_cast<float>(mouse.y) - m_Square * 0.5f, m_DragTilt
         );
     }
+
+    if (m_VersusTimer > 0.f) renderVersus(painter);
 
     if (m_GameOverTimer > 0.f) renderGameOver(painter);
 

@@ -5,7 +5,9 @@
 #include <cctype>
 #include <charconv>
 #include <cmath>
+#include <ctime>
 #include <iostream>
+#include <random>
 
 #include "GUI/Game/Game.hpp"
 
@@ -14,6 +16,24 @@
 namespace {
     // unanswered draw offers lapse after this long
     constexpr float DrawOfferDuration = 10.f;
+
+    int Material(const Chess::Board& board, Chess::PieceColor color) {
+        constexpr uint8_t Values[] = {1, 3, 3, 5, 9, 0};
+
+        const uint64_t pieces = board.GetOccupancyMap(color);
+
+        int total = 0;
+
+        for (int square = 0; square < Chess::NullPos; ++square) {
+            if (pieces & Chess::IndexToMask(square)) total += Values[static_cast<int>(board.GetPieceAt(square).Type)];
+        }
+
+        return total;
+    }
+
+    std::string FormatMaterial(int difference) {
+        return difference == 0 ? std::string() : (difference > 0 ? "+" : "") + std::to_string(difference);
+    }
 
     // "neo-wood" -> "Neo Wood"
     std::string DisplayName(const std::string& id) {
@@ -35,21 +55,34 @@ namespace {
         return color == Chess::PieceColor::White ? "White" : "Black";
     }
 
-    std::pair<std::string, std::string> DescribeResult(const Game& game) {
-        const std::string winner = game.Winner() ? ColorName(*game.Winner()) : "";
-        const std::string loser = game.Winner() ? ColorName(Chess::InvertColor(*game.Winner())) : "";
+    struct Outcome {
+        BannerTone Tone{BannerTone::Neutral};
+        std::string Title;
+        std::string Subtitle;
+    };
+
+    Outcome DescribeResult(const Game& game, std::optional<Chess::PieceColor> viewer) {
+        const std::optional<Chess::PieceColor> winner = game.Winner();
+
+        std::string reason;
 
         switch (game.Result()) {
-        case GameResult::Checkmate: return {"CHECKMATE", winner + " wins."};
-        case GameResult::Stalemate: return {"STALEMATE", "No legal moves - it's a draw."};
-        case GameResult::DrawFiftyMove: return {"DRAW", "50-move rule."};
-        case GameResult::DrawRepetition: return {"DRAW", "Threefold repetition."};
-        case GameResult::DrawInsufficient: return {"DRAW", "Insufficient material."};
-        case GameResult::DrawAgreement: return {"DRAW", "Agreed by both players."};
-        case GameResult::Resignation: return {"RESIGNED", loser + " resigned. " + winner + " wins."};
-        case GameResult::Abandoned: return {"OPPONENT LEFT", loser + " disconnected. " + winner + " wins."};
+        case GameResult::Checkmate: reason = "By checkmate"; break;
+        case GameResult::Stalemate: reason = "Stalemate"; break;
+        case GameResult::DrawFiftyMove: reason = "Fifty-move rule"; break;
+        case GameResult::DrawRepetition: reason = "Threefold repetition"; break;
+        case GameResult::DrawInsufficient: reason = "Insufficient material"; break;
+        case GameResult::DrawAgreement: reason = "Draw by agreement"; break;
+        case GameResult::Resignation: reason = winner && viewer ? (*winner == *viewer ? "Opponent resigned" : "You resigned") : "By resignation"; break;
+        case GameResult::Abandoned: reason = "Opponent left the game"; break;
         default: return {};
         }
+
+        if (!winner) return {BannerTone::Draw, "DRAW", reason};
+
+        if (!viewer) return {BannerTone::Neutral, std::string(ColorName(*winner)) + " WINS", reason};
+
+        return *winner == *viewer ? Outcome{BannerTone::Win, "YOU WIN", reason} : Outcome{BannerTone::Loss, "YOU LOSE", reason};
     }
 }
 
@@ -125,6 +158,7 @@ namespace Panel {
             std::string Name;
             std::string Subtitle;
             std::string Avatar;
+            std::string Material;
             sf::Color AvatarFill;
             sf::Color AvatarInk;
             bool Turn{false};
@@ -152,8 +186,13 @@ namespace Panel {
 
             painter.Round(avatar, m_Data.AvatarFill, m_Ctx.Px(6.f));
 
-            // the side to move gets an accent ring
-            if (m_Data.Turn) painter.Ring(avatar, pal.Accent, m_Ctx.Px(6.f), m_Ctx.Px(2.f));
+            // the side to move gets an accent ring around the avatar
+            if (m_Data.Turn) {
+                const float outset = m_Ctx.Px(3.f);
+                const sf::FloatRect ring({avatar.position.x - outset, avatar.position.y - outset}, {avatar.size.x + 2.f * outset, avatar.size.y + 2.f * outset});
+
+                painter.Ring(ring, pal.Accent, m_Ctx.Px(9.f), m_Ctx.Px(2.f));
+            }
 
             painter.Text(m_Data.Avatar, avatar, m_Ctx.FontPx(13.f), m_Data.AvatarInk, UI::Align::Center, true);
 
@@ -161,7 +200,19 @@ namespace Panel {
             const float clockWidth = m_Ctx.Px(84.f);
             const float textWidth = m_Rect.size.x - m_Ctx.Px(56.f) - clockWidth - m_Ctx.Px(8.f);
 
-            painter.Text(m_Data.Name, sf::FloatRect({textX, y + h * 0.1f}, {textWidth, h * 0.42f}), m_Ctx.FontPx(15.f), pal.Text, UI::Align::Left, true);
+            const unsigned int nameSize = m_Ctx.FontPx(15.f), materialSize = m_Ctx.FontPx(12.5f);
+            const float materialWidth = m_Data.Material.empty() ? 0.f : m_Ctx.TextWidth(m_Data.Material, materialSize, true) + m_Ctx.Px(8.f);
+
+            const std::string name = m_Ctx.Fit(m_Data.Name, nameSize, textWidth - materialWidth, true);
+            const sf::FloatRect nameBox({textX, y + h * 0.1f}, {textWidth, h * 0.42f});
+
+            painter.Text(name, nameBox, nameSize, pal.Text, UI::Align::Left, true);
+
+            if (!m_Data.Material.empty()) {
+                const float offset = m_Ctx.TextWidth(name, nameSize, true) + m_Ctx.Px(8.f);
+
+                painter.Text(m_Data.Material, sf::FloatRect({textX + offset, nameBox.position.y}, {materialWidth, nameBox.size.y}), materialSize, pal.TextDim, UI::Align::Left, true);
+            }
 
             painter.Text(
                 m_Ctx.Fit(m_Data.Subtitle, m_Ctx.FontPx(12.f), textWidth), sf::FloatRect({textX, y + h * 0.52f}, {textWidth, h * 0.36f}),
@@ -312,15 +363,21 @@ void Application::saveSettings() const {
 bool Application::LoadResources(const std::filesystem::path& root) {
     const std::filesystem::path texturePath = root / "Textures";
 
-    m_SettingsPath = "Settings.cfg";
+    m_SettingsPath = SettingsFile;
+    m_FirstRun = !std::filesystem::exists(m_SettingsPath);
     m_Settings.Load(m_SettingsPath);
 
-    if (!m_Font.openFromFile(root / "Fonts" / "Font.ttf")) [[unlikely]] {
-        std::cerr << "Failed to open font" << std::endl;
+    if (!m_UIFont.openFromFile(root / "Fonts" / "UI.ttf")) [[unlikely]] {
+        std::cerr << "Failed to open UI font" << std::endl;
         return false;
     }
 
-    m_Font.setSmooth(false);
+    if (!m_DisplayFont.openFromFile(root / "Fonts" / "Display.ttf")) [[unlikely]] {
+        std::cerr << "Failed to open display font" << std::endl;
+        return false;
+    }
+
+    m_UIFont.setSmooth(false);
 
     if (!m_IconTexture.loadFromFile(texturePath / "Icons.png")) [[unlikely]] {
         std::cerr << "Failed to load icon texture" << std::endl;
@@ -360,7 +417,8 @@ bool Application::LoadResources(const std::filesystem::path& root) {
         }
     }
 
-    m_Ctx.Font = &m_Font;
+    m_Ctx.UIFont = &m_UIFont;
+    m_Ctx.DisplayFont = &m_DisplayFont;
     m_Ctx.Icons = &m_IconTexture;
 
     setTheme(Themes::IndexOf(m_Settings.Theme));
@@ -381,6 +439,8 @@ bool Application::LoadResources(const std::filesystem::path& root) {
     applyEngineConfig();
     // every launch starts a local game, other modes are started on purpose
     (void)startNewGame(GameMode::Local, false, "", false);
+
+    if (m_FirstRun) openWelcome();
 
     return true;
 }
@@ -484,6 +544,14 @@ bool Application::humanCanMove() const noexcept {
     return m_Game.Inspecting() || m_Mode != GameMode::Engine || m_Game.SideToMove() == m_PlayerColor;
 }
 
+bool Application::canRematch() const noexcept {
+    return m_Game.Over() && (m_Mode == GameMode::Engine || online());
+}
+
+bool Application::engineAssist() const noexcept {
+    return !online() || m_NetAssist;
+}
+
 bool Application::evalBarVisible() const noexcept {
     return m_Settings.ShowEvalBar && (!online() || m_NetEval);
 }
@@ -498,6 +566,7 @@ bool Application::startNewGame(GameMode mode, bool playAsBlack, const std::strin
     m_Engine.Reset();
     (void)m_Game.Reset(position);
 
+    m_StartFen = position;
     m_Rematch = Rematch::None;
     m_Mode = mode;
     m_PlayerColor = playAsBlack ? Chess::PieceColor::Black : Chess::PieceColor::White;
@@ -522,6 +591,7 @@ void Application::applyMove(Chess::Move move, bool animate) {
 
     m_Game.DoMove(move);
     m_BoardView.AnimateMove(move, animate);
+    m_BoardView.DismissVersus();
 
     concludeIfOver();
 
@@ -549,7 +619,7 @@ void Application::afterPositionChanged() {
 }
 
 void Application::startSearch(bool suggestion) {
-    if (m_Game.Over() || m_Engine.Thinking() || online()) return;
+    if (m_Game.Over() || m_Engine.Thinking() || !engineAssist()) return;
 
     // the hash is about to be touched
     m_Engine.StopPonder();
@@ -570,6 +640,12 @@ void Application::startSearch(bool suggestion) {
     limit.UseBook = m_Settings.OwnBook;
 
     m_Engine.Search(board, side, limit, suggestion);
+}
+
+void Application::restartEngineGame() {
+    if (m_Mode != GameMode::Engine || !m_Game.Over()) return;
+
+    (void)startNewGame(GameMode::Engine, m_PlayerColor == Chess::PieceColor::White, m_StartFen);
 }
 
 void Application::playBestMove() {
@@ -593,21 +669,6 @@ void Application::toggleInspection() {
     }
 }
 
-void Application::flipSideToMove() {
-    if (online()) {
-        notify("Not available in online games");
-        return;
-    }
-
-    m_Engine.Reset();
-    m_Game.FlipSideToMove();
-    m_BoardView.NewGame();
-
-    updateEvaluation();
-    concludeIfOver();
-    afterPositionChanged();
-}
-
 void Application::offerDraw() {
     if (m_Game.Over() || m_Game.Inspecting()) return;
 
@@ -615,7 +676,7 @@ void Application::offerDraw() {
         m_Game.OfferDraw(humanSide());
 
         // small buffer to counter the lag
-        m_DrawOfferTimer = DrawOfferDuration + (online() ? 2.f : 0.f);
+        startOfferTimer(DrawOfferDuration + (online() ? 2.f : 0.f));
 
         if (online()) m_Net.Send(Net::EventType::DrawOffer);
         return;
@@ -631,6 +692,11 @@ void Application::offerDraw() {
     } else {
         notify(std::string(Chess::EngineName) + " declined the draw");
     }
+}
+
+void Application::startOfferTimer(float seconds) {
+    m_OfferTotal = seconds;
+    m_DrawOfferTimer = m_RematchTimer = seconds;
 }
 
 void Application::resign() {
@@ -658,8 +724,8 @@ void Application::concludeIfOver() {
     const std::optional<Chess::PieceColor> winner = m_Game.Winner();
     const bool celebrate = winner && (m_Mode == GameMode::Local || *winner == m_PlayerColor);
 
-    const auto [title, subtitle] = DescribeResult(m_Game);
-    m_BoardView.ShowGameOver(title, subtitle, celebrate);
+    const Outcome outcome = DescribeResult(m_Game, m_Mode == GameMode::Local ? std::nullopt : std::optional(m_PlayerColor));
+    m_BoardView.ShowGameOver(outcome.Tone, outcome.Title, outcome.Subtitle, celebrate);
 }
 
 // Wraps up a game that ended without a move, resigning or an accepted draw
@@ -680,9 +746,57 @@ void Application::updateEvaluation() {
     m_EvalBar.SetEval(m_Game.Board().GetConfidence(m_Game.SideToMove(), m_Settings.EvalDepth));
 }
 
-void Application::copyFen() {
-    sf::Clipboard::setString(m_Game.Board().GetFen(m_Game.SideToMove()));
-    notify("FEN copied");
+std::string Application::buildPgn() const {
+    const auto& history = m_Game.History();
+
+    std::string white = "White", black = "Black";
+
+    if (m_Mode != GameMode::Local) {
+        const std::string mine = m_Settings.PlayerName.empty() ? "Player" : m_Settings.PlayerName;
+        const std::string theirs = online() ? (m_Net.PeerName().empty() ? "Opponent" : m_Net.PeerName()) : std::string(Chess::EngineName);
+
+        (m_PlayerColor == Chess::PieceColor::White ? white : black) = mine;
+        (m_PlayerColor == Chess::PieceColor::White ? black : white) = theirs;
+    }
+
+    std::string result = "*";
+
+    if (m_Game.Over()) result = !m_Game.Winner() ? "1/2-1/2" : *m_Game.Winner() == Chess::PieceColor::White ? "1-0" : "0-1";
+
+    char date[16] = "????.??.??";
+    const std::time_t now = std::time(nullptr);
+
+    if (const std::tm* local = std::localtime(&now)) (void)std::strftime(date, sizeof(date), "%Y.%m.%d", local);
+
+    std::string pgn = std::string("[Event \"Casual game\"]\n[Date \"") + date + "\"]\n[White \"" + white + "\"]\n[Black \"" + black + "\"]\n[Result \"" + result + "\"]\n";
+
+    if (m_StartFen != std::string(Chess::DefaultFEN)) pgn += "[SetUp \"1\"]\n[FEN \"" + m_StartFen + "\"]\n";
+
+    pgn += "\n";
+
+    std::string line;
+    const auto emit = [&](const std::string& token) {
+        if (!line.empty() && line.size() + 1 + token.size() > 80) {
+            pgn += line + "\n";
+            line.clear();
+        }
+
+        line += (line.empty() ? "" : " ") + token;
+        };
+
+    for (std::size_t ply = 0; ply < history.size(); ++ply) {
+        const bool whiteMove = (m_Game.FirstSide() == Chess::PieceColor::White) == (ply % 2 == 0);
+        const unsigned int number = m_Game.FirstMoveNumber() + static_cast<unsigned int>((ply + (m_Game.FirstSide() == Chess::PieceColor::Black ? 1 : 0)) / 2);
+
+        if (whiteMove) emit(std::to_string(number) + ".");
+        else if (ply == 0) emit(std::to_string(number) + "...");
+
+        emit(history[ply].San);
+    }
+
+    emit(result);
+
+    return pgn + line + "\n";
 }
 
 void Application::notify(std::string text, float seconds) {
@@ -696,12 +810,16 @@ Net::Session::Config Application::netConfig() const {
     return {m_Settings.PlayerName.empty() ? "Player" : m_Settings.PlayerName, Net::RelayUrl};
 }
 
-void Application::startHosting(bool playAsBlack, const std::string& fen, bool evalBar) {
+void Application::startHosting(const std::string& fen, bool evalBar, bool assist) {
     const std::optional<Fen::Parsed> parsed = Fen::Parse(fen.empty() ? std::string(Chess::DefaultFEN) : fen);
 
+    // the color is random, rematches swap it
+    std::random_device device;
+
     m_NetHost = true;
-    m_NetHostBlack = playAsBlack;
+    m_NetHostBlack = std::uniform_int_distribution<int>(0, 1)(device) == 1;
     m_NetEval = evalBar;
+    m_NetAssist = assist;
     m_NetBegun = false;
     m_NetFen = parsed ? parsed->Text : std::string(Chess::DefaultFEN);
 
@@ -740,6 +858,13 @@ bool Application::beginOnlineGame(bool playAsBlack, const std::string& fen) {
         return false;
     }
 
+    {
+        const std::string mine = m_Settings.PlayerName.empty() ? "You" : m_Settings.PlayerName;
+        const std::string theirs = m_Net.PeerName().empty() ? "Opponent" : m_Net.PeerName();
+
+        m_BoardView.ShowVersus(theirs, mine);
+    }
+
     m_Net.SetResumable(true);
 
     return true;
@@ -748,6 +873,7 @@ bool Application::beginOnlineGame(bool playAsBlack, const std::string& fen) {
 void Application::leaveInspection() {
     if (!m_Game.Inspecting()) return;
 
+    m_Engine.Reset();
     m_Game.EndInspection();
     m_BoardView.NewGame();
 
@@ -760,7 +886,7 @@ void Application::offerRematch() {
     m_Rematch = Rematch::Sent;
 
     // small buffer like draw offer
-    m_RematchTimer = DrawOfferDuration + 2.f;
+    startOfferTimer(DrawOfferDuration + 2.f);
 
     m_Net.Send(Net::EventType::RematchOffer);
 }
@@ -780,7 +906,7 @@ void Application::restartOnline() {
 
     m_NetHostBlack = !m_NetHostBlack;
 
-    if (beginOnlineGame(m_NetHostBlack, m_NetFen)) m_Net.Send(Net::EventType::Start, m_NetFen, !m_NetHostBlack, m_NetEval);
+    if (beginOnlineGame(m_NetHostBlack, m_NetFen)) m_Net.Send(Net::EventType::Start, m_NetFen, !m_NetHostBlack, m_NetEval, m_NetAssist);
 }
 
 void Application::pumpNetwork(float deltaTime) {
@@ -790,12 +916,18 @@ void Application::pumpNetwork(float deltaTime) {
 
     if (m_WaitDialog && m_WaitStatus) {
         const bool failed = m_Net.GetState() == Net::Session::State::Closed;
+        const UI::Palette& pal = m_Ctx.Pal;
 
         if (m_WaitCode) m_WaitCode->SetText(Net::FormatCode(m_Net.Code()));
 
         m_WaitStatus->SetText(m_Net.Status());
         m_WaitStatus->SetTone(failed ? UI::Tone::Danger : UI::Tone::Normal);
-        m_WaitInfo->SetText(m_Net.RelayInfo());
+
+        switch (m_Net.GetLink()) {
+        case Net::Session::Link::Connected: m_WaitHeader->SetDot(pal.StatusConnected); break;
+        case Net::Session::Link::Error: m_WaitHeader->SetDot(pal.StatusError); break;
+        default: m_WaitHeader->SetDot(pal.StatusConnecting, true); break;
+        }
     }
 }
 
@@ -808,12 +940,13 @@ void Application::handleNetEvent(const Net::Event& event) {
 
     switch (event.Type) {
     case Net::EventType::Connected:
-        if (m_NetHost && beginOnlineGame(m_NetHostBlack, m_NetFen)) m_Net.Send(Net::EventType::Start, m_NetFen, !m_NetHostBlack, m_NetEval);
+        if (m_NetHost && beginOnlineGame(m_NetHostBlack, m_NetFen)) m_Net.Send(Net::EventType::Start, m_NetFen, !m_NetHostBlack, m_NetEval, m_NetAssist);
         break;
 
     case Net::EventType::Start:
         if (!m_NetHost && (!m_NetBegun || m_Game.Over())) {
             m_NetEval = event.Option;
+            m_NetAssist = event.Assist;
             (void)beginOnlineGame(event.Flag, event.Text);
         }
         break;
@@ -856,7 +989,7 @@ void Application::handleNetEvent(const Net::Event& event) {
             restartOnline();
         } else if (m_Rematch == Rematch::None) {
             m_Rematch = Rematch::Received;
-            m_RematchTimer = DrawOfferDuration;
+            startOfferTimer(DrawOfferDuration);
         }
         break;
 
@@ -888,7 +1021,7 @@ void Application::handleNetEvent(const Net::Event& event) {
     case Net::EventType::DrawOffer:
         if (m_NetBegun && online() && !m_Game.Over()) {
             m_Game.OfferDraw(Chess::InvertColor(m_PlayerColor));
-            m_DrawOfferTimer = DrawOfferDuration;
+            startOfferTimer(DrawOfferDuration);
         }
         break;
 
@@ -1011,6 +1144,11 @@ void Application::buildPanel() {
         notify("Draw declined");
     });
 
+    // time left on an offer that needs an answer
+    banner.Add<Countdown>([this]() {
+        return std::clamp((m_Rematch != Rematch::None ? m_RematchTimer : m_DrawOfferTimer) / m_OfferTotal, 0.f, 1.f);
+    }).ShowIf([this]() { return m_Rematch != Rematch::None || m_Game.DrawOfferedBy().has_value(); });
+
     Grid& tools = m_Panel->Add<Grid>(3, 8.f);
     tools.Add<Button>("Flip", ButtonKind::Tool, Icon::Flip, [this]() { m_BoardView.SetFlipped(!m_BoardView.Flipped()); });
     m_HintButton = &tools.Add<Button>("Hint", ButtonKind::Tool, Icon::Hint, [this]() { startSearch(true); });
@@ -1020,14 +1158,20 @@ void Application::buildPanel() {
     tools.Add<Button>("Menu", ButtonKind::Tool, Icon::Menu, [this]() { openMenu(); });
 
     Grid& actions = m_Panel->Add<Grid>(2, 8.f);
-    actions.ShowIf([this]() { return !(online() && m_Game.Over()); });
+    actions.ShowIf([this]() { return !canRematch(); });
     m_DrawButton = &actions.Add<Button>("Offer Draw", ButtonKind::Standard, std::nullopt, [this]() { offerDraw(); });
     m_ResignButton = &actions.Add<Button>("Resign", ButtonKind::Danger, std::nullopt, [this]() { resign(); });
 
-    m_RematchButton = &m_Panel->Add<Button>("Rematch", ButtonKind::Primary, std::nullopt, [this]() { offerRematch(); });
-    m_RematchButton->ShowIf([this]() { return online() && m_Game.Over(); });
+    m_RematchButton = &m_Panel->Add<Button>("Rematch", ButtonKind::Primary, std::nullopt, [this]() {
+        if (online()) offerRematch();
+        else restartEngineGame();
+    });
+    m_RematchButton->ShowIf([this]() { return canRematch(); });
 
     m_BottomCard = &m_Panel->Add<Panel::PlayerCard>();
+
+    Row& strip = m_Panel->Add<Row>(8.f);
+    strip.Add<Button>("Notation", ButtonKind::Small, UI::Icon::Notation, [this]() { openNotation(); });
 }
 
 void Application::syncPanel() {
@@ -1039,9 +1183,12 @@ void Application::syncPanel() {
 
     const bool net = online();
 
-    m_HintButton->SetEnabled(!over && !thinking && !net);
+    const bool assist = engineAssist();
+    const bool bestMoveReady = !net || (m_Net.Connected() && !inspecting && m_Game.SideToMove() == m_PlayerColor);
 
-    m_PlayButton->SetEnabled(thinking || (!over && !net));
+    m_HintButton->SetEnabled(!over && !thinking && assist);
+
+    m_PlayButton->SetEnabled(thinking || (!over && assist && bestMoveReady));
     m_PlayButton->SetLabel(thinking ? "Skip" : "Best Move");
     m_PlayButton->SetIcon(thinking ? UI::Icon::Skip : UI::Icon::Bolt);
 
@@ -1051,7 +1198,7 @@ void Application::syncPanel() {
     m_DrawButton->SetEnabled(!over && !inspecting && !m_Game.DrawOfferedBy() && (!net || m_Net.Connected()));
     m_ResignButton->SetEnabled(!over && !inspecting);
 
-    m_RematchButton->SetEnabled(m_Net.Connected() && m_Rematch == Rematch::None);
+    m_RematchButton->SetEnabled(net ? m_Net.Connected() && m_Rematch == Rematch::None : true);
 
     if (net && m_Net.Reconnecting()) {
         m_BannerText->SetText("Connection lost, reconnecting... " + std::to_string(m_Net.ResumeSecondsLeft()) + "s");
@@ -1063,6 +1210,10 @@ void Application::syncPanel() {
     } else {
         m_BannerText->SetText(m_Message);
     }
+
+    const int material[] = {
+        Material(m_Game.Board(), Chess::PieceColor::White), Material(m_Game.Board(), Chess::PieceColor::Black)
+    };
 
     const auto describe = [&](Chess::PieceColor color) {
         Panel::PlayerCard::Data data;
@@ -1094,13 +1245,13 @@ void Application::syncPanel() {
 
             data.Name = name;
             data.Avatar = mine ? "YOU" : (initials.empty() ? "?" : initials);
-            data.AvatarFill = mine ? pal.Accent : pal.Raised;
-            data.AvatarInk = mine ? pal.OnAccent : pal.Text;
+            data.AvatarFill = pal.Raised;
+            data.AvatarInk = pal.Text;
         } else if (m_Mode == GameMode::Engine) {
             data.Name = isEngine ? std::string(Chess::EngineName) : "You";
             data.Avatar = isEngine ? "AI" : "YOU";
-            data.AvatarFill = isEngine ? pal.Raised : pal.Accent;
-            data.AvatarInk = isEngine ? pal.Text : pal.OnAccent;
+            data.AvatarFill = pal.Raised;
+            data.AvatarInk = pal.Text;
         } else {
             const bool white = color == Chess::PieceColor::White;
 
@@ -1109,6 +1260,8 @@ void Application::syncPanel() {
             data.AvatarFill = white ? pal.Text : pal.Inset;
             data.AvatarInk = white ? pal.Inset : pal.Text;
         }
+
+        data.Material = FormatMaterial(material[static_cast<int>(color)] - material[static_cast<int>(Chess::InvertColor(color))]);
 
         return data;
         };
@@ -1135,7 +1288,8 @@ void Application::reapDialogs() {
     if (m_Dialog && m_Dialog->Closed()) {
         if (m_Dialog.get() == m_WaitDialog) {
             m_WaitDialog = nullptr;
-            m_WaitCode = m_WaitStatus = m_WaitInfo = nullptr;
+            m_WaitCode = m_WaitStatus = nullptr;
+            m_WaitHeader = nullptr;
 
             if (!m_NetBegun) m_Net.Close();
         }
@@ -1163,8 +1317,15 @@ void Application::Update(float deltaTime, sf::Vector2i mousePosition) {
 
     if (const std::optional<EngineRunner::Result> result = m_Engine.Take()) {
         if (result->Move && !m_Game.Over()) {
-            if (result->Suggestion) m_BoardView.AddArrow(result->Move.StartingSquare, result->Move.TargetSquare);
-            else applyMove(result->Move, true);
+            if (result->Suggestion) {
+                m_BoardView.AddArrow(result->Move.StartingSquare, result->Move.TargetSquare);
+            } else if (!online()) {
+                applyMove(result->Move, true);
+            } else if (!m_Game.Inspecting() && m_Net.Connected() && m_Game.SideToMove() == m_PlayerColor) {
+                // a best move in an online game is a move of mine, so the opponent needs it too
+                applyMove(result->Move, true);
+                m_Net.Send(Net::EventType::Move, Chess::MoveToUCI(result->Move));
+            }
         }
     }
 
@@ -1278,6 +1439,15 @@ void Application::HandleMouseButtonReleased(sf::Mouse::Button button, sf::Vector
 
     // a panel button may have asked for a dialog
     reapDialogs();
+}
+
+UI::CursorKind Application::CursorAt(sf::Vector2i position) const {
+    const sf::Vector2f point(position);
+
+    if (m_Dialog) return m_Dialog->CursorAt(point);
+    if (m_PanelRect.contains(point)) return m_Panel->CursorAt(point);
+
+    return m_BoardView.CursorAt(position);
 }
 
 void Application::HandleMouseMoved(sf::Vector2i position) {

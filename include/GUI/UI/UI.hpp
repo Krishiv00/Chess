@@ -14,7 +14,7 @@
 
 namespace UI {
     enum class Icon : uint8_t {
-        Flip, Hint, Bolt, Skip, Inspect, Plus, Menu, Close, Minus, Cpu, Users, Globe,
+        Flip, Hint, Bolt, Skip, Inspect, Plus, Menu, Close, Minus, Cpu, Users, Globe, Notation,
         Count
     };
 
@@ -34,6 +34,10 @@ namespace UI {
         sf::Color WarningBackground{51, 41, 26};
         sf::Color Scrim{0, 0, 0, 150};
 
+        sf::Color StatusConnecting{255, 191, 0};
+        sf::Color StatusConnected{16, 185, 129};
+        sf::Color StatusError{239, 68, 68};
+
         sf::Color Accent{129, 182, 76};
         sf::Color AccentHover{150, 196, 100};
         sf::Color OnAccent{27, 26, 24};
@@ -45,7 +49,8 @@ namespace UI {
     struct Context {
         float Scale{1.f};
         Palette Pal;
-        const sf::Font* Font{nullptr};
+        const sf::Font* UIFont{nullptr};
+        const sf::Font* DisplayFont{nullptr};
         const sf::Texture* Icons{nullptr};
 
         [[nodiscard]]
@@ -74,20 +79,40 @@ namespace UI {
         [[nodiscard]]
         sf::Text& CachedText(const std::string& text, unsigned int size, bool bold) const;
 
+        [[nodiscard]]
+        float DisplayWidth(const std::string& text, unsigned int size) const;
+
+        [[nodiscard]]
+        std::pair<float, float> DisplayCapMetrics(unsigned int size) const;
+
+        [[nodiscard]]
+        sf::Text& CachedDisplayText(const std::string& text, unsigned int size) const;
+
     private:
         struct TextKey {
             std::string Text;
             unsigned int Size;
             bool Bold;
+            bool Display;
 
             bool operator==(const TextKey&) const = default;
         };
 
         struct TextKeyHash {
             std::size_t operator()(const TextKey& key) const noexcept {
-                return std::hash<std::string>{}(key.Text) ^ (static_cast<std::size_t>(key.Size) << 1) ^ (key.Bold ? 0x9e3779b9u : 0u);
+                return std::hash<std::string>{}(key.Text) ^ (static_cast<std::size_t>(key.Size) << 1) ^
+                    (key.Bold ? 0x9e3779b9u : 0u) ^ (key.Display ? 0x85ebca6bu : 0u);
             }
         };
+
+        [[nodiscard]]
+        float width(const TextKey& key) const;
+
+        [[nodiscard]]
+        std::pair<float, float> caps(unsigned int size, bool bold, bool display) const;
+
+        [[nodiscard]]
+        sf::Text& cached(const TextKey& key) const;
 
         mutable std::unordered_map<unsigned int, std::pair<float, float>> m_CapCache;
 
@@ -103,6 +128,8 @@ namespace UI {
     private:
         mutable sf::FloatRect m_Clip;
 
+        void place(sf::Text& text, sf::FloatRect box, std::pair<float, float> caps, sf::Color color, Align align) const;
+
     public:
         Painter(sf::RenderTarget& target, const Context& context);
 
@@ -117,6 +144,8 @@ namespace UI {
             const std::string& text, sf::FloatRect box, unsigned int size, sf::Color color,
             Align align = Align::Left, bool bold = false
         ) const;
+
+        void Display(const std::string& text, sf::FloatRect box, unsigned int size, sf::Color color, Align align = Align::Left) const;
 
         void Icon(UI::Icon icon, sf::FloatRect box, sf::Color color) const;
 
@@ -148,6 +177,10 @@ namespace UI {
 
 
     constexpr inline const sf::Vector2f NoMouse{-1e6f, -1e6f};
+
+    enum class CursorKind : uint8_t {
+        Arrow, Hand, Text, NotAllowed, Grab, Grabbing
+    };
 
     class Widget {
     protected:
@@ -184,6 +217,9 @@ namespace UI {
 
         virtual void OnText(char32_t unicode) {}
         virtual bool OnKey(sf::Keyboard::Scancode key, bool control) { return false; }
+
+        [[nodiscard]]
+        virtual CursorKind CursorAt(sf::Vector2f position) const { return CursorKind::Arrow; }
 
         inline Widget& ShowIf(std::function<bool()> predicate) {
             m_ShowIf = std::move(predicate);
@@ -240,6 +276,7 @@ namespace UI {
         bool OnScroll(sf::Vector2f position, float delta) override;
         void OnText(char32_t unicode) override;
         bool OnKey(sf::Keyboard::Scancode key, bool control) override;
+        CursorKind CursorAt(sf::Vector2f position) const override;
     };
 
     class Column final : public Container {
@@ -272,6 +309,7 @@ namespace UI {
         Row(const Context& context, float gap = 0.f) : Container(context), m_Gap(gap) {}
 
         float PreferredHeight(float width) const override;
+        float PreferredWidth() const override;
         void SetRect(sf::FloatRect rect) override;
     };
 
@@ -309,6 +347,8 @@ namespace UI {
         float m_Size;
         Tone m_Tone;
         bool m_Bold;
+        bool m_Display{false};
+        bool m_Middle{false};
 
         mutable float m_WrapWidth{-1.f};
         mutable std::vector<std::string> m_Lines;
@@ -318,6 +358,10 @@ namespace UI {
     public:
         Label(const Context& context, std::string text, float size = 13.f, Tone tone = Tone::Dim, bool bold = false) :
             Widget(context), m_Text(std::move(text)), m_Size(size), m_Tone(tone), m_Bold(bold) {}
+
+        inline Label& Display() noexcept { m_Display = true; return *this; }
+
+        inline Label& Middle() noexcept { m_Middle = true; return *this; }
 
         void SetText(std::string text);
         void SetTone(Tone tone) noexcept { m_Tone = tone; }
@@ -329,7 +373,8 @@ namespace UI {
     enum class ButtonKind : uint8_t {
         Standard, Primary, Danger,
         Tool, // icon above a small label
-        IconOnly
+        IconOnly,
+        Small,
     };
 
     class Button final : public Widget {
@@ -363,6 +408,7 @@ namespace UI {
         void Render(const Painter& painter) const override;
         bool OnPressed(sf::Vector2f position) override;
         void OnReleased(sf::Vector2f position) override;
+        CursorKind CursorAt(sf::Vector2f position) const override;
     };
 
     class Toggle final : public Widget {
@@ -383,6 +429,7 @@ namespace UI {
         void Render(const Painter& painter) const override;
         bool OnPressed(sf::Vector2f position) override;
         void OnReleased(sf::Vector2f position) override;
+        CursorKind CursorAt(sf::Vector2f position) const override { return m_Rect.contains(position) ? CursorKind::Hand : CursorKind::Arrow; }
     };
 
     class Stepper final : public Widget {
@@ -412,6 +459,7 @@ namespace UI {
         void Render(const Painter& painter) const override;
         bool OnPressed(sf::Vector2f position) override;
         void OnReleased(sf::Vector2f position) override;
+        CursorKind CursorAt(sf::Vector2f position) const override;
     };
 
     using StepFunction = std::function<int(int value, bool up)>;
@@ -457,6 +505,7 @@ namespace UI {
         void Render(const Painter& painter) const override;
         bool OnPressed(sf::Vector2f position) override;
         void OnReleased(sf::Vector2f position) override;
+        CursorKind CursorAt(sf::Vector2f position) const override;
     };
 
     class TextField final : public Widget {
@@ -464,9 +513,11 @@ namespace UI {
         std::string m_Value;
         std::string m_Placeholder;
         std::function<void()> m_OnChange;
+        std::function<void()> m_OnSubmit;
         bool m_Focused{false};
         float m_Time{0.f};
         float m_Width{0.f};
+        std::size_t m_MaxLength{120};
 
     public:
         TextField(const Context& context, std::string placeholder, std::function<void()> onChange = {}) :
@@ -478,8 +529,10 @@ namespace UI {
         void Focus() noexcept { m_Focused = true; }
         void SetValue(std::string value) { m_Value = std::move(value); }
         void SetOnChange(std::function<void()> onChange) { m_OnChange = std::move(onChange); }
+        void SetOnSubmit(std::function<void()> onSubmit) { m_OnSubmit = std::move(onSubmit); }
 
         TextField& Width(float designUnits) noexcept { m_Width = designUnits; return *this; }
+        TextField& MaxLength(std::size_t length) noexcept { m_MaxLength = length; return *this; }
 
         float PreferredWidth() const override { return m_Ctx.Px(m_Width); }
         float PreferredHeight(float) const override { return m_Ctx.Px(44.f); }
@@ -488,6 +541,7 @@ namespace UI {
         bool OnPressed(sf::Vector2f position) override;
         void OnText(char32_t unicode) override;
         bool OnKey(sf::Keyboard::Scancode key, bool control) override;
+        CursorKind CursorAt(sf::Vector2f position) const override;
     };
 
     class TileGrid final : public Widget {
@@ -525,6 +579,7 @@ namespace UI {
         void Render(const Painter& painter) const override;
         bool OnPressed(sf::Vector2f position) override;
         void OnReleased(sf::Vector2f position) override;
+        CursorKind CursorAt(sf::Vector2f position) const override { return indexAt(position) >= 0 ? CursorKind::Hand : CursorKind::Arrow; }
     };
 
     class ScrollView final : public Widget {
@@ -556,12 +611,45 @@ namespace UI {
         bool OnScroll(sf::Vector2f position, float delta) override;
         void OnText(char32_t unicode) override;
         bool OnKey(sf::Keyboard::Scancode key, bool control) override;
+        CursorKind CursorAt(sf::Vector2f position) const override;
+    };
+
+    class Countdown final : public Widget {
+    private:
+        std::function<float()> m_Left;
+
+    public:
+        Countdown(const Context& context, std::function<float()> left) : Widget(context), m_Left(std::move(left)) {}
+
+        float PreferredHeight(float) const override { return m_Ctx.Px(4.f); }
+        void Render(const Painter& painter) const override;
+    };
+
+    class TextBlock final : public Widget {
+    private:
+        std::string m_Text;
+        float m_Size;
+
+        mutable float m_WrapWidth{-1.f};
+        mutable std::vector<std::string> m_Lines;
+
+        void wrap(float width) const;
+
+    public:
+        TextBlock(const Context& context, std::string text, float size = 13.f) :
+            Widget(context), m_Text(std::move(text)), m_Size(size) {}
+
+        float PreferredHeight(float width) const override;
+        void Render(const Painter& painter) const override;
     };
 
     class Header final : public Widget {
     private:
         std::string m_Title;
         Button m_Close;
+        std::optional<sf::Color> m_Dot;
+        bool m_DotPulse{false};
+        float m_Time{0.f};
 
     public:
         Header(const Context& context, std::string title, std::function<void()> onClose) :
@@ -570,12 +658,21 @@ namespace UI {
 
         void SetTitle(std::string title) { m_Title = std::move(title); }
 
+        void SetDot(std::optional<sf::Color> color, bool pulse = false) noexcept {
+            m_Dot = color;
+            m_DotPulse = pulse;
+        }
+
         float PreferredHeight(float) const override { return m_Ctx.Px(44.f); }
         void SetRect(sf::FloatRect rect) override;
-        void Update(float deltaTime, sf::Vector2f mouse) override { m_Close.Update(deltaTime, mouse); }
+        void Update(float deltaTime, sf::Vector2f mouse) override {
+            m_Time += deltaTime;
+            m_Close.Update(deltaTime, mouse);
+        }
         void Render(const Painter& painter) const override;
         bool OnPressed(sf::Vector2f position) override { return m_Close.OnPressed(position); }
         void OnReleased(sf::Vector2f position) override { m_Close.OnReleased(position); }
+        CursorKind CursorAt(sf::Vector2f position) const override { return m_Close.CursorAt(position); }
     };
 
     class FormRow final : public Widget {
@@ -606,6 +703,7 @@ namespace UI {
         bool OnScroll(sf::Vector2f, float) override { return false; }
         void OnText(char32_t unicode) override { m_Control->OnText(unicode); }
         bool OnKey(sf::Keyboard::Scancode key, bool control) override { return m_Control->OnKey(key, control); }
+        CursorKind CursorAt(sf::Vector2f position) const override { return m_Control->CursorAt(position); }
     };
 
     class TabView final : public Widget {
@@ -641,6 +739,7 @@ namespace UI {
         bool OnScroll(sf::Vector2f position, float delta) override;
         void OnText(char32_t unicode) override;
         bool OnKey(sf::Keyboard::Scancode key, bool control) override;
+        CursorKind CursorAt(sf::Vector2f position) const override;
     };
 
     class Dialog final {
@@ -668,6 +767,9 @@ namespace UI {
         void OnScroll(sf::Vector2f position, float delta);
         void OnText(char32_t unicode);
         void OnKey(sf::Keyboard::Scancode key, bool control);
+
+        [[nodiscard]]
+        CursorKind CursorAt(sf::Vector2f position) const;
 
         inline void Close() noexcept { m_Closed = true; }
 

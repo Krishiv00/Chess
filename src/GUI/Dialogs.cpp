@@ -70,24 +70,6 @@ void Application::openMenu() {
         return std::make_unique<ChoiceBar>(m_Ctx, std::move(choices), std::move(get), std::move(set), 200.f);
     };
 
-    /* Game */ {
-        auto page = std::make_unique<Column>(m_Ctx);
-
-        addRow(*page, "New game", "Choose a mode, side and starting position", makeButton("New Game", [this]() { openNewGame(); }));
-
-        addRow(*page, "Copy FEN", "Copy the current position to the clipboard", makeButton("Copy", [this]() {
-            copyFen();
-            closeDialog();
-        }));
-
-        addRow(*page, "Switch side to move", "Hand the turn to the other side in this position", makeButton("Switch", [this]() {
-            flipSideToMove();
-            closeDialog();
-        }));
-
-        tabs->AddPage("Game", std::move(page));
-    }
-
     /* Engine */ {
         auto page = std::make_unique<Column>(m_Ctx);
 
@@ -132,7 +114,15 @@ void Application::openMenu() {
     /* Display */ {
         auto page = std::make_unique<Column>(m_Ctx, 8.f);
 
-        page->Add<Label>("BOARD THEME", 11.5f, Tone::Dim, true);
+        const auto addPicker = [&](const std::string& title, TileGrid::Model model) {
+            constexpr float TileGap = 8.f, VisibleRows = 3.3f;
+
+            const float height = VisibleRows * (model.TileHeight + TileGap);
+
+            page->Add<Label>(title, 11.5f, Tone::Dim, true);
+            page->Add<ScrollView>(std::make_unique<TileGrid>(m_Ctx, std::move(model)), height);
+            page->Add<Spacer>(6.f);
+        };
 
         TileGrid::Model themes;
         themes.Count = Themes::Count;
@@ -151,12 +141,6 @@ void Application::openMenu() {
             painter.Fill(sf::FloatRect({rect.position.x, rect.position.y + half}, {half, half}), colors[1]);
             painter.Fill(sf::FloatRect({rect.position.x + half, rect.position.y + half}, {half, half}), colors[0]);
         };
-
-        constexpr float PickerHeight = 2.3f * (52.f + 8.f);
-
-        page->Add<ScrollView>(std::make_unique<TileGrid>(m_Ctx, std::move(themes)), PickerHeight);
-        page->Add<Spacer>(6.f);
-        page->Add<Label>("PIECES", 11.5f, Tone::Dim, true);
 
         TileGrid::Model pieces;
         pieces.Count = m_PieceSets.Count();
@@ -185,8 +169,8 @@ void Application::openMenu() {
             painter.Target.draw(vertices, 4, sf::PrimitiveType::TriangleStrip, preview);
         };
 
-        page->Add<ScrollView>(std::make_unique<TileGrid>(m_Ctx, std::move(pieces)), PickerHeight);
-        page->Add<Spacer>(6.f);
+        addPicker("BOARD THEME", std::move(themes));
+        addPicker("PIECES", std::move(pieces));
 
         addToggle(*page, "Evaluation bar", "Show the bar beside the board", m_Settings.ShowEvalBar, [this]() { layout(); });
         addToggle(*page, "Move list", "Show played moves in the side panel", m_Settings.ShowMoveList);
@@ -218,6 +202,7 @@ void Application::openMenu() {
             field->SetValue(setting);
             field->SetOnChange([raw, &setting]() { setting = raw->Value(); });
             field->Width(220.f);
+            field->MaxLength(Limits::PlayerNameMax);
 
             return field;
         };
@@ -235,6 +220,7 @@ void Application::openNewGame() {
 
     m_NewGameMode = m_Mode;
     m_NewGameBlack = m_Mode != GameMode::Local && m_PlayerColor == Chess::PieceColor::Black;
+    m_NewGameFen.clear();
 
     auto content = std::make_unique<Column>(m_Ctx, 12.f);
 
@@ -254,8 +240,8 @@ void Application::openNewGame() {
     const auto isOnline = [this]() { return m_NewGameMode == GameMode::Online; };
     const auto joining = [this]() { return m_NewGameMode == GameMode::Online && m_NewGameJoin; };
     const auto hosting = [this]() { return m_NewGameMode == GameMode::Online && !m_NewGameJoin; };
-    const auto choosesSide = [this]() { return m_NewGameMode == GameMode::Engine || (m_NewGameMode == GameMode::Online && !m_NewGameJoin); };
-    const auto choosesPosition = [this]() { return m_NewGameMode != GameMode::Online || !m_NewGameJoin; };
+    const auto choosesSide = [this]() { return m_NewGameMode == GameMode::Engine; };
+    const auto plainPosition = [this]() { return m_NewGameMode != GameMode::Online; };
 
     content->Add<Label>("ONLINE", 11.5f, Tone::Dim, true).ShowIf(isOnline);
     content->Add<ChoiceBar>(
@@ -280,42 +266,60 @@ void Application::openNewGame() {
 
     if (!m_JoinCode.empty()) codeField.SetValue(Net::FormatCode(m_JoinCode));
 
-    // a guest plays the position the host picked
-    content->Add<Label>("STARTING POSITION", 11.5f, Tone::Dim, true).ShowIf(choosesPosition);
-
-    Row& position = content->Add<Row>(8.f);
-    position.ShowIf(choosesPosition);
-    TextField& field = position.Add<TextField>("Standard position, or paste a FEN");
-    position.Add<Button>("Paste", ButtonKind::Standard, std::nullopt, [&field]() { field.Paste(); }).Width(90.f);
-
     // settings of the room, fixed for the whole game
     content->Add<Label>("ROOM", 11.5f, Tone::Dim, true).ShowIf(hosting);
 
     content->Add<FormRow>("Evaluation bar", "Shown to both players during the game", std::make_unique<Toggle>(m_Ctx, m_NewGameEval)).ShowIf(hosting);
+    content->Add<FormRow>("Use engine", "Turns on Hint and Best Move for both players", std::make_unique<Toggle>(m_Ctx, m_NewGameAssist)).ShowIf(hosting);
+
+    // one position, edited from either place depending on the mode
+    content->Add<Label>("STARTING POSITION", 11.5f, Tone::Dim, true).ShowIf(plainPosition);
+
+    Row& plain = content->Add<Row>(8.f);
+    plain.ShowIf(plainPosition);
+    TextField& plainField = plain.Add<TextField>("Standard position, or paste a FEN");
+    plain.Add<Button>("Paste", ButtonKind::Standard, std::nullopt, [&plainField]() { plainField.Paste(); }).Width(90.f);
+
+    auto roomRow = std::make_unique<Row>(m_Ctx, 8.f);
+    TextField& roomField = roomRow->Add<TextField>("Standard position");
+    roomField.Width(190.f);
+    roomRow->Add<Button>("Paste", ButtonKind::Standard, std::nullopt, [&roomField]() { roomField.Paste(); }).Width(90.f);
+
+    content->Add<FormRow>("Starting position", "Paste a FEN, or leave empty", std::move(roomRow)).ShowIf(hosting);
+
+    const auto mirror = [this](TextField& from, TextField& to) {
+        from.SetOnChange([this, &from, &to]() {
+            m_NewGameFen = from.Value();
+            to.SetValue(m_NewGameFen);
+        });
+    };
+
+    mirror(plainField, roomField);
+    mirror(roomField, plainField);
 
     Label& error = content->Add<Label>("", 12.5f, Tone::Danger);
 
     Row& footer = content->Add<Row>(10.f);
     footer.Add<Button>("Cancel", ButtonKind::Standard, std::nullopt, [this]() { closeDialog(); });
 
-    footer.Add<Button>("Start Game", ButtonKind::Primary, std::nullopt, [this, &field, &error]() {
-        if (!field.Value().empty() && !Fen::Parse(field.Value())) {
+    footer.Add<Button>("Start Game", ButtonKind::Primary, std::nullopt, [this, &error]() {
+        if (!m_NewGameFen.empty() && !Fen::Parse(m_NewGameFen)) {
             error.SetText("That doesn't look like a valid FEN.");
             return;
         }
 
         closeDialog();
-        (void)startNewGame(m_NewGameMode, m_NewGameBlack, field.Value());
+        (void)startNewGame(m_NewGameMode, m_NewGameBlack, m_NewGameFen);
     }).ShowIf([this]() { return m_NewGameMode != GameMode::Online; });
 
-    footer.Add<Button>("Host Game", ButtonKind::Primary, std::nullopt, [this, &field, &error]() {
-        if (!field.Value().empty() && !Fen::Plausible(field.Value())) {
+    footer.Add<Button>("Host Game", ButtonKind::Primary, std::nullopt, [this, &error]() {
+        if (!m_NewGameFen.empty() && !Fen::Plausible(m_NewGameFen)) {
             error.SetText("That position can't be played online.");
             return;
         }
 
         closeDialog();
-        startHosting(m_NewGameBlack, field.Value(), m_NewGameEval);
+        startHosting(m_NewGameFen, m_NewGameEval, m_NewGameAssist);
     }).ShowIf(hosting);
 
     footer.Add<Button>("Join Game", ButtonKind::Primary, std::nullopt, [this, &codeField, &error]() {
@@ -338,7 +342,8 @@ void Application::openOnlineWait() {
 
     auto content = std::make_unique<Column>(m_Ctx, 14.f);
 
-    content->Add<Header>("Online Game", [this]() { closeDialog(); });
+    m_WaitHeader = &content->Add<Header>("Online Game", [this]() { closeDialog(); });
+    m_WaitHeader->SetDot(m_Ctx.Pal.StatusConnecting, true);
 
     const auto hosting = [this]() { return m_NetHost; };
 
@@ -354,7 +359,6 @@ void Application::openOnlineWait() {
     }).ShowIf(hosting);
 
     m_WaitStatus = &content->Add<Label>("", 15.f, Tone::Normal, true);
-    m_WaitInfo = &content->Add<Label>("", 12.5f, Tone::Dim);
 
     Row& footer = content->Add<Row>(10.f);
     footer.Add<Button>("Cancel", ButtonKind::Standard, std::nullopt, [this]() { closeDialog(); });
@@ -367,6 +371,59 @@ void Application::openOnlineWait() {
 
     m_WaitDialog = dialog.get();
     showDialog(std::move(dialog));
+}
+
+void Application::openNotation() {
+    using namespace UI;
+
+    auto content = std::make_unique<Column>(m_Ctx, 12.f);
+
+    content->Add<Header>("Notation", [this]() { closeDialog(); });
+
+    // a titled box with a copy button, same for both
+    const auto addSection = [&](const std::string& title, std::string text, float height) {
+        Row& heading = content->Add<Row>(8.f);
+        heading.Add<Label>(title, 11.5f, Tone::Dim, true).Middle();
+        heading.Add<Button>("Copy", ButtonKind::Small, std::nullopt, [this, text]() {
+            sf::Clipboard::setString(text);
+            m_Sfx.Play(Sfx::Notify);
+        });
+
+        Column& box = content->Add<Column>(0.f, 12.f, 12.f);
+        box.Background(m_Ctx.Pal.Inset, std::nullopt, 8.f);
+        box.Add<ScrollView>(std::make_unique<TextBlock>(m_Ctx, std::move(text), 13.f), height);
+    };
+
+    addSection("FEN", m_Game.Board().GetFen(m_Game.SideToMove()), 40.f);
+    addSection("PGN", buildPgn(), 220.f);
+
+    showDialog(std::make_unique<Dialog>(m_Ctx, std::move(content), 520.f));
+}
+
+void Application::openWelcome() {
+    using namespace UI;
+
+    auto content = std::make_unique<Column>(m_Ctx, 14.f);
+
+    content->Add<Header>("Welcome", [this]() { closeDialog(); });
+    content->Add<Label>("What should we call you? Your opponents see this name in online games.", 14.f, Tone::Dim);
+
+    TextField& name = content->Add<TextField>("Player");
+    name.MaxLength(Limits::PlayerNameMax);
+    name.Focus();
+
+    const auto confirm = [this, &name]() {
+        m_Settings.PlayerName = name.Value().empty() ? "Player" : name.Value();
+        closeDialog();
+    };
+
+    name.SetOnSubmit(confirm);
+
+    Row& footer = content->Add<Row>(10.f);
+    footer.Add<Button>("Cancel", ButtonKind::Standard, std::nullopt, [this]() { closeDialog(); });
+    footer.Add<Button>("Confirm", ButtonKind::Primary, std::nullopt, confirm);
+
+    showDialog(std::make_unique<Dialog>(m_Ctx, std::move(content), 460.f));
 }
 
 void Application::openConfirm(std::string title, std::string text, std::string confirmLabel, std::function<void()> onConfirm) {

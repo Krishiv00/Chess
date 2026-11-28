@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <vector>
+#include <cstdint>
 
 #include "GUI/Settings.hpp"
 
@@ -19,6 +21,36 @@ namespace {
     constexpr float MinAspect = 1.39f;
     constexpr unsigned int MinHeight = 480;
     constexpr float StateDelay = 0.15f;
+
+    [[nodiscard]]
+    std::optional<sf::Cursor> CursorFromSheet(const sf::Image& sheet, unsigned int column) {
+        const unsigned int width = sheet.getSize().x / 2, height = sheet.getSize().y;
+
+        std::vector<std::uint8_t> pixels;
+        pixels.reserve(static_cast<std::size_t>(width) * height * 4);
+
+        for (unsigned int y = 0; y < height; ++y) {
+            for (unsigned int x = 0; x < width; ++x) {
+                const sf::Color color = sheet.getPixel({column * width + x, y});
+
+                pixels.insert(pixels.end(), {color.r, color.g, color.b, color.a});
+            }
+        }
+
+        return sf::Cursor::createFromPixels(pixels.data(), {width, height}, {width / 2, height / 2});
+    }
+
+    [[nodiscard]]
+    std::optional<sf::Cursor> MakeCursor(UI::CursorKind kind) {
+        switch (kind) {
+            case UI::CursorKind::Grab:
+            case UI::CursorKind::Grabbing:
+            case UI::CursorKind::Hand: return sf::Cursor::createFromSystem(sf::Cursor::Type::Hand);
+            case UI::CursorKind::Text: return sf::Cursor::createFromSystem(sf::Cursor::Type::Text);
+            case UI::CursorKind::NotAllowed: return sf::Cursor::createFromSystem(sf::Cursor::Type::NotAllowed);
+            default: return sf::Cursor::createFromSystem(sf::Cursor::Type::Arrow);
+        }
+    }
 
     [[nodiscard]]
     sf::Vector2u ClampSize(sf::Vector2u size) {
@@ -189,6 +221,22 @@ void Launcher::Update() {
     if (m_StateTimer > 0.f && (m_StateTimer -= deltaTime) <= 0.f) commitWindowState();
 
     m_Application.Update(deltaTime, sf::Mouse::getPosition(m_Window));
+
+    applyCursor(false);
+}
+
+void Launcher::applyCursor(bool force) {
+    const auto kind = static_cast<int>(m_Application.CursorAt(sf::Mouse::getPosition(m_Window)));
+
+    if (kind == m_CursorKind && !force) return;
+
+    auto& slot = m_Cursors[static_cast<std::size_t>(kind)];
+
+    if (!slot) slot = MakeCursor(static_cast<UI::CursorKind>(kind));
+    if (!slot) return;
+
+    m_Window.setMouseCursor(*slot);
+    m_CursorKind = kind;
 }
 
 void Launcher::Render() const {
@@ -215,6 +263,13 @@ bool Launcher::LoadResources(const std::filesystem::path& root) {
     }
 
     m_Window.setIcon(sf::Image(root / "icon.png"));
+
+    sf::Image sheet;
+
+    if (sheet.loadFromFile(root / "Textures" / "Cursor" / "grab.png") && sheet.getSize().x >= 2) {
+        m_Cursors[static_cast<std::size_t>(UI::CursorKind::Grab)] = CursorFromSheet(sheet, 0);
+        m_Cursors[static_cast<std::size_t>(UI::CursorKind::Grabbing)] = CursorFromSheet(sheet, 1);
+    }
 
     return true;
 }
@@ -253,9 +308,7 @@ void Launcher::onEvent(const sf::Event& event) {
     }
 
     else if (event.is<sf::Event::MouseEntered>()) {
-        if (auto handCursor = sf::Cursor::createFromSystem(sf::Cursor::Type::Hand)) {
-            m_Window.setMouseCursor(handCursor.value());
-        }
+        applyCursor(true);
     }
 
     else if (const auto* resize = event.getIf<sf::Event::Resized>()) {

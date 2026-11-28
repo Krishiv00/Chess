@@ -28,9 +28,14 @@ namespace {
         return sf::Color(mix(c.r), mix(c.g), mix(c.b), c.a);
     }
 
-    sf::Text MakeText(const sf::Font& font, const std::string& text, unsigned int size, bool bold) {
+    constexpr float DisplayTracking = 1.6f;
+
+    sf::Text MakeText(const sf::Font& font, const std::string& text, unsigned int size, bool bold, bool display = false) {
         sf::Text result(font, text, size);
+
         if (bold) result.setStyle(sf::Text::Style::Bold);
+        if (display) result.setLetterSpacing(DisplayTracking);
+
         return result;
     }
 }
@@ -54,36 +59,58 @@ UI::Palette UI::Palette::FromAccent(sf::Color base) {
     return palette;
 }
 
-float UI::Context::TextWidth(const std::string& text, unsigned int size, bool bold) const {
-    const TextKey key{text, size, bold};
-
+float UI::Context::width(const TextKey& key) const {
     if (const auto it = m_Widths.find(key); it != m_Widths.end()) return it->second;
     if (m_Widths.size() > 8192) m_Widths.clear();
 
-    return m_Widths.emplace(key, MakeText(*Font, text, size, bold).getLocalBounds().size.x).first->second;
+    const sf::Font& font = key.Display ? *DisplayFont : *UIFont;
+
+    return m_Widths.emplace(key, MakeText(font, key.Text, key.Size, key.Bold, key.Display).getLocalBounds().size.x).first->second;
 }
 
-sf::Text& UI::Context::CachedText(const std::string& text, unsigned int size, bool bold) const {
-    const TextKey key{text, size, bold};
-
+sf::Text& UI::Context::cached(const TextKey& key) const {
     if (const auto it = m_Texts.find(key); it != m_Texts.end()) return it->second;
     if (m_Texts.size() > 2048) m_Texts.clear();
 
-    sf::Text& created = m_Texts.try_emplace(key, *Font, text, size).first->second;
-    if (bold) created.setStyle(sf::Text::Style::Bold);
+    const sf::Font& font = key.Display ? *DisplayFont : *UIFont;
 
-    return created;
+    return m_Texts.try_emplace(key, MakeText(font, key.Text, key.Size, key.Bold, key.Display)).first->second;
 }
 
-std::pair<float, float> UI::Context::CapMetrics(unsigned int size, bool bold) const {
-    const unsigned int key = size << 1 | (bold ? 1u : 0u);
+std::pair<float, float> UI::Context::caps(unsigned int size, bool bold, bool display) const {
+    const unsigned int key = size << 2 | (bold ? 2u : 0u) | (display ? 1u : 0u);
 
     const auto it = m_CapCache.find(key);
     if (it != m_CapCache.end()) return it->second;
 
-    const sf::FloatRect bounds = MakeText(*Font, "H", size, bold).getLocalBounds();
+    const sf::Font& font = display ? *DisplayFont : *UIFont;
+    const sf::FloatRect bounds = MakeText(font, "H", size, bold, display).getLocalBounds();
 
     return m_CapCache.emplace(key, std::make_pair(bounds.position.y, bounds.size.y)).first->second;
+}
+
+float UI::Context::TextWidth(const std::string& text, unsigned int size, bool bold) const {
+    return width({text, size, bold, false});
+}
+
+sf::Text& UI::Context::CachedText(const std::string& text, unsigned int size, bool bold) const {
+    return cached({text, size, bold, false});
+}
+
+std::pair<float, float> UI::Context::CapMetrics(unsigned int size, bool bold) const {
+    return caps(size, bold, false);
+}
+
+float UI::Context::DisplayWidth(const std::string& text, unsigned int size) const {
+    return width({text, size, false, true});
+}
+
+sf::Text& UI::Context::CachedDisplayText(const std::string& text, unsigned int size) const {
+    return cached({text, size, false, true});
+}
+
+std::pair<float, float> UI::Context::DisplayCapMetrics(unsigned int size) const {
+    return caps(size, false, true);
 }
 
 std::vector<std::string> UI::Context::Wrap(const std::string& text, unsigned int size, float maxWidth, bool bold) const {
@@ -145,16 +172,11 @@ void UI::Painter::Ring(sf::FloatRect rect, sf::Color color, float radius, float 
     Utils::RenderRoundedFrame(Target, color, Pos(rect), Size(rect), radius, thickness);
 }
 
-void UI::Painter::Text(
-    const std::string& text, sf::FloatRect box, unsigned int size, sf::Color color, Align align, bool bold
-) const {
-    if (text.empty()) return;
+void UI::Painter::place(sf::Text& text, sf::FloatRect box, std::pair<float, float> caps, sf::Color color, Align align) const {
+    text.setFillColor(color);
 
-    sf::Text& drawable = Ctx.CachedText(text, size, bold);
-    drawable.setFillColor(color);
-
-    const sf::FloatRect bounds = drawable.getLocalBounds();
-    const auto [capTop, capHeight] = Ctx.CapMetrics(size, bold);
+    const sf::FloatRect bounds = text.getLocalBounds();
+    const auto [capTop, capHeight] = caps;
 
     float x = box.position.x;
 
@@ -163,9 +185,23 @@ void UI::Painter::Text(
 
     const float y = box.position.y + box.size.y * 0.5f - capTop - capHeight * 0.5f;
 
-    drawable.setPosition(sf::Vector2f(std::round(x), std::round(y)));
+    text.setPosition(sf::Vector2f(std::round(x), std::round(y)));
 
-    Target.draw(drawable);
+    Target.draw(text);
+}
+
+void UI::Painter::Text(
+    const std::string& text, sf::FloatRect box, unsigned int size, sf::Color color, Align align, bool bold
+) const {
+    if (text.empty()) return;
+
+    place(Ctx.CachedText(text, size, bold), box, Ctx.CapMetrics(size, bold), color, align);
+}
+
+void UI::Painter::Display(const std::string& text, sf::FloatRect box, unsigned int size, sf::Color color, Align align) const {
+    if (text.empty()) return;
+
+    place(Ctx.CachedDisplayText(text, size), box, Ctx.DisplayCapMetrics(size), color, align);
 }
 
 void UI::Painter::Icon(UI::Icon icon, sf::FloatRect box, sf::Color color) const {
@@ -274,6 +310,14 @@ void Container::OnReleased(sf::Vector2f position) {
 
     Widget* captured = std::exchange(m_Captured, nullptr);
     captured->OnReleased(position);
+}
+
+CursorKind Container::CursorAt(sf::Vector2f position) const {
+    for (auto it = m_Children.rbegin(); it != m_Children.rend(); ++it) {
+        if (it->Item->Visible() && it->Item->Rect().contains(position)) return it->Item->CursorAt(position);
+    }
+
+    return CursorKind::Arrow;
 }
 
 bool Container::OnScroll(sf::Vector2f position, float delta) {
@@ -395,6 +439,24 @@ float Row::PreferredHeight(float width) const {
     return height;
 }
 
+float Row::PreferredWidth() const {
+    float total = 0.f;
+    int count = 0;
+
+    for (const Child& child : m_Children) {
+        if (!child.Item->Visible()) continue;
+
+        const float width = child.Item->PreferredWidth();
+
+        if (width <= 0.f) return 0.f;
+
+        total += width;
+        ++count;
+    }
+
+    return total + std::max(0, count - 1) * m_Ctx.Px(m_Gap);
+}
+
 void Row::SetRect(sf::FloatRect rect) {
     Widget::SetRect(rect);
 
@@ -481,7 +543,9 @@ void Label::wrap(float width) const {
     if (width == m_WrapWidth) return;
 
     m_WrapWidth = width;
-    m_Lines = m_Ctx.Wrap(m_Text, m_Ctx.FontPx(m_Size), width, m_Bold);
+
+    if (m_Display) m_Lines = m_Text.empty() ? std::vector<std::string>{} : std::vector<std::string>{m_Text};
+    else m_Lines = m_Ctx.Wrap(m_Text, m_Ctx.FontPx(m_Size), width, m_Bold);
 }
 
 void Label::SetText(std::string text) {
@@ -505,21 +569,24 @@ void Label::Render(const Painter& painter) const {
     else if (m_Tone == Tone::Danger) color = pal.Danger;
     else if (m_Tone == Tone::Warning) color = pal.WarningText;
     const float lineHeight = m_Ctx.Px(m_Size * 1.5f);
+    const float offset = m_Middle ? (m_Rect.size.y - lineHeight * static_cast<float>(m_Lines.size())) * 0.5f : 0.f;
 
     for (std::size_t i = 0; i < m_Lines.size(); ++i) {
-        painter.Text(
-            m_Lines[i], Box(m_Rect.position.x, m_Rect.position.y + static_cast<float>(i) * lineHeight, m_Rect.size.x, lineHeight),
-            m_Ctx.FontPx(m_Size), color, Align::Left, m_Bold
-        );
+        const sf::FloatRect line = Box(m_Rect.position.x, m_Rect.position.y + offset + static_cast<float>(i) * lineHeight, m_Rect.size.x, lineHeight);
+
+        if (m_Display) painter.Display(m_Lines[i], line, m_Ctx.FontPx(m_Size), color);
+        else painter.Text(m_Lines[i], line, m_Ctx.FontPx(m_Size), color, Align::Left, m_Bold);
     }
 }
 
 float Button::PreferredHeight(float) const {
-    return m_Ctx.Px(m_Kind == ButtonKind::Tool ? 64.f : 44.f);
+    return m_Ctx.Px(m_Kind == ButtonKind::Tool ? 64.f : m_Kind == ButtonKind::Small ? 32.f : 44.f);
 }
 
 float Button::PreferredWidth() const {
     if (m_Width > 0.f) return m_Ctx.Px(m_Width);
+    if (m_Kind == ButtonKind::Small && m_Icon) return m_Ctx.Px(32.f);
+    if (m_Kind == ButtonKind::Small) return m_Ctx.TextWidth(m_Label, m_Ctx.FontPx(12.5f), true) + m_Ctx.Px(28.f);
 
     return m_Kind == ButtonKind::IconOnly ? m_Ctx.Px(44.f) : 0.f;
 }
@@ -541,7 +608,7 @@ void Button::Render(const Painter& painter) const {
     else if (m_Kind == ButtonKind::Danger) ink = pal.Danger;
     else if (m_Active) ink = pal.Accent;
 
-    const float radius = m_Ctx.Px(8.f);
+    const float radius = m_Ctx.Px(m_Kind == ButtonKind::Small ? 6.f : 8.f);
     painter.Round(m_Rect, fill, radius);
 
     if (m_Active) painter.Ring(m_Rect, pal.Accent, radius, m_Ctx.Px(2.f));
@@ -558,6 +625,12 @@ void Button::Render(const Painter& painter) const {
         const float icon = m_Ctx.Px(20.f);
 
         if (m_Icon) painter.Icon(*m_Icon, Box(Snap(x + (w - icon) * 0.5f), Snap(y + (h - icon) * 0.5f), icon, icon), ink);
+    } else if (m_Kind == ButtonKind::Small && m_Icon) {
+        const float icon = m_Ctx.Px(18.f);
+
+        painter.Icon(*m_Icon, Box(Snap(x + (w - icon) * 0.5f), Snap(y + (h - icon) * 0.5f), icon, icon), ink);
+    } else if (m_Kind == ButtonKind::Small) {
+        painter.Text(m_Label, m_Rect, m_Ctx.FontPx(12.5f), ink, Align::Center, true);
     } else {
         painter.Text(m_Label, m_Rect, m_Ctx.FontPx(14.f), ink, Align::Center, true);
     }
@@ -573,6 +646,12 @@ void Button::OnReleased(sf::Vector2f position) {
     m_Pressed = false;
 
     if (click && m_OnClick) m_OnClick();
+}
+
+CursorKind Button::CursorAt(sf::Vector2f position) const {
+    if (!m_Rect.contains(position)) return CursorKind::Arrow;
+
+    return m_Enabled ? CursorKind::Hand : CursorKind::NotAllowed;
 }
 
 void Toggle::Update(float deltaTime, sf::Vector2f mouse) {
@@ -619,6 +698,14 @@ sf::FloatRect Stepper::buttonRect(bool up) const {
     const float x = up ? m_Rect.position.x + m_Rect.size.x - size : m_Rect.position.x;
 
     return Box(x, m_Rect.position.y + (m_Rect.size.y - size) * 0.5f, size, size);
+}
+
+CursorKind Stepper::CursorAt(sf::Vector2f position) const {
+    for (const bool up : {false, true}) {
+        if (buttonRect(up).contains(position)) return m_CanStep(up) ? CursorKind::Hand : CursorKind::NotAllowed;
+    }
+
+    return CursorKind::Arrow;
 }
 
 void Stepper::step(bool up) {
@@ -732,6 +819,14 @@ int ChoiceBar::indexAt(sf::Vector2f position) const {
     return -1;
 }
 
+CursorKind ChoiceBar::CursorAt(sf::Vector2f position) const {
+    const int index = indexAt(position);
+
+    if (index < 0) return CursorKind::Arrow;
+
+    return m_Choices[static_cast<std::size_t>(index)].Enabled ? CursorKind::Hand : CursorKind::NotAllowed;
+}
+
 void ChoiceBar::Update(float, sf::Vector2f mouse) {
     m_Hover = indexAt(mouse);
 }
@@ -790,7 +885,7 @@ void TextField::Paste() {
     const std::size_t first = text.find_first_not_of(' ');
     const std::size_t last = text.find_last_not_of(' ');
 
-    m_Value = first == std::string::npos ? "" : text.substr(first, std::min<std::size_t>(last - first + 1, 120));
+    m_Value = first == std::string::npos ? "" : text.substr(first, std::min<std::size_t>(last - first + 1, m_MaxLength));
 
     if (m_OnChange) m_OnChange();
 }
@@ -810,21 +905,25 @@ void TextField::Render(const Painter& painter) const {
 
     const unsigned int size = m_Ctx.FontPx(14.f);
 
-    if (m_Value.empty()) {
-        painter.Text(m_Placeholder, inner, size, pal.TextDim);
-    } else {
-        const float width = m_Ctx.TextWidth(m_Value, size);
-        const float shift = std::min(0.f, inner.size.x - width - m_Ctx.Px(2.f));
+    const bool empty = m_Value.empty();
+    const float width = empty ? 0.f : m_Ctx.TextWidth(m_Value, size);
+    const float shift = std::min(0.f, inner.size.x - width - m_Ctx.Px(2.f));
 
-        painter.Text(m_Value, Box(inner.position.x + shift, inner.position.y, width + 4.f, inner.size.y), size, pal.Text);
+    if (!empty) painter.Text(m_Value, Box(inner.position.x + shift, inner.position.y, width + 4.f, inner.size.y), size, pal.Text);
+    else if (!m_Focused) painter.Text(m_Placeholder, inner, size, pal.TextDim);
 
-        if (m_Focused && std::fmod(m_Time, 1.f) < 0.6f) {
-            painter.Fill(
-                Box(Snap(inner.position.x + shift + width + m_Ctx.Px(2.f)), inner.position.y + inner.size.y * 0.25f, std::max(1.f, m_Ctx.Px(1.5f)), inner.size.y * 0.5f),
-                pal.Text
-            );
-        }
+    if (m_Focused && std::fmod(m_Time, 1.f) < 0.6f) {
+        painter.Fill(
+            Box(Snap(inner.position.x + shift + width + (empty ? 0.f : m_Ctx.Px(2.f))), inner.position.y + inner.size.y * 0.25f, std::max(1.f, m_Ctx.Px(1.5f)), inner.size.y * 0.5f),
+            pal.Text
+        );
     }
+}
+
+CursorKind TextField::CursorAt(sf::Vector2f position) const {
+    if (!m_Rect.contains(position)) return CursorKind::Arrow;
+
+    return m_Focused ? CursorKind::Text : CursorKind::Hand;
 }
 
 bool TextField::OnPressed(sf::Vector2f position) {
@@ -835,7 +934,7 @@ bool TextField::OnPressed(sf::Vector2f position) {
 }
 
 void TextField::OnText(char32_t unicode) {
-    if (!m_Focused || unicode < 32 || unicode > 126 || m_Value.size() >= 120) return;
+    if (!m_Focused || unicode < 32 || unicode > 126 || m_Value.size() >= m_MaxLength) return;
 
     m_Value += static_cast<char>(unicode);
 
@@ -844,6 +943,13 @@ void TextField::OnText(char32_t unicode) {
 
 bool TextField::OnKey(sf::Keyboard::Scancode key, bool control) {
     if (!m_Focused) return false;
+
+    if (key == sf::Keyboard::Scancode::Enter || key == sf::Keyboard::Scancode::NumpadEnter) {
+        if (!m_OnSubmit) return false;
+
+        m_OnSubmit();
+        return true;
+    }
 
     if (key == sf::Keyboard::Scancode::Backspace && !m_Value.empty()) {
         if (control) m_Value.clear();
@@ -1021,6 +1127,10 @@ void ScrollView::Render(const Painter& painter) const {
     );
 }
 
+CursorKind ScrollView::CursorAt(sf::Vector2f position) const {
+    return m_Rect.contains(position) ? m_Content->CursorAt(position) : CursorKind::Arrow;
+}
+
 bool ScrollView::OnPressed(sf::Vector2f position) {
     return m_Rect.contains(position) && m_Content->OnPressed(position);
 }
@@ -1059,12 +1169,84 @@ void Header::SetRect(sf::FloatRect rect) {
 }
 
 void Header::Render(const Painter& painter) const {
+    const float dot = m_Ctx.Px(10.f);
+    const float offset = m_Dot ? dot + m_Ctx.Px(12.f) : 0.f;
+
+    if (m_Dot) {
+        // a slow fade in and out while the state is still pending
+        const float fade = m_DotPulse ? 0.3f + 0.7f * (0.5f + 0.5f * std::cos(m_Time * 4.f)) : 1.f;
+
+        painter.Round(Box(Snap(m_Rect.position.x), Snap(m_Rect.position.y + (m_Rect.size.y - dot) * 0.5f), dot, dot), Fade(*m_Dot, fade), dot * 0.5f);
+    }
+
     painter.Text(
-        m_Title, Box(m_Rect.position.x, m_Rect.position.y, m_Rect.size.x - m_Ctx.Px(56.f), m_Rect.size.y),
+        m_Title, Box(m_Rect.position.x + offset, m_Rect.position.y, m_Rect.size.x - m_Ctx.Px(56.f) - offset, m_Rect.size.y),
         m_Ctx.FontPx(22.f), m_Ctx.Pal.Text, Align::Left, true
     );
 
     m_Close.Render(painter);
+}
+
+void Countdown::Render(const Painter& painter) const {
+    const Palette& pal = m_Ctx.Pal;
+
+    const float left = std::clamp(m_Left(), 0.f, 1.f);
+    const float radius = m_Rect.size.y * 0.5f;
+
+    painter.Round(m_Rect, Fade(pal.Warning, 0.25f), radius);
+
+    if (left > 0.f) painter.Round(Box(m_Rect.position.x, m_Rect.position.y, m_Rect.size.x * left, m_Rect.size.y), pal.Warning, radius);
+}
+
+void TextBlock::wrap(float width) const {
+    if (width == m_WrapWidth) return;
+
+    m_WrapWidth = width;
+    m_Lines.clear();
+
+    const unsigned int size = m_Ctx.FontPx(m_Size);
+    std::istringstream paragraphs(m_Text);
+
+    for (std::string paragraph; std::getline(paragraphs, paragraph);) {
+        if (paragraph.empty()) {
+            m_Lines.emplace_back();
+            continue;
+        }
+
+        for (std::string line : m_Ctx.Wrap(paragraph, size, width)) {
+            // a word wider than the block is cut
+            while (m_Ctx.TextWidth(line, size) > width && line.size() > 1) {
+                std::size_t cut = line.size() - 1;
+
+                while (cut > 1 && m_Ctx.TextWidth(line.substr(0, cut), size) > width) --cut;
+
+                m_Lines.push_back(line.substr(0, cut));
+                line.erase(0, cut);
+            }
+
+            m_Lines.push_back(std::move(line));
+        }
+    }
+}
+
+float TextBlock::PreferredHeight(float width) const {
+    wrap(width);
+    return static_cast<float>(m_Lines.size()) * m_Ctx.Px(m_Size * 1.5f);
+}
+
+void TextBlock::Render(const Painter& painter) const {
+    wrap(m_Rect.size.x);
+
+    const sf::FloatRect& visible = painter.VisibleRect();
+    const float lineHeight = m_Ctx.Px(m_Size * 1.5f);
+
+    for (std::size_t i = 0; i < m_Lines.size(); ++i) {
+        const sf::FloatRect line = Box(m_Rect.position.x, m_Rect.position.y + static_cast<float>(i) * lineHeight, m_Rect.size.x, lineHeight);
+
+        if (!line.findIntersection(visible)) continue;
+
+        painter.Text(m_Lines[i], line, m_Ctx.FontPx(m_Size), m_Ctx.Pal.Text);
+    }
 }
 
 float FormRow::textWidth(float width) const {
@@ -1208,6 +1390,16 @@ void TabView::Render(const Painter& painter) const {
     if (!m_Pages.empty()) m_Pages[m_Active].View->Render(painter);
 }
 
+CursorKind TabView::CursorAt(sf::Vector2f position) const {
+    for (std::size_t i = 0; i < m_Pages.size(); ++i) {
+        if (tabRect(i).contains(position)) return CursorKind::Hand;
+    }
+
+    if (const CursorKind header = m_Header.CursorAt(position); header != CursorKind::Arrow) return header;
+
+    return m_Pages.empty() ? CursorKind::Arrow : m_Pages[m_Active].View->CursorAt(position);
+}
+
 bool TabView::OnPressed(sf::Vector2f position) {
     for (std::size_t i = 0; i < m_Pages.size(); ++i) {
         if (!tabRect(i).contains(position)) continue;
@@ -1282,6 +1474,10 @@ void Dialog::OnPressed(sf::Vector2f position) {
     }
 
     m_Root->OnPressed(position);
+}
+
+CursorKind Dialog::CursorAt(sf::Vector2f position) const {
+    return m_Frame.contains(position) ? m_Root->CursorAt(position) : CursorKind::Arrow;
 }
 
 void Dialog::OnReleased(sf::Vector2f position) {

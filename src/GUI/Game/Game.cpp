@@ -71,18 +71,6 @@ void Game::DoMove(Chess::Move move) {
     m_History.push_back({move, std::move(san)});
 }
 
-void Game::FlipSideToMove() {
-    m_SideToMove = Chess::InvertColor(m_SideToMove);
-    m_Board.FlipSideToMove();
-
-    m_History.clear();
-    m_FirstSide = m_SideToMove;
-    m_LastMove = Chess::Move();
-    m_DrawOfferedBy.reset();
-
-    updateResult();
-}
-
 void Game::Resign(Chess::PieceColor loser) {
     m_Result = GameResult::Resignation;
     m_Winner = Chess::InvertColor(loser);

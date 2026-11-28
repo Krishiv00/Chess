@@ -32,6 +32,8 @@ namespace Limits {
     constexpr inline const int DepthMax = 20;
     constexpr inline const int VolumeMin = 0;
     constexpr inline const int VolumeMax = 100;
+    constexpr inline const int HashMaxMB = 1024;
+    constexpr inline const std::size_t PlayerNameMax = 20;
 }
 
 struct Settings {

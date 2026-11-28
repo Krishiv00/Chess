@@ -12,6 +12,10 @@
 #include "GUI/UI/UI.hpp"
 #include "GUI/UI/Widgets.hpp"
 
+enum class BannerTone : uint8_t {
+    Win, Loss, Draw, Neutral
+};
+
 class BoardView final {
 private:
     [[nodiscard]]
@@ -38,6 +42,9 @@ private:
     [[nodiscard]]
     int hitTestPromotionMenu(sf::Vector2i position) const noexcept;
 
+    [[nodiscard]]
+    bool canGrab(int idx) const;
+
     void select(int idx);
     void clearSelection();
     void signal(int idx, bool released);
@@ -55,6 +62,7 @@ private:
     void renderArrow(sf::RenderTarget& target, Arrow arrow) const;
     void renderPromotionMenu(const UI::Painter& painter) const;
     void renderGameOver(const UI::Painter& painter) const;
+    void renderVersus(const UI::Painter& painter) const;
 
     const Game& m_Game;
     const sf::Texture& m_Pieces;
@@ -94,7 +102,12 @@ private:
     float m_IllegalTimer{0.f};
     uint8_t m_IllegalSquare{Chess::NullPos};
 
+    float m_VersusTimer{0.f};
+    std::string m_VersusTop;
+    std::string m_VersusBottom;
+
     float m_GameOverTimer{0.f};
+    BannerTone m_GameOverTone{BannerTone::Neutral};
     std::string m_GameOverTitle;
     std::string m_GameOverSubtitle;
     ParticleSystem m_Particles;
@@ -143,7 +156,18 @@ public:
 
     void AnimateMove(Chess::Move move, bool animate);
 
-    void ShowGameOver(std::string title, std::string subtitle, bool confetti);
+    void ShowGameOver(BannerTone tone, std::string title, std::string subtitle, bool confetti);
+
+    void ShowVersus(std::string top, std::string bottom);
+
+    inline void DismissVersus() noexcept {
+        m_VersusTimer = 0.f;
+    }
+
+    [[nodiscard]]
+    inline bool VersusActive() const noexcept {
+        return m_VersusTimer > 0.f;
+    }
 
     void Update(float deltaTime);
     void Render(const UI::Painter& painter, sf::Vector2i mouse) const;
@@ -151,4 +175,7 @@ public:
     void HandlePressed(sf::Mouse::Button button, sf::Vector2i position);
     void HandleReleased(sf::Mouse::Button button, sf::Vector2i position);
     void HandleMoved(sf::Vector2i position);
+
+    [[nodiscard]]
+    UI::CursorKind CursorAt(sf::Vector2i position) const;
 };

@@ -10,7 +10,7 @@
 
 namespace Net {
     constexpr unsigned short DiscoveryPort = 47821;
-    constexpr int ProtocolVersion = 3;
+    constexpr int ProtocolVersion = 1;
     inline constexpr const char* RelayUrl = "https://chess-relay-5fjx.onrender.com/";
     constexpr std::size_t CodeLength = 6;
 
@@ -45,6 +45,7 @@ namespace Net {
         std::string Text;
         bool Flag{false};
         bool Option{true};
+        bool Assist{false};
     };
 
     class RelayLink final {
@@ -138,6 +139,8 @@ namespace Net {
         enum class State : uint8_t {
             Idle, Hosting, Joining, Connected, Reconnecting, Closed
         };
+
+        enum class Link : uint8_t { Connecting, Connected, Error };
 
         struct Config {
             std::string Name;
@@ -233,7 +236,7 @@ namespace Net {
         [[nodiscard]]
         std::optional<Event> Poll();
 
-        void Send(EventType type, const std::string& text = {}, bool flag = false, bool option = true);
+        void Send(EventType type, const std::string& text = {}, bool flag = false, bool option = true, bool assist = false);
 
         [[nodiscard]]
         inline State GetState() const noexcept {
@@ -288,6 +291,6 @@ namespace Net {
         std::string Status() const;
 
         [[nodiscard]]
-        std::string RelayInfo() const;
+        Link GetLink() const;
     };
 }

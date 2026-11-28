@@ -115,7 +115,7 @@ void Settings::clamp() {
         if (text.size() > maxLength) text.resize(maxLength);
     };
 
-    printable(PlayerName, 20);
+    printable(PlayerName, Limits::PlayerNameMax);
 
     WindowWidth = std::max(0, WindowWidth);
     WindowHeight = std::max(0, WindowHeight);
@@ -153,5 +153,5 @@ unsigned int Platform::DefaultThreads() noexcept {
 }
 
 unsigned int Platform::MaxHashMB() noexcept {
-    return static_cast<unsigned int>(std::clamp<std::uint64_t>(PhysicalMemoryMB() / 2, 16, 32768));
+    return static_cast<unsigned int>(std::clamp<std::uint64_t>(PhysicalMemoryMB() / 2, 16, Limits::HashMaxMB));
 }
