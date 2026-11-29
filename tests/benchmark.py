@@ -30,6 +30,9 @@ ENGINE_B_NAME = "Engine B"
 
 PGN_PATH = "games.pgn"
 
+OUTPUT_PGN_PATH = "out.pgn"
+PGN_LOCK = threading.Lock()
+
 PGN_MIN_PLY = 8
 PGN_MAX_PLY = 60
 
@@ -262,9 +265,13 @@ def play_one_game(
     def finish(result_str: str) -> GameOutcome:
         state.status = "finished"
         on_update(state)
+
+        save_pgn(board, result_str, name_white, name_black, game_index)
+
         if search_stats is not None and pair_index is not None:
             search_stats.record(pair_index, name_white, samples_white)
             search_stats.record(pair_index, name_black, samples_black)
+
         return GameOutcome(result_str, name_white, name_black)
 
     while not board.is_game_over(claim_draw=True):
@@ -626,6 +633,20 @@ def load_pgn_positions(path: str) -> list[chess.Board]:
     return positions
 
 
+def save_pgn(board: chess.Board, result: str, white: str, black: str, game_index: int) -> None:
+    game = chess.pgn.Game.from_board(board)
+
+    game.headers["Event"] = "Engine Tournament"
+    game.headers["Round"] = str(game_index + 1)
+    game.headers["White"] = white
+    game.headers["Black"] = black
+    game.headers["Result"] = result
+
+    with PGN_LOCK:
+        with open(OUTPUT_PGN_PATH, "a", encoding="utf-8") as f:
+            print(game, file=f, end="\n\n")
+
+
 def run_worker(worker_id: int, work_q: "queue.Queue", stats: MatchStats, search_stats: SearchStats, dashboard: Dashboard):
     engine_a = start_engine(ENGINE_A_PATH)
     engine_b = start_engine(ENGINE_B_PATH)
@@ -661,6 +682,9 @@ def run_worker(worker_id: int, work_q: "queue.Queue", stats: MatchStats, search_
 
 
 def main() -> None:
+    with open(OUTPUT_PGN_PATH, "w", encoding="utf-8"):
+        pass
+
     concurrency = CONCURRENCY or max(1, (os.cpu_count() or 0) - 2)
 
     stats = MatchStats()
