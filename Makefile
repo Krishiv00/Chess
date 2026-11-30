@@ -20,7 +20,7 @@ MAKEFLAGS += -j8
 
 rwildcard = $(foreach d,$(wildcard $(1:=/*)),$(call rwildcard,$d,$2) $(filter $(subst *,%,$2),$d))
 
-ENGINE_SRC := $(call rwildcard,$(SRC_DIR)/Engine,*.cpp)
+ENGINE_SRC := $(call rwildcard,$(SRC_DIR)/Chess,*.cpp)
 GUI_SRC := $(call rwildcard,$(SRC_DIR)/GUI,*.cpp)
 UCI_SRC := $(call rwildcard,$(SRC_DIR)/UCI,*.cpp)
 
@@ -32,9 +32,9 @@ GUI_REL_OBJ := $(patsubst $(SRC_DIR)/%.cpp,$(BUILD_DIR)/release/%.o,$(GUI_SRC)) 
 UCI_DEV_OBJ := $(patsubst $(SRC_DIR)/%.cpp,$(BUILD_DIR)/dev/%.o,$(UCI_SRC)) $(ENGINE_DEV_OBJ)
 UCI_REL_OBJ := $(patsubst $(SRC_DIR)/%.cpp,$(BUILD_DIR)/release/%.o,$(UCI_SRC)) $(ENGINE_REL_OBJ)
 
-UCI_INC := -I$(INCLUDE_DIR) -I$(INCLUDE_DIR)/Engine -I$(INCLUDE_DIR)/UCI
-GUI_INC := -I$(INCLUDE_DIR) -I$(INCLUDE_DIR)/Engine -I$(INCLUDE_DIR)/GUI -I$(SFML_INCLUDE)
-ENGINE_INC := -I$(INCLUDE_DIR) -I$(INCLUDE_DIR)/Engine
+UCI_INC := -I$(INCLUDE_DIR) -I$(INCLUDE_DIR)/Chess -I$(INCLUDE_DIR)/UCI
+GUI_INC := -I$(INCLUDE_DIR) -I$(INCLUDE_DIR)/Chess -I$(INCLUDE_DIR)/GUI -I$(SFML_INCLUDE)
+ENGINE_INC := -I$(INCLUDE_DIR) -I$(INCLUDE_DIR)/Chess
 
 UCI_DEV_FLAGS := $(STD) $(UCI_INC) -fno-exceptions -Os -pipe -MMD -MP
 UCI_REL_FLAGS := $(STD) $(UCI_INC) -fno-exceptions -O3 -DNDEBUG -ffunction-sections -fdata-sections
@@ -98,12 +98,12 @@ $(BUILD_DIR)/release/UCI/%.o: $(SRC_DIR)/UCI/%.cpp FORCE
 	@if not exist "$(subst /,\,$(@D))" mkdir "$(subst /,\,$(@D))" 2>nul & exit 0
 	@$(CXX) $(UCI_REL_FLAGS) -c $< -o $@
 
-$(BUILD_DIR)/dev/Engine/%.o: $(SRC_DIR)/Engine/%.cpp Makefile
+$(BUILD_DIR)/dev/Chess/%.o: $(SRC_DIR)/Chess/%.cpp Makefile
 	@echo Compiling $<
 	@if not exist "$(subst /,\,$(@D))" mkdir "$(subst /,\,$(@D))" 2>nul & exit 0
 	@$(CXX) $(ENGINE_DEV_FLAGS) -c $< -o $@
 
-$(BUILD_DIR)/release/Engine/%.o: $(SRC_DIR)/Engine/%.cpp FORCE
+$(BUILD_DIR)/release/Chess/%.o: $(SRC_DIR)/Chess/%.cpp FORCE
 	@echo Compiling $<
 	@if not exist "$(subst /,\,$(@D))" mkdir "$(subst /,\,$(@D))" 2>nul & exit 0
 	@$(CXX) $(ENGINE_REL_FLAGS) -c $< -o $@

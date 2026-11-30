@@ -3,29 +3,28 @@
 #include <limits>
 
 EngineRunner::~EngineRunner() {
-    Reset();
+    stopAll();
 }
 
-void EngineRunner::joinAll() {
-    m_Board.CancelSearch();
+void EngineRunner::stopAll() {
+    if (!m_Thread.joinable()) return;
 
-    if (m_PonderThread.joinable()) m_PonderThread.join();
-    if (m_SearchThread.joinable()) m_SearchThread.join();
+    m_Thread.request_stop();
+    m_Thread.join();
 }
 
-void EngineRunner::Search(
-    const Chess::Board& board, Chess::PieceColor side, const SearchLimit& limit, bool suggestion
-) {
+void EngineRunner::Search(const Chess::Game& game, const SearchLimit& limit, bool suggestion) {
     if (m_Thinking) return;
 
-    joinAll();
+    stopAll();
 
     m_Thinking = true;
 
-    m_SearchThread = std::thread([this, searchBoard = board, side, limit, suggestion]() {
+    // the thread works on its own copy of the game
+    m_Thread = std::jthread([this, game, limit, suggestion](std::stop_token stop) {
         const Chess::Move best = limit.ByDepth
-            ? searchBoard.FindBestMoveByDepth(side, limit.Depth, limit.UseBook)
-            : searchBoard.FindBestMoveByTime(side, limit.TimeMs, limit.UseBook);
+            ? m_Engine.FindBestMoveByDepth(game, limit.Depth, limit.UseBook, stop)
+            : m_Engine.FindBestMoveByTime(game, limit.TimeMs, limit.UseBook, stop);
 
         std::lock_guard lock(m_Mutex);
         m_Thinking = false;
@@ -33,39 +32,36 @@ void EngineRunner::Search(
     });
 }
 
-void EngineRunner::Ponder(Chess::Board board, Chess::PieceColor opponent) {
+void EngineRunner::Ponder(Chess::Game game) {
     if (m_Thinking) return;
 
-    joinAll();
+    stopAll();
 
-    const Chess::Move reply = board.FindBestMoveByDepth(opponent, 1);
+    const Chess::Move reply = m_Engine.FindBestMoveByDepth(game, 1);
 
     if (!reply) return;
 
-    board.DoMove(reply);
+    game.DoMove(reply);
 
-    const Chess::PieceColor engine = Chess::InvertColor(opponent);
+    if (!game.GetBoard().HasAnyLegalMoves()) return;
 
-    if (!board.HasAnyLegalMoves(engine)) return;
-
-    m_PonderThread = std::thread([ponderBoard = board, engine]() {
-        (void)ponderBoard.FindBestMoveByTime(engine, std::numeric_limits<int>::max(), false);
+    m_Thread = std::jthread([this, game = std::move(game)](std::stop_token stop) {
+        (void)m_Engine.FindBestMoveByTime(game, std::numeric_limits<int>::max(), false, stop);
     });
 }
 
 void EngineRunner::StopPonder() {
-    if (!m_PonderThread.joinable()) return;
+    if (m_Thinking) return;
 
-    m_Board.CancelSearch();
-    m_PonderThread.join();
+    stopAll();
 }
 
 void EngineRunner::Skip() {
-    if (m_Thinking) m_Board.CancelSearch();
+    if (m_Thinking) m_Thread.request_stop();
 }
 
 void EngineRunner::Reset() {
-    joinAll();
+    stopAll();
 
     std::lock_guard lock(m_Mutex);
     m_Result.reset();

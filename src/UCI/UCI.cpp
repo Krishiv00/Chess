@@ -1,6 +1,10 @@
+#include <charconv>
+#include <limits>
 #include <vector>
 
 #include "UCI/UCI.hpp"
+
+#include "Chess/MoveGen.hpp"
 
 // --------- Utils ---------
 
@@ -29,16 +33,16 @@ namespace Utils {
     }
 
     [[nodiscard]]
-    static Chess::MoveFlag CharToPromo(char c) noexcept {
-        if (c == 'q') return Chess::MoveFlag::PromoteToQueen;
-        if (c == 'r') return Chess::MoveFlag::PromoteToRook;
-        if (c == 'b') return Chess::MoveFlag::PromoteToBishop;
-        return Chess::MoveFlag::PromoteToKnight;
+    static inline bool StartsWith(const std::string& string, const std::string& prefix) noexcept {
+        return string.rfind(prefix, 0) == 0;
     }
 
     [[nodiscard]]
-    static inline bool StartsWith(const std::string& string, const std::string& prefix) noexcept {
-        return string.rfind(prefix, 0) == 0;
+    static int ParseInt(const std::string& string, int fallback = 0) noexcept {
+        int value = fallback;
+        std::from_chars(string.data(), string.data() + string.size(), value);
+
+        return value;
     }
 }
 
@@ -54,24 +58,21 @@ void UciHandler::command_uci() const {
     Options::MoveOverhead = 10;
     Options::MinimumThinkingTime = 30;
 
-    m_Board.SetHashSize(128);
-    m_Board.SetThreads(1);
-
     std::cout
         // Bio
         << "id name " << Chess::EngineName << std::endl
         << "id author Krishiv" << std::endl
         // Expose options
         << "option name Move Overhead type spin default " << Options::MoveOverhead << " min 0 max 500" << std::endl
-        << "option name Threads type spin default " << m_Board.GetThreads() << " min 1 max 4" << std::endl
-        << "option name Hash type spin default " << m_Board.GetHashSize() << " min 1 max 1024" << std::endl
+        << "option name Threads type spin default " << m_Engine.GetThreads() << " min 1 max 4" << std::endl
+        << "option name Hash type spin default " << m_Engine.GetHashSize() << " min 1 max 1024" << std::endl
         << "option name SyzygyPath type string default <empty>" << std::endl
         << "option name UCI_ShowWDL type check default false" << std::endl
         << "option name Clear Hash type button" << std::endl
         << "option name Minimum Thinking Time type spin default " << Options::MinimumThinkingTime << " min 0 max 5000" << std::endl
         << "option name Ponder type check default " << (Options::Ponder ? "true" : "false") << std::endl
         << "option name OwnBook type check default " << (Options::OwnBook ? "true" : "false") << std::endl
-        << "option name CatchAll type check default " << (m_Board.GetCatchAll() ? "true" : "false") << std::endl
+        << "option name CatchAll type check default " << (m_Engine.GetCatchAll() ? "true" : "false") << std::endl
         // Complete Handshake
         << "uciok" << std::endl;
 }
@@ -83,8 +84,8 @@ void UciHandler::command_isready() const {
 void UciHandler::command_ucinewgame() {
     stopCurrentSearch();
 
-    m_Board.NewGame();
-    m_SideToMove = m_Board.LoadFromFen(Chess::DefaultFEN);
+    m_Engine.NewGame();
+    m_Game.Reset(Chess::Board());
 }
 
 void UciHandler::command_position(const std::string& command) {
@@ -117,9 +118,15 @@ void UciHandler::command_position(const std::string& command) {
             if (i < 5) fen += " ";
         }
 
-        m_SideToMove = m_Board.LoadFromFen(fen);
+        const std::optional<Chess::Placement> placement = Chess::Notation::ParseFen(fen);
+
+        if (!placement || !Chess::Notation::IsPlausible(*placement)) {
+            std::cerr << "Invalid FEN\n"; return;
+        }
+
+        m_Game.Reset(Chess::Board(*placement));
     } else {
-        m_SideToMove = m_Board.LoadFromFen(Chess::DefaultFEN);
+        m_Game.Reset(Chess::Board());
     }
 
     // do all moves (if any)
@@ -131,57 +138,64 @@ void UciHandler::command_position(const std::string& command) {
 void UciHandler::command_go(const std::string& command) {
     stopCurrentSearch();
 
-    m_Board.SetEngineColor(m_SideToMove);
+    const GoParams params = parseGoParams(command);
+    const Chess::PieceColor sideToMove = m_Game.GetBoard().GetSideToMove();
+
+    m_Engine.SetEngineColor(sideToMove);
 
     // clear hash if engine color has changed this game
     // since hash values are misleading now
-    if (m_Board.GetCatchAll()) {
-        if (m_SideToMove != m_LastEngineColor) {
-            m_Board.ClearHash();
+    if (m_Engine.GetCatchAll()) {
+        if (sideToMove != m_LastEngineColor) {
+            m_Engine.ClearHash();
         }
 
-        m_LastEngineColor = m_SideToMove;
+        m_LastEngineColor = sideToMove;
     }
 
-    m_SearchThread = std::thread([this, command]() -> void {
-        const GoParams params = parseGoParams(command);
+    if (
+        m_Engine.GetCatchAll() &&
+        (sideToMove == Chess::PieceColor::Black ? params.Btime : params.Wtime) <= 10000
+    ) {
+        m_Engine.SetCatchAll(false);
+        m_Engine.ClearHash();
+    }
 
-        if (
-            m_Board.GetCatchAll() &&
-            (m_SideToMove == Chess::PieceColor::Black ? params.Btime : params.Wtime) <= 10000
-        ) {
-            m_Board.SetCatchAll(false);
-            m_Board.ClearHash();
-        }
+    const int thinkTime = computeThinkTime(params);
 
+    m_SearchThread = std::jthread([this, game = m_Game, params, thinkTime, ownBook = Options::OwnBook, ponder = Options::Ponder](std::stop_token stop) -> void {
         if (params.Perft) {
-            m_Board.Perft(params.Depth, m_SideToMove); return;
+            uint64_t total = 0ull;
+
+            if (params.Depth >= 1) {
+                for (const auto& [move, nodes] : Chess::MoveGen::Divide(game.GetBoard(), params.Depth)) {
+                    std::cout << Chess::Notation::ToUci(move) << ": " << nodes << "\n";
+                    total += nodes;
+                }
+            }
+
+            std::cout << "\nNodes searched: " << total << std::endl;
+            return;
         }
 
         Chess::Move bestMove;
 
         if (params.Infinite) {
-            bestMove = m_Board.FindBestMoveByTime(m_SideToMove, std::numeric_limits<int>::max(), false);
+            bestMove = m_Engine.FindBestMoveByTime(game, std::numeric_limits<int>::max(), false, stop);
         } else if (params.Depth > 0) {
-            bestMove = m_Board.FindBestMoveByDepth(m_SideToMove, params.Depth, Options::OwnBook);
+            bestMove = m_Engine.FindBestMoveByDepth(game, params.Depth, ownBook, stop);
         } else {
-            bestMove = m_Board.FindBestMoveByTime(m_SideToMove, computeThinkTime(params), Options::OwnBook);
+            bestMove = m_Engine.FindBestMoveByTime(game, thinkTime, ownBook, stop);
         }
 
-        std::cout << "bestmove " << Chess::MoveToUCI(bestMove) << std::endl;
+        std::cout << "bestmove " << Chess::Notation::ToUci(bestMove) << std::endl;
 
-        if (Options::Ponder) {
-            m_PonderThread = std::thread([this, bestMove]() -> void {
-                Chess::Board ponderBoard = m_Board;
-                Chess::PieceColor ponderSideToMove = m_SideToMove;
+        if (ponder) {
+            // keep thinking about the reply until the next command stops it
+            Chess::Game ponderGame = game;
+            if (bestMove) ponderGame.DoMove(bestMove);
 
-                if (bestMove) {
-                    ponderBoard.DoMove(bestMove);
-                    ponderSideToMove = Chess::InvertColor(ponderSideToMove);
-                }
-
-                (void)ponderBoard.FindBestMoveByTime(ponderSideToMove, std::numeric_limits<int>::max(), false);
-            });
+            (void)m_Engine.FindBestMoveByTime(ponderGame, std::numeric_limits<int>::max(), false, stop);
         }
     });
 }
@@ -222,16 +236,15 @@ void UciHandler::command_setoption(const std::string& command) {
 
     // apply options
     if (name == "Hash") {
-        m_Board.SetHashSize(std::stoi(value));
+        m_Engine.SetHashSize(Utils::ParseInt(value, 128));
     }
 
     else if (name == "Threads") {
-        m_Board.SetThreads(std::stoi(value));
+        m_Engine.SetThreads(Utils::ParseInt(value, 1));
     }
 
     else if (name == "Ponder") {
         Options::Ponder = value == "true";
-        if (!Options::Ponder && m_PonderThread.joinable()) m_PonderThread.join();
     }
 
     else if (name == "OwnBook") {
@@ -239,40 +252,52 @@ void UciHandler::command_setoption(const std::string& command) {
     }
 
     else if (name == "CatchAll") {
-        m_Board.SetCatchAll(value == "true");
-        m_Board.ClearHash();
+        m_Engine.SetCatchAll(value == "true");
+        m_Engine.ClearHash();
     }
 
     else if (name == "Clear Hash") {
-        m_Board.ClearHash();
+        m_Engine.ClearHash();
     }
 
     else if (name == "Move Overhead") {
-        Options::MoveOverhead = std::stoi(value);
+        Options::MoveOverhead = Utils::ParseInt(value, 10);
     }
 
     else if (name == "Contempt") {
-        m_Board.SetContempt(std::stoi(value));
+        m_Engine.SetContempt(Utils::ParseInt(value, m_Engine.GetContempt()));
     }
 
     else if (name == "Minimum Thinking Time") {
-        Options::MinimumThinkingTime = std::stoi(value);
+        Options::MinimumThinkingTime = Utils::ParseInt(value, 30);
     }
 }
 
 void UciHandler::command_flip() {
-    m_SideToMove = Chess::InvertColor(m_SideToMove);
-    m_Board.FlipSideToMove();
+    Chess::Board board = m_Game.GetBoard();
+    board.FlipSideToMove();
+
+    m_Game.Reset(board);
 }
 
-void UciHandler::command_debug() {
-    m_Board.PrintBoard(m_SideToMove);
+void UciHandler::command_debug() const {
+    std::cout << Chess::Notation::Describe(m_Game.GetBoard()) << std::flush;
 }
 
 // --------- Methods ---------
 
 UciHandler::UciHandler() {
-    m_SideToMove = m_Board.LoadFromFen(Chess::DefaultFEN);
+    m_Engine.SetInfoCallback([](const Chess::SearchInfo& info) {
+        std::cout << "info depth " << info.Depth << " seldepth " << info.SelDepth << " score ";
+
+        if (info.Mate) std::cout << "mate " << *info.Mate;
+        else std::cout << "cp " << info.Score;
+
+        const uint64_t nps = info.Nodes * 1000ull / static_cast<uint64_t>(info.TimeMs);
+
+        std::cout << " nodes " << info.Nodes << " nps " << nps << " time " << info.TimeMs
+            << " pv " << Chess::Notation::ToUci(info.BestMove) << std::endl;
+    });
 }
 
 UciHandler::~UciHandler() {
@@ -322,37 +347,17 @@ void UciHandler::HandleCommand(const std::string& command) {
 }
 
 void UciHandler::stopCurrentSearch() {
-    m_Board.CancelSearch();
-    if (m_PonderThread.joinable()) m_PonderThread.join();
-    if (m_SearchThread.joinable()) m_SearchThread.join();
-}
+    if (!m_SearchThread.joinable()) return;
 
-Chess::Move UciHandler::uciToMove(const std::string& uci) const {
-    if (uci.size() < 4) return Chess::Move();
-
-    const int from = Chess::StringNotationToIndex(uci[0], uci[1]);
-    const int to = Chess::StringNotationToIndex(uci[2], uci[3]);
-
-    const bool isPromotion = uci.size() > 4;
-    const Chess::MoveFlag promoFlag = isPromotion ? Utils::CharToPromo(uci[4]) : Chess::MoveFlag::None;
-
-    for (Chess::Move move : m_Board.GetLegalMoves(from)) {
-        if (move.TargetSquare != to) continue;
-
-        if (Chess::isPromotion(move.Flag)) {
-            if (isPromotion && Chess::HasFlag(move.Flag, promoFlag)) return move;
-        } else {
-            if (!isPromotion) return move;
-        }
-    }
-
-    return Chess::Move();
+    m_SearchThread.request_stop();
+    m_SearchThread.join();
 }
 
 void UciHandler::doUciMove(const std::string& uci) {
-    if (const Chess::Move move = uciToMove(uci)) {
-        m_Board.DoMove(move);
-        m_SideToMove = Chess::InvertColor(m_SideToMove);
+    if (const std::optional<Chess::Move> move = Chess::Notation::ParseUci(m_Game.GetBoard(), uci)) {
+        m_Game.DoMove(*move);
+    } else {
+        std::cerr << "Invalid move: \"" << uci << "\"" << std::endl;
     }
 }
 
@@ -362,23 +367,24 @@ UciHandler::GoParams UciHandler::parseGoParams(const std::string& command) const
     // start after the "go" token
     unsigned int currentToken = 1u;
 
-    const auto ConsumeToken = [&]() -> const std::string& { return tokens[currentToken++]; };
+    static const std::string Missing;
+    const auto ConsumeToken = [&]() -> const std::string& { return currentToken < tokens.size() ? tokens[currentToken++] : Missing; };
 
     GoParams params;
 
     while (currentToken < tokens.size()) {
         const std::string& token = ConsumeToken();
 
-        if (token == "wtime") params.Wtime = std::stoi(ConsumeToken());
-        else if (token == "btime") params.Btime = std::stoi(ConsumeToken());
-        else if (token == "winc") params.Winc = std::stoi(ConsumeToken());
-        else if (token == "binc") params.Binc = std::stoi(ConsumeToken());
-        else if (token == "movestogo")params.Movestogo = std::stoi(ConsumeToken());
-        else if (token == "movetime") params.Movetime = std::stoi(ConsumeToken());
-        else if (token == "depth") params.Depth = std::stoi(ConsumeToken());
+        if (token == "wtime") params.Wtime = Utils::ParseInt(ConsumeToken(), params.Wtime);
+        else if (token == "btime") params.Btime = Utils::ParseInt(ConsumeToken(), params.Btime);
+        else if (token == "winc") params.Winc = Utils::ParseInt(ConsumeToken(), params.Winc);
+        else if (token == "binc") params.Binc = Utils::ParseInt(ConsumeToken(), params.Binc);
+        else if (token == "movestogo")params.Movestogo = Utils::ParseInt(ConsumeToken(), params.Movestogo);
+        else if (token == "movetime") params.Movetime = Utils::ParseInt(ConsumeToken(), params.Movetime);
+        else if (token == "depth") params.Depth = Utils::ParseInt(ConsumeToken(), params.Depth);
         else if (token == "infinite") params.Infinite = true;
         else if (token == "perft") {
-            params.Depth = std::stoi(ConsumeToken()); params.Perft = true;
+            params.Depth = Utils::ParseInt(ConsumeToken(), params.Depth); params.Perft = true;
         }
     }
 
@@ -390,7 +396,7 @@ int UciHandler::computeThinkTime(const GoParams& params) const {
         return params.Movetime;
     }
 
-    const bool isBlack = m_SideToMove == Chess::PieceColor::Black;
+    const bool isBlack = m_Game.GetBoard().GetSideToMove() == Chess::PieceColor::Black;
 
     const int rawRemaining = isBlack ? params.Btime : params.Wtime;
     const int increment = std::max(0, isBlack ? params.Binc : params.Winc);
@@ -411,7 +417,7 @@ int UciHandler::computeThinkTime(const GoParams& params) const {
     if (params.Movestogo > 0) {
         movesToGo = params.Movestogo;
     } else {
-        const int movesPlayed = static_cast<int>(m_Board.GetMoveCount()) / 2;
+        const int movesPlayed = m_Game.GetBoard().GetFullMoveNumber() - 1;
         movesToGo = std::max(50 - movesPlayed, 17);
     }
 

@@ -145,13 +145,9 @@ void BoardView::AddArrow(uint8_t start, uint8_t end) {
 
 void BoardView::AnimateMove(Chess::Move move, bool animate) {
     if (Chess::isCastle(move.Flag)) {
-        const int rank = Chess::ToRank(move.StartingSquare);
-        const bool kingSide = Chess::HasFlag(move.Flag, Chess::MoveFlag::CastleKingSide);
+        const Chess::Move rook = Chess::CastleRookMove(move);
 
-        m_Animations.emplace_back(
-            static_cast<uint8_t>(Chess::To2DIndex(rank, kingSide ? 7 : 0)),
-            static_cast<uint8_t>(Chess::To2DIndex(rank, kingSide ? 5 : 3))
-        );
+        m_Animations.emplace_back(rook.StartingSquare, rook.TargetSquare);
     }
 
     if (Chess::HasFlag(move.Flag, Chess::MoveFlag::Capture)) {
@@ -208,7 +204,9 @@ void BoardView::Update(float deltaTime) {
 #pragma region Input
 
 bool BoardView::canGrab(int idx) const {
-    return m_Interactive && (m_Game.Board().GetOccupancyMap(m_Game.SideToMove()) & Chess::IndexToMask(idx));
+    const Chess::Piece piece = m_Game.Board().GetPieceAt(idx);
+
+    return m_Interactive && piece.Type != Chess::PieceType::None && piece.Color == m_Game.SideToMove();
 }
 
 void BoardView::select(int idx) {
@@ -502,7 +500,6 @@ void BoardView::renderPiece(sf::RenderTarget& target, Chess::Piece piece, float 
 
 void BoardView::renderPieces(const UI::Painter& painter, bool mouseHeld) const {
     const Chess::Board& board = m_Game.Board();
-    const uint64_t occupancy = board.GetOccupancyMap();
 
     // the dragged piece is drawn at the mouse instead
     const int dragged = mouseHeld ? m_Selected : Chess::NullPos;
@@ -512,7 +509,7 @@ void BoardView::renderPieces(const UI::Painter& painter, bool mouseHeld) const {
     batch.reserve((Chess::NullPos + 4) * 6);
 
     for (int idx = 0; idx < Chess::NullPos; ++idx) {
-        if (idx == dragged || !(occupancy & Chess::IndexToMask(idx))) continue;
+        if (idx == dragged || board.GetPieceAt(idx).Type == Chess::PieceType::None) continue;
 
         const bool animating = std::any_of(m_Animations.begin(), m_Animations.end(), [idx](const PieceMoveAnim& anim) {
             return anim.End == idx;
@@ -587,7 +584,6 @@ void BoardView::renderHighlights(const UI::Painter& painter, sf::Vector2i mouse)
     }
 
     const std::optional<int> hovered = squareAt(mouse);
-    const uint64_t enemies = m_Game.Board().GetOccupancyMap(Chess::InvertColor(m_Game.SideToMove()));
 
     const float dotRadius = m_Square * 0.15f;
     const float dotOffset = m_Square * 0.5f - dotRadius;
@@ -598,7 +594,7 @@ void BoardView::renderHighlights(const UI::Painter& painter, sf::Vector2i mouse)
 
         if (m_Theme->DrawHoveredLegalSq() && hovered && move.TargetSquare == *hovered) {
             Utils::RenderQuad(target, m_Theme->GetLegalMoveHighlight(), position, squareSize);
-        } else if (enemies & Chess::IndexToMask(move.TargetSquare)) {
+        } else if (Chess::HasFlag(move.Flag, Chess::MoveFlag::Capture) && !Chess::HasFlag(move.Flag, Chess::MoveFlag::EnPassant)) {
             m_Theme->RenderCaptureOverlay(target, position, m_Square);
         } else {
             if (!dot) {
@@ -836,7 +832,7 @@ void BoardView::renderVersus(const UI::Painter& painter) const {
         if (measured > maxWidth) size = std::max(8u, static_cast<unsigned int>(static_cast<float>(size) * maxWidth / measured));
 
         return size;
-    };
+        };
 
     const unsigned int topSize = fitted(m_VersusTop), bottomSize = fitted(m_VersusBottom);
     const unsigned int vsSize = std::max(8u, static_cast<unsigned int>(boardSize * 0.04f * pop));

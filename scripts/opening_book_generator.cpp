@@ -3,10 +3,8 @@
 #include <algorithm>
 #include <cmath>
 #include <sstream>
-#include <cstring>
 
-#define CHESS_EXPOSE_INTERNALS
-#include "../include/Engine/Chess.hpp"
+#include "../include/Chess/Chess.hpp"
 
 struct BookEntry {
     uint64_t Hash;
@@ -18,9 +16,7 @@ struct BookEntry {
 std::vector<BookEntry> g_BookEntries;
 
 static void AddLine(const std::string& moves) {
-    Chess::Board board;
-
-    Chess::PieceColor sideToMove = board.LoadFromFen(Chess::DefaultFEN);
+    Chess::Game game;
 
     std::istringstream iss(moves);
     std::string uciMove;
@@ -28,18 +24,10 @@ static void AddLine(const std::string& moves) {
     unsigned int numMovesAdded = 0u;
 
     while (iss >> uciMove) {
-        // Parse UCI move
-        Chess::Move move(
-            Chess::To2DIndex('8' - uciMove[1], uciMove[0] - 'a'),
-            Chess::To2DIndex('8' - uciMove[3], uciMove[2] - 'a')
-        );
-
-        const std::vector<Chess::Move> legalMoves = board.GetLegalMoves(move.StartingSquare);
-
-        const auto it = std::find(legalMoves.begin(), legalMoves.end(), move);
+        const std::optional<Chess::Move> move = Chess::Notation::ParseUci(game.GetBoard(), uciMove);
 
         // Move is illegal
-        if (it == legalMoves.end()) {
+        if (!move) {
             // delete the entire line
             if (numMovesAdded > 0u) {
                 g_BookEntries.erase(g_BookEntries.end() - numMovesAdded, g_BookEntries.end());
@@ -48,30 +36,16 @@ static void AddLine(const std::string& moves) {
             break;
         }
 
-        move = *it;
-
-        // Check for promotion
-        if (uciMove.length() == 5) {
-            switch (uciMove[4]) {
-            case 'q': move.Flag = Chess::AddFlag(move.Flag, Chess::MoveFlag::PromoteToQueen); break;
-            case 'r': move.Flag = Chess::AddFlag(move.Flag, Chess::MoveFlag::PromoteToRook); break;
-            case 'n': move.Flag = Chess::AddFlag(move.Flag, Chess::MoveFlag::PromoteToKnight); break;
-            case 'b': move.Flag = Chess::AddFlag(move.Flag, Chess::MoveFlag::PromoteToBishop); break;
-            }
-        }
-
         // Add to book
         g_BookEntries.emplace_back(
-            board.m_Hash,
-            move.StartingSquare, move.TargetSquare,
-            static_cast<uint16_t>(move.Flag)
+            game.GetBoard().GetHash(),
+            move->StartingSquare, move->TargetSquare,
+            static_cast<uint16_t>(move->Flag)
         );
 
         ++numMovesAdded;
 
-        // Make move
-        board.DoMove(move);
-        sideToMove = InvertColor(sideToMove);
+        game.DoMove(*move);
     }
 }
 
@@ -522,43 +496,20 @@ int main() {
 
     g_BookEntries.erase(last, g_BookEntries.end());
 
-    // Calculate optimal column count based on sqrt of number of entries
     const std::size_t numEntries = g_BookEntries.size();
-    const std::size_t colSize = static_cast<std::size_t>(std::sqrt(numEntries));
-
-    std::cout << "{" << std::endl;
 
     for (std::size_t i = 0; i < numEntries; ++i) {
         const auto& e = g_BookEntries[i];
 
-        // Print indentation at start of row
-        if (i % colSize == 0) {
-            std::cout << "    ";
-        }
-
-        // Print entry
         std::cout << "{0x" << std::hex << e.Hash << std::dec
             << ", " << +e.StartSquare
             << ", " << +e.TargetSquare
-            << ", " << e.Flag << "}";
-
-        // Add comma if not the last entry
-        if (i < numEntries - 1) {
-            std::cout << ", ";
-        }
-
-        // Newline at end of row or at the end
-        if ((i + 1) % colSize == 0 || i == numEntries - 1) {
-            std::cout << std::endl;
-        }
+            << ", " << e.Flag << "},\n";
     }
-
-    std::cout << "};" << std::endl << std::endl;
 
     // Print statistics
     std::cerr << "Opening book generated successfully!" << std::endl;
     std::cerr << "Total entries: " << numEntries << std::endl;
-    std::cerr << "Entries per row: " << colSize << std::endl;
 
     return 0;
 }

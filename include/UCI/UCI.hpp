@@ -4,7 +4,7 @@
 #include <thread>
 #include <cstdint>
 
-#include "Engine/Chess.hpp"
+#include "Chess/Chess.hpp"
 
 class UciHandler {
 private:
@@ -32,7 +32,6 @@ private:
 
     void stopCurrentSearch();
 
-    Chess::Move uciToMove(const std::string& uci) const;
     void doUciMove(const std::string& uci);
 
     void command_stop();
@@ -43,14 +42,13 @@ private:
     void command_go(const std::string& command);
     void command_setoption(const std::string& command);
     void command_flip();
-    void command_debug();
+    void command_debug() const;
 
-    Chess::Board m_Board;
-    Chess::PieceColor m_SideToMove;
-    Chess::PieceColor m_LastEngineColor;
+    Chess::Game m_Game;
+    Chess::Engine m_Engine;
+    Chess::PieceColor m_LastEngineColor{Chess::PieceColor::White};
 
-    std::thread m_SearchThread;
-    std::thread m_PonderThread;
+    std::jthread m_SearchThread;
 
 public:
     UciHandler();

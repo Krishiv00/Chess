@@ -54,21 +54,21 @@ void Application::openMenu() {
 
     const auto addRow = [this](Column& page, const std::string& title, const std::string& description, std::unique_ptr<Widget> control) -> FormRow& {
         return page.Add<FormRow>(title, description, std::move(control));
-    };
+        };
 
     const auto addToggle = [&](Column& page, const std::string& title, const std::string& description, bool& value, std::function<void()> onChange = {}) -> FormRow& {
         return addRow(page, title, description, std::make_unique<Toggle>(m_Ctx, value, std::move(onChange)));
-    };
+        };
 
     const auto makeButton = [this](const std::string& label, std::function<void()> onClick) {
         auto button = std::make_unique<Button>(m_Ctx, label, ButtonKind::Standard, std::nullopt, std::move(onClick));
         button->Width(120.f);
         return button;
-    };
+        };
 
     const auto makeChoices = [this](std::vector<Choice> choices, std::function<int()> get, std::function<void(int)> set) {
         return std::make_unique<ChoiceBar>(m_Ctx, std::move(choices), std::move(get), std::move(set), 200.f);
-    };
+        };
 
     /* Engine */ {
         auto page = std::make_unique<Column>(m_Ctx);
@@ -122,7 +122,7 @@ void Application::openMenu() {
             page->Add<Label>(title, 11.5f, Tone::Dim, true);
             page->Add<ScrollView>(std::make_unique<TileGrid>(m_Ctx, std::move(model)), height);
             page->Add<Spacer>(6.f);
-        };
+            };
 
         TileGrid::Model themes;
         themes.Count = Themes::Count;
@@ -140,7 +140,7 @@ void Application::openMenu() {
             painter.Fill(sf::FloatRect({rect.position.x + half, rect.position.y}, {half, half}), colors[1]);
             painter.Fill(sf::FloatRect({rect.position.x, rect.position.y + half}, {half, half}), colors[1]);
             painter.Fill(sf::FloatRect({rect.position.x + half, rect.position.y + half}, {half, half}), colors[0]);
-        };
+            };
 
         TileGrid::Model pieces;
         pieces.Count = m_PieceSets.Count();
@@ -167,7 +167,7 @@ void Application::openMenu() {
             };
 
             painter.Target.draw(vertices, 4, sf::PrimitiveType::TriangleStrip, preview);
-        };
+            };
 
         addPicker("BOARD THEME", std::move(themes));
         addPicker("PIECES", std::move(pieces));
@@ -205,7 +205,7 @@ void Application::openMenu() {
             field->MaxLength(Limits::PlayerNameMax);
 
             return field;
-        };
+            };
 
         addRow(*page, "Player name", "Shown to your opponent", makeField("Player", m_Settings.PlayerName));
 
@@ -232,7 +232,7 @@ void Application::openNewGame() {
             {"Engine", "Play the computer", Icon::Cpu},
             {"Local", "Two players, one screen", Icon::Users},
             {"Online", "Play a friend with a code", Icon::Globe}
-        },
+    },
         [this]() { return static_cast<int>(m_NewGameMode); },
         [this](int index) { m_NewGameMode = static_cast<GameMode>(index); }
     );
@@ -292,7 +292,7 @@ void Application::openNewGame() {
             m_NewGameFen = from.Value();
             to.SetValue(m_NewGameFen);
         });
-    };
+        };
 
     mirror(plainField, roomField);
     mirror(roomField, plainField);
@@ -303,8 +303,15 @@ void Application::openNewGame() {
     footer.Add<Button>("Cancel", ButtonKind::Standard, std::nullopt, [this]() { closeDialog(); });
 
     footer.Add<Button>("Start Game", ButtonKind::Primary, std::nullopt, [this, &error]() {
-        if (!m_NewGameFen.empty() && !Fen::Parse(m_NewGameFen)) {
+        const std::optional<Chess::Placement> placement = m_NewGameFen.empty() ? std::nullopt : Chess::Notation::ParseFen(m_NewGameFen);
+
+        if (!m_NewGameFen.empty() && !placement) {
             error.SetText("That doesn't look like a valid FEN.");
+            return;
+        }
+
+        if (placement && !Chess::Notation::IsPlausible(*placement)) {
+            error.SetText("That position can't be played.");
             return;
         }
 
@@ -313,7 +320,9 @@ void Application::openNewGame() {
     }).ShowIf([this]() { return m_NewGameMode != GameMode::Online; });
 
     footer.Add<Button>("Host Game", ButtonKind::Primary, std::nullopt, [this, &error]() {
-        if (!m_NewGameFen.empty() && !Fen::Plausible(m_NewGameFen)) {
+        const std::optional<Chess::Placement> placement = m_NewGameFen.empty() ? std::nullopt : Chess::Notation::ParseFen(m_NewGameFen);
+
+        if (!m_NewGameFen.empty() && !(placement && Chess::Notation::IsPlausible(*placement))) {
             error.SetText("That position can't be played online.");
             return;
         }
@@ -392,9 +401,9 @@ void Application::openNotation() {
         Column& box = content->Add<Column>(0.f, 12.f, 12.f);
         box.Background(m_Ctx.Pal.Inset, std::nullopt, 8.f);
         box.Add<ScrollView>(std::make_unique<TextBlock>(m_Ctx, std::move(text), 13.f), height);
-    };
+        };
 
-    addSection("FEN", m_Game.Board().GetFen(m_Game.SideToMove()), 40.f);
+    addSection("FEN", Chess::Notation::ToFen(m_Game.Board()), 40.f);
     addSection("PGN", buildPgn(), 220.f);
 
     showDialog(std::make_unique<Dialog>(m_Ctx, std::move(content), 520.f));
@@ -415,7 +424,7 @@ void Application::openWelcome() {
     const auto confirm = [this, &name]() {
         m_Settings.PlayerName = name.Value().empty() ? "Player" : name.Value();
         closeDialog();
-    };
+        };
 
     name.SetOnSubmit(confirm);
 

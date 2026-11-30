@@ -1,11 +1,10 @@
 #pragma once
 
 #include <atomic>
-#include <mutex>
 #include <optional>
 #include <thread>
 
-#include "Engine/Chess.hpp"
+#include "Chess/Chess.hpp"
 
 struct SearchLimit {
     bool ByDepth{false};
@@ -22,12 +21,11 @@ public:
     };
 
 private:
-    void joinAll();
+    void stopAll();
 
-    Chess::Board& m_Board;
+    Chess::Engine m_Engine;
 
-    std::thread m_SearchThread;
-    std::thread m_PonderThread;
+    std::jthread m_Thread;
 
     std::atomic<bool> m_Thinking{false};
 
@@ -35,15 +33,20 @@ private:
     std::optional<Result> m_Result;
 
 public:
-    explicit EngineRunner(Chess::Board& board) : m_Board(board) {}
+    EngineRunner() = default;
     ~EngineRunner();
 
     EngineRunner(const EngineRunner&) = delete;
     EngineRunner& operator=(const EngineRunner&) = delete;
 
-    void Search(const Chess::Board& board, Chess::PieceColor side, const SearchLimit& limit, bool suggestion);
+    [[nodiscard]]
+    inline Chess::Engine& Engine() noexcept {
+        return m_Engine;
+    }
 
-    void Ponder(Chess::Board board, Chess::PieceColor opponent);
+    void Search(const Chess::Game& game, const SearchLimit& limit, bool suggestion);
+
+    void Ponder(Chess::Game game);
     void StopPonder();
 
     void Skip();

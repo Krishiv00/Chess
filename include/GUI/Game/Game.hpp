@@ -1,29 +1,8 @@
 #pragma once
 
 #include <optional>
-#include <string>
-#include <vector>
 
-#include "Engine/Chess.hpp"
-
-namespace Fen {
-    struct Parsed {
-        std::string Text; // normalised
-        bool BlackToMove;
-        unsigned int FullMove;
-    };
-
-    [[nodiscard]]
-    std::optional<Parsed> Parse(const std::string& text);
-
-    [[nodiscard]]
-    bool Plausible(const std::string& text);
-}
-
-namespace Notation {
-    [[nodiscard]]
-    std::string ToSan(const Chess::Board& board, Chess::Move move);
-}
+#include "Chess/Chess.hpp"
 
 enum class GameResult : uint8_t {
     None,
@@ -46,18 +25,16 @@ public:
 
 private:
     struct Snapshot {
-        std::string Fen;
+        Chess::Game Position;
         Chess::Move LastMove;
         std::vector<Entry> History;
         Chess::PieceColor FirstSide;
         unsigned int FirstMoveNumber;
     };
 
-    void loadPosition(const std::string& fen);
     void updateResult();
 
-    Chess::Board m_Board;
-    Chess::PieceColor m_SideToMove{Chess::PieceColor::White};
+    Chess::Game m_Position;
     Chess::Move m_LastMove;
 
     std::vector<Entry> m_History;
@@ -71,6 +48,7 @@ private:
     std::optional<Snapshot> m_Inspection;
 
 public:
+    // if the position can be player. No-op if not
     [[nodiscard]]
     bool Reset(const std::string& fen = Chess::DefaultFEN);
 
@@ -89,18 +67,18 @@ public:
     void EndInspection();
 
     [[nodiscard]]
-    inline const Chess::Board& Board() const noexcept {
-        return m_Board;
+    inline const Chess::Game& Position() const noexcept {
+        return m_Position;
     }
 
     [[nodiscard]]
-    inline Chess::Board& Board() noexcept {
-        return m_Board;
+    inline const Chess::Board& Board() const noexcept {
+        return m_Position.GetBoard();
     }
 
     [[nodiscard]]
     inline Chess::PieceColor SideToMove() const noexcept {
-        return m_SideToMove;
+        return Board().GetSideToMove();
     }
 
     [[nodiscard]]

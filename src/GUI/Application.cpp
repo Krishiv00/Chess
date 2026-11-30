@@ -17,20 +17,6 @@ namespace {
     // unanswered draw offers lapse after this long
     constexpr float DrawOfferDuration = 10.f;
 
-    int Material(const Chess::Board& board, Chess::PieceColor color) {
-        constexpr uint8_t Values[] = {1, 3, 3, 5, 9, 0};
-
-        const uint64_t pieces = board.GetOccupancyMap(color);
-
-        int total = 0;
-
-        for (int square = 0; square < Chess::NullPos; ++square) {
-            if (pieces & Chess::IndexToMask(square)) total += Values[static_cast<int>(board.GetPieceAt(square).Type)];
-        }
-
-        return total;
-    }
-
     std::string FormatMaterial(int difference) {
         return difference == 0 ? std::string() : (difference > 0 ? "+" : "") + std::to_string(difference);
     }
@@ -428,7 +414,7 @@ bool Application::LoadResources(const std::filesystem::path& root) {
         applyMove(move, animate);
 
         // moves made while inspecting are only for looking around
-        if (online() && !m_Game.Inspecting()) m_Net.Send(Net::EventType::Move, Chess::MoveToUCI(move));
+        if (online() && !m_Game.Inspecting()) m_Net.Send(Net::EventType::Move, Chess::Notation::ToUci(move));
         };
     m_BoardView.OnIllegalMove = [this]() { m_Sfx.Play(Sfx::Illegal); };
     m_BoardView.OnPromotionPrompt = [this]() { m_Sfx.Play(Sfx::Notify); };
@@ -511,11 +497,11 @@ void Application::applySound() {
 void Application::applyEngineConfig() {
     m_Engine.Reset();
 
-    const Chess::Board& board = m_Game.Board();
+    Chess::Engine& engine = m_Engine.Engine();
 
-    board.SetHashSize(static_cast<unsigned int>(m_Settings.HashMB));
-    board.SetCatchAll(m_Settings.CatchAll);
-    board.SetThreads(static_cast<unsigned int>(m_Settings.Threads));
+    engine.SetHashSize(static_cast<unsigned int>(m_Settings.HashMB));
+    engine.SetCatchAll(m_Settings.CatchAll);
+    engine.SetThreads(static_cast<unsigned int>(m_Settings.Threads));
 
     m_ConfigDirty = false;
 }
@@ -559,12 +545,18 @@ bool Application::evalBarVisible() const noexcept {
 bool Application::startNewGame(GameMode mode, bool playAsBlack, const std::string& fen, bool playSound) {
     const std::string position = fen.empty() ? std::string(Chess::DefaultFEN) : fen;
 
-    if (!Fen::Parse(position)) return false;
+    // verify first to avoid invalid positions
+    const std::optional<Chess::Placement> placement = Chess::Notation::ParseFen(position);
+
+    if (!placement || !Chess::Notation::IsPlausible(*placement)) return false;
 
     if (mode != GameMode::Online) m_Net.Close();
 
     m_Engine.Reset();
     (void)m_Game.Reset(position);
+
+    m_Engine.Engine().NewGame();
+    m_Analysis.NewGame();
 
     m_StartFen = position;
     m_Rematch = Rematch::None;
@@ -597,7 +589,7 @@ void Application::applyMove(Chess::Move move, bool animate) {
 
     const bool selfMove = (mover == Chess::PieceColor::White) != m_BoardView.Flipped();
 
-    if (m_Game.Board().isUnderCheck(m_Game.SideToMove())) m_Sfx.Play(Sfx::Check);
+    if (m_Game.Board().IsUnderCheck()) m_Sfx.Play(Sfx::Check);
     else if (Chess::isCastle(move.Flag)) m_Sfx.Play(Sfx::SpecialMove);
     else if (Chess::isPromotion(move.Flag)) m_Sfx.Play(Sfx::Promotion);
     else if (Chess::HasFlag(move.Flag, Chess::MoveFlag::Capture) || Chess::HasFlag(move.Flag, Chess::MoveFlag::EnPassant)) m_Sfx.Play(Sfx::Capture);
@@ -614,7 +606,7 @@ void Application::afterPositionChanged() {
     if (m_Game.SideToMove() == engineColor()) {
         startSearch(false);
     } else if (m_Settings.Ponder && !m_Engine.Thinking()) {
-        m_Engine.Ponder(m_Game.Board(), m_PlayerColor);
+        m_Engine.Ponder(m_Game.Position());
     }
 }
 
@@ -624,12 +616,11 @@ void Application::startSearch(bool suggestion) {
     // the hash is about to be touched
     m_Engine.StopPonder();
 
-    const Chess::Board& board = m_Game.Board();
     const Chess::PieceColor side = m_Game.SideToMove();
 
-    board.SetEngineColor(side);
+    m_Engine.Engine().SetEngineColor(side);
 
-    if (m_Settings.CatchAll && side != m_LastEngineColor) board.ClearHash();
+    if (m_Settings.CatchAll && side != m_LastEngineColor) m_Engine.Engine().ClearHash();
 
     m_LastEngineColor = side;
 
@@ -639,7 +630,7 @@ void Application::startSearch(bool suggestion) {
     limit.Depth = m_Settings.SearchDepth;
     limit.UseBook = m_Settings.OwnBook;
 
-    m_Engine.Search(board, side, limit, suggestion);
+    m_Engine.Search(m_Game.Position(), limit, suggestion);
 }
 
 void Application::restartEngineGame() {
@@ -743,60 +734,34 @@ void Application::updateEvaluation() {
         return;
     }
 
-    m_EvalBar.SetEval(m_Game.Board().GetConfidence(m_Game.SideToMove(), m_Settings.EvalDepth));
+    m_EvalBar.SetEval(m_Analysis.GetConfidence(m_Game.Position(), m_Settings.EvalDepth));
 }
 
 std::string Application::buildPgn() const {
-    const auto& history = m_Game.History();
-
-    std::string white = "White", black = "Black";
+    Chess::Notation::PgnGame game;
 
     if (m_Mode != GameMode::Local) {
         const std::string mine = m_Settings.PlayerName.empty() ? "Player" : m_Settings.PlayerName;
         const std::string theirs = online() ? (m_Net.PeerName().empty() ? "Opponent" : m_Net.PeerName()) : std::string(Chess::EngineName);
 
-        (m_PlayerColor == Chess::PieceColor::White ? white : black) = mine;
-        (m_PlayerColor == Chess::PieceColor::White ? black : white) = theirs;
+        (m_PlayerColor == Chess::PieceColor::White ? game.White : game.Black) = mine;
+        (m_PlayerColor == Chess::PieceColor::White ? game.Black : game.White) = theirs;
     }
-
-    std::string result = "*";
-
-    if (m_Game.Over()) result = !m_Game.Winner() ? "1/2-1/2" : *m_Game.Winner() == Chess::PieceColor::White ? "1-0" : "0-1";
 
     char date[16] = "????.??.??";
     const std::time_t now = std::time(nullptr);
 
     if (const std::tm* local = std::localtime(&now)) (void)std::strftime(date, sizeof(date), "%Y.%m.%d", local);
 
-    std::string pgn = std::string("[Event \"Casual game\"]\n[Date \"") + date + "\"]\n[White \"" + white + "\"]\n[Black \"" + black + "\"]\n[Result \"" + result + "\"]\n";
+    game.Date = date;
+    game.Result = Chess::Notation::PgnResult(m_Game.Over(), m_Game.Winner());
+    game.StartFen = m_StartFen;
+    game.FirstSide = m_Game.FirstSide();
+    game.FirstMoveNumber = m_Game.FirstMoveNumber();
 
-    if (m_StartFen != std::string(Chess::DefaultFEN)) pgn += "[SetUp \"1\"]\n[FEN \"" + m_StartFen + "\"]\n";
+    for (const Game::Entry& entry : m_Game.History()) game.Moves.push_back(entry.San);
 
-    pgn += "\n";
-
-    std::string line;
-    const auto emit = [&](const std::string& token) {
-        if (!line.empty() && line.size() + 1 + token.size() > 80) {
-            pgn += line + "\n";
-            line.clear();
-        }
-
-        line += (line.empty() ? "" : " ") + token;
-        };
-
-    for (std::size_t ply = 0; ply < history.size(); ++ply) {
-        const bool whiteMove = (m_Game.FirstSide() == Chess::PieceColor::White) == (ply % 2 == 0);
-        const unsigned int number = m_Game.FirstMoveNumber() + static_cast<unsigned int>((ply + (m_Game.FirstSide() == Chess::PieceColor::Black ? 1 : 0)) / 2);
-
-        if (whiteMove) emit(std::to_string(number) + ".");
-        else if (ply == 0) emit(std::to_string(number) + "...");
-
-        emit(history[ply].San);
-    }
-
-    emit(result);
-
-    return pgn + line + "\n";
+    return Chess::Notation::ToPgn(game);
 }
 
 void Application::notify(std::string text, float seconds) {
@@ -811,7 +776,7 @@ Net::Session::Config Application::netConfig() const {
 }
 
 void Application::startHosting(const std::string& fen, bool evalBar, bool assist) {
-    const std::optional<Fen::Parsed> parsed = Fen::Parse(fen.empty() ? std::string(Chess::DefaultFEN) : fen);
+    const std::optional<Chess::Placement> placement = Chess::Notation::ParseFen(fen.empty() ? std::string(Chess::DefaultFEN) : fen);
 
     // the color is random, rematches swap it
     std::random_device device;
@@ -821,7 +786,7 @@ void Application::startHosting(const std::string& fen, bool evalBar, bool assist
     m_NetEval = evalBar;
     m_NetAssist = assist;
     m_NetBegun = false;
-    m_NetFen = parsed ? parsed->Text : std::string(Chess::DefaultFEN);
+    m_NetFen = placement ? Chess::Notation::ToFen(*placement) : std::string(Chess::DefaultFEN);
 
     m_Net.Host(Net::GenerateCode(), netConfig());
 
@@ -845,16 +810,8 @@ bool Application::beginOnlineGame(bool playAsBlack, const std::string& fen) {
 
     const std::string unplayable = "That starting position can't be played, the online game was cancelled.";
 
-    if (!Fen::Plausible(fen)) {
+    if (!startNewGame(GameMode::Online, playAsBlack, fen)) {
         dropOnline(unplayable);
-        return false;
-    }
-
-    (void)startNewGame(GameMode::Online, playAsBlack, fen);
-
-    if (m_Game.Board().isUnderCheck(Chess::InvertColor(m_Game.SideToMove()))) {
-        (void)startNewGame(GameMode::Local, false, "", false);
-        notify(unplayable, 10.f);
         return false;
     }
 
@@ -975,7 +932,7 @@ void Application::handleNetEvent(const Net::Event& event) {
         std::size_t theirs = 0;
         (void)std::from_chars(event.Text.data(), event.Text.data() + event.Text.size(), theirs);
 
-        if (mine == theirs + 1) m_Net.Send(Net::EventType::Move, Chess::MoveToUCI(m_Game.History().back().Move));
+        if (mine == theirs + 1) m_Net.Send(Net::EventType::Move, Chess::Notation::ToUci(m_Game.History().back().Move));
         else if (mine != theirs && mine + 1 != theirs) dropOnline("The two games got out of sync, the online game was ended.");
         break;
     }
@@ -1051,18 +1008,9 @@ void Application::receiveMove(const std::string& uci) {
         return;
     }
 
-    const Chess::Board& board = m_Game.Board();
-    const uint64_t pieces = board.GetOccupancyMap(mover);
-
-    for (int square = 0; square < Chess::NullPos; ++square) {
-        if (!(pieces & Chess::IndexToMask(square))) continue;
-
-        for (const Chess::Move& move : board.GetLegalMoves(square)) {
-            if (Chess::MoveToUCI(move) != uci) continue;
-
-            applyMove(move, true);
-            return;
-        }
+    if (const std::optional<Chess::Move> move = Chess::Notation::ParseUci(m_Game.Board(), uci)) {
+        applyMove(*move, true);
+        return;
     }
 
     kickOpponent("Your opponent sent an illegal move.");
@@ -1212,7 +1160,7 @@ void Application::syncPanel() {
     }
 
     const int material[] = {
-        Material(m_Game.Board(), Chess::PieceColor::White), Material(m_Game.Board(), Chess::PieceColor::Black)
+        m_Game.Board().GetMaterial(Chess::PieceColor::White), m_Game.Board().GetMaterial(Chess::PieceColor::Black)
     };
 
     const auto describe = [&](Chess::PieceColor color) {
@@ -1324,7 +1272,7 @@ void Application::Update(float deltaTime, sf::Vector2i mousePosition) {
             } else if (!m_Game.Inspecting() && m_Net.Connected() && m_Game.SideToMove() == m_PlayerColor) {
                 // a best move in an online game is a move of mine, so the opponent needs it too
                 applyMove(result->Move, true);
-                m_Net.Send(Net::EventType::Move, Chess::MoveToUCI(result->Move));
+                m_Net.Send(Net::EventType::Move, Chess::Notation::ToUci(result->Move));
             }
         }
     }

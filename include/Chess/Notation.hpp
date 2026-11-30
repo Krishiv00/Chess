@@ -1,0 +1,61 @@
+#pragma once
+
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "Chess/Board.hpp"
+
+namespace Chess::Notation {
+    [[nodiscard]]
+    std::string SquareName(int sq);
+
+    [[nodiscard]]
+    std::optional<Placement> ParseFen(std::string_view text);
+
+    // whether the position is possible in a real game
+    [[nodiscard]]
+    bool IsPlausible(const Placement& placement);
+
+    [[nodiscard]]
+    std::string ToFen(const Placement& placement);
+
+    [[nodiscard]]
+    std::string ToFen(const Board& board);
+
+    [[nodiscard]]
+    std::string ToUci(Move move);
+
+    [[nodiscard]]
+    std::optional<Move> ParseUci(const Board& board, std::string_view text);
+
+    [[nodiscard]]
+    std::string ToSan(const Board& board, Move move);
+
+    struct PgnGame {
+        std::string Event{"Casual game"};
+        std::string Date{"????.??.??"};
+        std::string White{"White"};
+        std::string Black{"Black"};
+        std::string Result{"*"};
+
+        std::string StartFen{DefaultFEN};
+
+        PieceColor FirstSide{PieceColor::White};
+        unsigned int FirstMoveNumber{1};
+
+        std::vector<std::string> Moves;
+    };
+
+    [[nodiscard]]
+    std::string ToPgn(const PgnGame& game);
+
+    // "1-0", "0-1", "1/2-1/2" or "*" for a game that is still going
+    [[nodiscard]]
+    std::string PgnResult(bool over, std::optional<PieceColor> winner);
+
+    // for the "d" command
+    [[nodiscard]]
+    std::string Describe(const Board& board);
+}

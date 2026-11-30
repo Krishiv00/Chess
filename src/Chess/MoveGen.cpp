@@ -1,0 +1,791 @@
+#include "Chess/MoveGen.hpp"
+
+#include <cstdlib>
+
+#include "Chess/Tables.hpp"
+
+using namespace Chess;
+using namespace Chess::MoveGen;
+
+#pragma region Lookup Tables
+
+namespace {
+    uint64_t OrthogonalTable[64][4096];
+    uint64_t DiagonalTable[64][512];
+
+    constexpr int OrthogonalDirs[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+    constexpr int DiagonalDirs[4][2] = {{1, 1}, {1, -1}, {-1, 1}, {-1, -1}};
+
+    // squares reached from sq along one direction, up to and including the first blocker
+    [[nodiscard]]
+    uint64_t Slide(int sq, int dr, int df, uint64_t occ) {
+        uint64_t attacks = 0ull;
+
+        for (int r = ToRank(sq) + dr, f = ToFile(sq) + df; r >= 0 && r < Ranks && f >= 0 && f < Files; r += dr, f += df) {
+            attacks |= IndexToMask(To2DIndex(r, f));
+            if (occ & IndexToMask(To2DIndex(r, f))) break;
+        }
+
+        return attacks;
+    }
+
+    // squares whose occupancy matters for a slider, the last square of each ray never does
+    [[nodiscard]]
+    uint64_t RelevantSquares(int sq, const int(&dirs)[4][2]) {
+        uint64_t mask = 0ull;
+
+        for (const auto& [dr, df] : dirs) {
+            for (int r = ToRank(sq) + dr, f = ToFile(sq) + df; r >= 0 && r < Ranks && f >= 0 && f < Files; r += dr, f += df) {
+                const bool lastOnRay = (dr > 0 && r == Ranks - 1) || (dr < 0 && r == 0) || (df > 0 && f == Files - 1) || (df < 0 && f == 0);
+                if (lastOnRay) break;
+
+                mask |= IndexToMask(To2DIndex(r, f));
+            }
+        }
+
+        return mask;
+    }
+
+    [[nodiscard]]
+    uint64_t SlowAttacks(int sq, uint64_t occ, const int(&dirs)[4][2]) {
+        uint64_t attacks = 0ull;
+
+        for (const auto& [dr, df] : dirs) attacks |= Slide(sq, dr, df, occ);
+
+        return attacks;
+    }
+
+    void InitMagics() {
+        using namespace MagicBitboard;
+
+        for (int sq = 0; sq < Ranks * Files; ++sq) {
+            const auto Populate = [sq](
+                Magic& m, uint64_t* table, uint64_t magic, int shift, const int(&dirs)[4][2]
+            ) -> void {
+                m.Mask = RelevantSquares(sq, dirs);
+                m.Number = magic;
+                m.Shift = shift;
+                m.Attacks = table;
+
+                // walks every subset of the mask
+                uint64_t occ = 0ull;
+
+                do {
+                    table[(occ * magic) >> shift] = SlowAttacks(sq, occ, dirs);
+                    occ = (occ - m.Mask) & m.Mask;
+                } while (occ);
+                };
+
+            Populate(OrthogonalMagics[sq], OrthogonalTable[sq], Tables::Magic::OrthogonalMagicNumbers[sq], Tables::Magic::OrthogonalShifts[sq], OrthogonalDirs);
+            Populate(DiagonalMagics[sq], DiagonalTable[sq], Tables::Magic::DiagonalMagicNumbers[sq], Tables::Magic::DiagonalShifts[sq], DiagonalDirs);
+        }
+    }
+
+    void InitAttacks() {
+        for (int sq = 0; sq < Ranks * Files; ++sq) {
+            const int r = ToRank(sq);
+            const int f = ToFile(sq);
+
+            /* Pawn attacks */
+            for (const int col : {0, 1}) {
+                uint64_t attacks = 0ull;
+
+                const int step = col ? Files : -Files;
+
+                if (col ? (r < Ranks - 1) : (r > 0)) {
+                    // left capture
+                    if (f > 0) attacks |= IndexToMask(sq + step - 1);
+                    // right capture
+                    if (f < Files - 1) attacks |= IndexToMask(sq + step + 1);
+                }
+
+                LUTs::PawnAttacks[col][sq] = attacks;
+            }
+
+            /* King attacks */ {
+                uint64_t attacks = 0ull;
+
+                for (int dr = -1; dr <= 1; ++dr) {
+                    for (int df = -1; df <= 1; ++df) {
+                        if (dr == 0 && df == 0) continue;
+
+                        const int nr = r + dr;
+                        const int nf = f + df;
+
+                        if (nr >= 0 && nr < Ranks && nf >= 0 && nf < Files) {
+                            attacks |= IndexToMask(To2DIndex(nr, nf));
+                        }
+                    }
+                }
+
+                LUTs::KingAttacks[sq] = attacks;
+            }
+
+            /* Knight attacks */ {
+                constexpr int KnightOffsets[8][2] = {
+                    {-2, -1}, {-2, 1}, {-1, -2}, {-1, 2},
+                    {1, -2}, {1, 2}, {2, -1}, {2, 1}
+                };
+
+                uint64_t attacks = 0ull;
+
+                for (auto [dr, df] : KnightOffsets) {
+                    const int nr = r + dr;
+                    const int nf = f + df;
+
+                    if (nr >= 0 && nr < Ranks && nf >= 0 && nf < Files) {
+                        attacks |= IndexToMask(To2DIndex(nr, nf));
+                    }
+                }
+
+                LUTs::KnightAttacks[sq] = attacks;
+            }
+        }
+    }
+
+    void InitRayBetween() {
+        for (int a = 0; a < 64; ++a) {
+            for (int b = 0; b < 64; ++b) {
+                if (a == b) continue;
+
+                const int ar = ToRank(a);
+                const int af = ToFile(a);
+                const int br = ToRank(b);
+                const int bf = ToFile(b);
+
+                const int dr = (br > ar) - (br < ar);
+                const int df = (bf > af) - (bf < af);
+
+                const bool aligned = (dr == 0) || (df == 0) || (std::abs(br - ar) == std::abs(bf - af));
+                if (!aligned) continue;
+
+                uint64_t ray = 0ull;
+                int r = ar + dr;
+                int f = af + df;
+
+                while (r != br || f != bf) {
+                    ray |= IndexToMask(To2DIndex(r, f));
+                    r += dr;
+                    f += df;
+                }
+
+                LUTs::RayBetween[a][b] = ray;
+            }
+        }
+    }
+}
+
+void MoveGen::Init() {
+    InitMagics();
+    InitAttacks();
+    InitRayBetween();
+}
+
+#pragma region Pins and Checks
+
+namespace {
+    struct PinMasks {
+        uint64_t Pinned{0};
+        uint64_t Rays[64];
+    };
+
+    void ScanPins(int kingPos, uint64_t pinners, uint64_t friendlyOcc, PinMasks& result) {
+        for (uint64_t tmp = pinners; tmp; tmp &= tmp - 1) {
+            const int attSq = MaskToIndex(tmp);
+            const uint64_t between = LUTs::RayBetween[kingPos][attSq];
+            const uint64_t blocker = between & friendlyOcc;
+
+            if (NumBitsOn(blocker) != 1) continue;
+
+            const int pinnedSq = MaskToIndex(blocker);
+
+            result.Pinned |= IndexToMask(pinnedSq);
+            result.Rays[pinnedSq] = between | IndexToMask(attSq);
+        }
+    }
+
+    [[nodiscard]]
+    PinMasks GetPinMasks(const Board& b, PieceColor friendlyColor, uint64_t friendlyOcc, uint64_t totalOcc) {
+        PinMasks result;
+
+        const int enemyOff = friendlyColor == PieceColor::Black ? 0 : 6;
+        const int kingSq = MaskToIndex(b.GetPieceMask(PieceIndex(PieceType::King, friendlyColor)));
+
+        const uint64_t rookBlockers = MagicBitboard::OrthogonalAttacks(kingSq, totalOcc) & friendlyOcc;
+        const uint64_t rookXray = MagicBitboard::OrthogonalAttacks(kingSq, totalOcc ^ rookBlockers);
+        const uint64_t enemyRooksQueens = b.GetPieceMask(3 + enemyOff) | b.GetPieceMask(4 + enemyOff);
+
+        ScanPins(kingSq, rookXray & enemyRooksQueens, friendlyOcc, result);
+
+        const uint64_t bishBlockers = MagicBitboard::DiagonalAttacks(kingSq, totalOcc) & friendlyOcc;
+        const uint64_t bishXray = MagicBitboard::DiagonalAttacks(kingSq, totalOcc ^ bishBlockers);
+        const uint64_t enemyBishopsQueens = b.GetPieceMask(1 + enemyOff) | b.GetPieceMask(4 + enemyOff);
+
+        ScanPins(kingSq, bishXray & enemyBishopsQueens, friendlyOcc, result);
+
+        return result;
+    }
+
+    // enemy pieces attacking the king of the given color
+    [[nodiscard]]
+    uint64_t GetCheckers(const Board& b, PieceColor friendlyColor, uint64_t occ) {
+        const int enemyOff = (friendlyColor == PieceColor::White) * 6;
+        const bool isBlack = friendlyColor == PieceColor::Black;
+        const int kingSq = MaskToIndex(b.GetPieceMask(PieceIndex(PieceType::King, friendlyColor)));
+
+        const uint64_t enemyQueens = b.GetPieceMask(enemyOff + 4);
+        const uint64_t enemyRooksQueens = b.GetPieceMask(enemyOff + 3) | enemyQueens;
+        const uint64_t enemyBishopsQueens = b.GetPieceMask(enemyOff + 1) | enemyQueens;
+
+        return (
+            (MagicBitboard::OrthogonalAttacks(kingSq, occ) & enemyRooksQueens) |
+            (MagicBitboard::DiagonalAttacks(kingSq, occ) & enemyBishopsQueens) |
+            (LUTs::KnightAttacks[kingSq] & b.GetPieceMask(enemyOff + 2)) |
+            (LUTs::PawnAttacks[isBlack][kingSq] & b.GetPieceMask(enemyOff))
+        );
+    }
+
+    [[nodiscard]]
+    uint64_t GetCheckMask(const Board& b, PieceColor friendlyColor, uint64_t occ) {
+        const uint64_t checkers = GetCheckers(b, friendlyColor, occ);
+
+        // not in check, all squares valid
+        if (!checkers) return ~0ull;
+
+        // double check, only the king can move
+        if (checkers & (checkers - 1)) return 0ull;
+
+        const int kingSq = MaskToIndex(b.GetPieceMask(PieceIndex(PieceType::King, friendlyColor)));
+
+        // capture the checker or block its ray, the ray is empty for knights and pawns
+        return LUTs::RayBetween[kingSq][MaskToIndex(checkers)] | checkers;
+    }
+
+    [[nodiscard]]
+    uint64_t GetAttackedSquares(const Board& b, PieceColor attacker, uint64_t occ) {
+        uint64_t attacked = 0ull;
+
+        // the king can't hide behind itself on a ray
+        const uint64_t occxking = occ & ~b.GetPieceMask(PieceIndex(PieceType::King, InvertColor(attacker)));
+
+        const int off = attacker == PieceColor::Black ? 6 : 0;
+        const uint64_t pawns = b.GetPieceMask(off);
+
+        // pawn
+        if (attacker == PieceColor::White) {
+            attacked |= ((pawns & ~0x0101010101010101ull) >> 9) | ((pawns & ~0x8080808080808080ull) >> 7);
+        } else {
+            attacked |= ((pawns & ~0x8080808080808080ull) << 9) | ((pawns & ~0x0101010101010101ull) << 7);
+        }
+
+        // knights
+        for (uint64_t tmp = b.GetPieceMask(off + 2); tmp; tmp &= tmp - 1) {
+            attacked |= LUTs::KnightAttacks[MaskToIndex(tmp)];
+        }
+
+        // bishops
+        for (uint64_t tmp = b.GetPieceMask(off + 1); tmp; tmp &= tmp - 1) {
+            attacked |= MagicBitboard::DiagonalAttacks(MaskToIndex(tmp), occxking);
+        }
+
+        // rooks
+        for (uint64_t tmp = b.GetPieceMask(off + 3); tmp; tmp &= tmp - 1) {
+            attacked |= MagicBitboard::OrthogonalAttacks(MaskToIndex(tmp), occxking);
+        }
+
+        // queens
+        for (uint64_t tmp = b.GetPieceMask(off + 4); tmp; tmp &= tmp - 1) {
+            attacked |= MagicBitboard::CombinedAttacks(MaskToIndex(tmp), occxking);
+        }
+
+        // king
+        attacked |= LUTs::KingAttacks[MaskToIndex(b.GetPieceMask(off + 5))];
+
+        return attacked;
+    }
+}
+
+bool MoveGen::IsAttacked(const Board& board, int position, PieceColor attacker) {
+    const bool isBlack = attacker == PieceColor::Black;
+    const int atkOff = isBlack ? 6 : 0;
+
+    const uint64_t occ = board.GetOccupancyMap();
+
+    return (
+        // pawn attacks
+        (LUTs::PawnAttacks[!isBlack][position] & board.GetPieceMask(atkOff)) ||
+        // knight attacks
+        (LUTs::KnightAttacks[position] & board.GetPieceMask(atkOff + 2)) ||
+        // king attacks
+        (LUTs::KingAttacks[position] & board.GetPieceMask(atkOff + 5)) ||
+        // bishop / queen attacks
+        (MagicBitboard::DiagonalAttacks(position, occ) & (board.GetPieceMask(atkOff + 1) | board.GetPieceMask(atkOff + 4))) ||
+        // rook / queen attacks
+        (MagicBitboard::OrthogonalAttacks(position, occ) & (board.GetPieceMask(atkOff + 3) | board.GetPieceMask(atkOff + 4)))
+    );
+}
+
+uint64_t MoveGen::CheckMask(const Board& board) {
+    return GetCheckMask(board, board.GetSideToMove(), board.GetOccupancyMap());
+}
+
+uint64_t MoveGen::Checkers(const Board& board) {
+    return GetCheckers(board, board.GetSideToMove(), board.GetOccupancyMap());
+}
+
+#pragma region Generation
+
+namespace {
+    struct CheckDetector {
+        int KingSq;
+        uint64_t KingMask;
+        // squares where our pawn gives direct check
+        uint64_t PawnChecks;
+        // squares where our knight gives direct check
+        uint64_t KnightChecks;
+        // our pieces that may reveal a discovered check if moved
+        uint64_t DcCandidates;
+    };
+
+    [[nodiscard]]
+    CheckDetector BuildCheckDetector(const Board& b, bool attackerIsBlack, int enemyKingSq, uint64_t occ, uint64_t friendlyOcc) {
+        const int myOff = attackerIsBlack ? 6 : 0;
+
+        CheckDetector cd;
+        cd.KingSq = enemyKingSq;
+        cd.KingMask = IndexToMask(enemyKingSq);
+
+        // reverse lookup: squares from which our pawn/knight attacks their king
+        cd.PawnChecks = LUTs::PawnAttacks[!attackerIsBlack][enemyKingSq];
+        cd.KnightChecks = LUTs::KnightAttacks[enemyKingSq];
+
+        // dc candidates: our pieces sitting on a xray line between one of our
+        // sliders and the enemy king - moving them may reveal an attack
+        const uint64_t ourBQ = b.GetPieceMask(myOff + 1) | b.GetPieceMask(myOff + 4);
+        const uint64_t ourRQ = b.GetPieceMask(myOff + 3) | b.GetPieceMask(myOff + 4);
+
+        uint64_t dc = 0ull;
+
+        const uint64_t diagRays = MagicBitboard::DiagonalAttacks(enemyKingSq, occ);
+        const uint64_t diagBlock = diagRays & friendlyOcc;
+        if (diagBlock && (MagicBitboard::DiagonalAttacks(enemyKingSq, occ ^ diagBlock) & ourBQ)) dc |= diagBlock;
+
+        const uint64_t orthRays = MagicBitboard::OrthogonalAttacks(enemyKingSq, occ);
+        const uint64_t orthBlock = orthRays & friendlyOcc;
+        if (orthBlock && (MagicBitboard::OrthogonalAttacks(enemyKingSq, occ ^ orthBlock) & ourRQ)) dc |= orthBlock;
+
+        cd.DcCandidates = dc;
+        return cd;
+    }
+
+    // what the generator needs to know about the side it generates for
+    struct Gen {
+        Gen(const Board& board, PieceColor side, uint64_t checkMask, int filterIdx, bool flagChecks, Move* out, unsigned int& count) :
+            B(board), Side(side), IsBlack(side == PieceColor::Black),
+            MyOff(IsBlack ? 6 : 0), EnmOff(MyOff ^ 6),
+            Friendly(board.GetOccupancyMap(side)), Enemy(board.GetOccupancyMap(InvertColor(side))),
+            Occ(Friendly | Enemy), CheckMask(checkMask), FilterIdx(filterIdx),
+            Pins(GetPinMasks(board, side, Friendly, Occ)), Out(out), Count(count) {
+            if (flagChecks) {
+                Cd = BuildCheckDetector(B, IsBlack, MaskToIndex(B.GetPieceMask(EnmOff + 5)), Occ, Friendly);
+            }
+        }
+
+        const Board& B;
+        PieceColor Side;
+        bool IsBlack;
+        int MyOff;
+        int EnmOff;
+        uint64_t Friendly;
+        uint64_t Enemy;
+        uint64_t Occ;
+        uint64_t CheckMask;
+        // -1 = all pieces, >= 0 = only this square
+        int FilterIdx;
+        PinMasks Pins;
+        CheckDetector Cd;
+        Move* Out;
+        unsigned int& Count;
+
+        [[nodiscard]]
+        inline bool ShouldProcess(int sq) const noexcept {
+            return FilterIdx < 0 || sq == FilterIdx;
+        }
+
+        // squares a piece may move to without exposing the king or ignoring a check
+        [[nodiscard]]
+        inline uint64_t Allowed(int sq) const noexcept {
+            return ((Pins.Pinned & IndexToMask(sq)) ? Pins.Rays[sq] : ~0ull) & CheckMask;
+        }
+    };
+
+    [[nodiscard]]
+    bool MoveGivesCheck(const Gen& g, Move move) {
+        const Board& b = g.B;
+        const CheckDetector& cd = g.Cd;
+
+        const uint64_t fromMask = IndexToMask(move.StartingSquare);
+        const uint64_t toMask = IndexToMask(move.TargetSquare);
+
+        PieceType landingType = b.GetPieceAt(move.StartingSquare).Type;
+        if (isPromotion(move.Flag)) landingType = PromotionPiece(move.Flag);
+
+        const bool isEnPassant = HasFlag(move.Flag, MoveFlag::EnPassant);
+
+        const bool isDC = isEnPassant || (fromMask & cd.DcCandidates);
+
+        // non-sliders: exact via precomputed table, 0 magic lookups
+        if (landingType == PieceType::Pawn && (toMask & cd.PawnChecks)) return true;
+        if (landingType == PieceType::Knight && (toMask & cd.KnightChecks)) return true;
+
+        // non-slider with no dc potential - done, no magic lookups at all
+        if ((landingType == PieceType::Pawn || landingType == PieceType::Knight) && !isDC) return false;
+
+        // build new occupancy once - shared by direct slider check + dc check
+        uint64_t newOcc = (g.Occ & ~fromMask) | toMask;
+
+        if (isEnPassant) newOcc &= ~IndexToMask(EnPassantVictim(move));
+
+        // slider direct check - handles all edge cases (piece blocking its own ray)
+        // because we use newOcc which correctly reflects the move
+        if (landingType == PieceType::Bishop || landingType == PieceType::Queen)
+            if (MagicBitboard::DiagonalAttacks(move.TargetSquare, newOcc) & cd.KingMask) return true;
+
+        if (landingType == PieceType::Rook || landingType == PieceType::Queen)
+            if (MagicBitboard::OrthogonalAttacks(move.TargetSquare, newOcc) & cd.KingMask) return true;
+
+        // castle: rook slides to new square, check that
+        if (landingType == PieceType::King && isCastle(move.Flag)) {
+            const Move rookMove = CastleRookMove(move);
+            const uint64_t cOcc = (newOcc & ~IndexToMask(rookMove.StartingSquare)) | IndexToMask(rookMove.TargetSquare);
+
+            if (MagicBitboard::OrthogonalAttacks(rookMove.TargetSquare, cOcc) & cd.KingMask) return true;
+        }
+
+        // discovered check - only paid for dc candidates (~rare)
+        if (isDC) {
+            const uint64_t myBQ = (b.GetPieceMask(g.MyOff + 1) | b.GetPieceMask(g.MyOff + 4)) & ~fromMask;
+            const uint64_t myRQ = (b.GetPieceMask(g.MyOff + 3) | b.GetPieceMask(g.MyOff + 4)) & ~fromMask;
+
+            if (MagicBitboard::DiagonalAttacks(cd.KingSq, newOcc) & myBQ) return true;
+            if (MagicBitboard::OrthogonalAttacks(cd.KingSq, newOcc) & myRQ) return true;
+        }
+
+        return false;
+    }
+
+    // captures skip the check flag, quiescence has no use for it
+    template <bool CapturesOnly>
+    inline void Push(Gen& g, Move move) {
+        if constexpr (!CapturesOnly) {
+            if (MoveGivesCheck(g, move)) move.Flag = AddFlag(move.Flag, MoveFlag::Check);
+        }
+
+        g.Out[g.Count++] = move;
+    }
+
+    template <bool CapturesOnly>
+    inline void PushPromotions(Gen& g, int from, int to, MoveFlag flag) {
+        constexpr MoveFlag Promotions[] = {
+            MoveFlag::PromoteToQueen, MoveFlag::PromoteToRook,
+            MoveFlag::PromoteToKnight, MoveFlag::PromoteToBishop
+        };
+
+        for (const MoveFlag promotion : Promotions) {
+            Push<CapturesOnly>(g, Move(from, to, AddFlag(flag, promotion)));
+        }
+    }
+
+    // en passant removes two pawns from the board at once, which can open a line to the king
+    [[nodiscard]]
+    bool EnPassantIsLegal(const Gen& g, int sq) {
+        const int epSq = g.B.GetEnPassantSquare();
+        const int capturedSq = g.IsBlack ? epSq - Files : epSq + Files;
+
+        // must capture the checker or block the check
+        if (!((IndexToMask(epSq) | IndexToMask(capturedSq)) & g.CheckMask)) return false;
+
+        // a pinned pawn may only move along its pin
+        if ((g.Pins.Pinned & IndexToMask(sq)) && !(g.Pins.Rays[sq] & IndexToMask(epSq))) return false;
+
+        // the capturing pawn lands on the en passant square, which can block a ray as well
+        const uint64_t occAfterEP = (g.Occ & ~IndexToMask(sq) & ~IndexToMask(capturedSq)) | IndexToMask(epSq);
+        const int kingSq = MaskToIndex(g.B.GetPieceMask(g.MyOff + 5));
+
+        const uint64_t enemyQueens = g.B.GetPieceMask(g.EnmOff + 4);
+        const uint64_t enemyRooksQueens = g.B.GetPieceMask(g.EnmOff + 3) | enemyQueens;
+        const uint64_t enemyBishopsQueens = g.B.GetPieceMask(g.EnmOff + 1) | enemyQueens;
+
+        return !(
+            (MagicBitboard::OrthogonalAttacks(kingSq, occAfterEP) & enemyRooksQueens) ||
+            (MagicBitboard::DiagonalAttacks(kingSq, occAfterEP) & enemyBishopsQueens)
+        );
+    }
+
+    template <bool CapturesOnly>
+    void GenKing(Gen& g) {
+        const int kingSq = MaskToIndex(g.B.GetPieceMask(g.MyOff + 5));
+
+        if (!g.ShouldProcess(kingSq)) return;
+
+        const PieceColor enemyColor = InvertColor(g.Side);
+
+        if constexpr (CapturesOnly) {
+            // the attack map is only worth building when there is something to take
+            if (uint64_t kingCaptures = LUTs::KingAttacks[kingSq] & g.Enemy) {
+                kingCaptures &= ~GetAttackedSquares(g.B, enemyColor, g.Occ);
+
+                for (; kingCaptures; kingCaptures &= kingCaptures - 1) {
+                    g.Out[g.Count++] = Move(kingSq, MaskToIndex(kingCaptures), MoveFlag::Capture);
+                }
+            }
+        } else {
+            const uint64_t attacked = GetAttackedSquares(g.B, enemyColor, g.Occ);
+
+            for (uint64_t tmp = LUTs::KingAttacks[kingSq] & ~g.Friendly & ~attacked; tmp; tmp &= tmp - 1) {
+                const int to = MaskToIndex(tmp);
+                Push<false>(g, Move(kingSq, to, (g.Enemy & IndexToMask(to)) ? MoveFlag::Capture : MoveFlag::None));
+            }
+
+            // can't castle out of check
+            if (g.CheckMask != ~0ull) return;
+
+            const int ksRight = g.IsBlack ? CastlingRights::BlackKingSideBit : CastlingRights::WhiteKingSideBit;
+            const int qsRight = g.IsBlack ? CastlingRights::BlackQueenSideBit : CastlingRights::WhiteQueenSideBit;
+
+            // kingside
+            if (
+                // has right to castle
+                (g.B.GetCastlingRights() & ksRight) &&
+                // f and g are empty
+                !(g.Occ & (IndexToMask(kingSq + 1) | IndexToMask(kingSq + 2))) &&
+                // f and g aren't under attack
+                !(attacked & (IndexToMask(kingSq + 1) | IndexToMask(kingSq + 2)))
+            ) {
+                Push<false>(g, Move(kingSq, kingSq + 2, MoveFlag::CastleKingSide));
+            }
+
+            // queenside
+            if (
+                // has right to castle
+                (g.B.GetCastlingRights() & qsRight) &&
+                // b, c and d are empty
+                !(g.Occ & (IndexToMask(kingSq - 1) | IndexToMask(kingSq - 2) | IndexToMask(kingSq - 3))) &&
+                // c and d aren't under attack
+                !(attacked & (IndexToMask(kingSq - 1) | IndexToMask(kingSq - 2)))
+            ) {
+                Push<false>(g, Move(kingSq, kingSq - 2, MoveFlag::CastleQueenSide));
+            }
+        }
+    }
+
+    template <bool CapturesOnly>
+    void GenPawns(Gen& g) {
+        const int pushDir = g.IsBlack ? Files : -Files;
+        const int promoRankMin = g.IsBlack ? 56 : 0;
+        const int promoRankMax = g.IsBlack ? 63 : 7;
+        const uint64_t homeRank = g.IsBlack ? 0x000000000000FF00ull : 0x00FF000000000000ull;
+
+        const int epSq = g.B.GetEnPassantSquare();
+
+        const auto IsPromoSq = [&](int sq) { return sq >= promoRankMin && sq <= promoRankMax; };
+
+        for (uint64_t tmp = g.B.GetPieceMask(g.MyOff); tmp; tmp &= tmp - 1) {
+            const int sq = MaskToIndex(tmp);
+            if (!g.ShouldProcess(sq)) continue;
+
+            const uint64_t sqMask = IndexToMask(sq);
+            const uint64_t allowed = g.Allowed(sq);
+            const uint64_t diag = LUTs::PawnAttacks[g.IsBlack][sq];
+
+            // captures
+            for (uint64_t cap = diag & allowed & g.Enemy; cap; cap &= cap - 1) {
+                const int to = MaskToIndex(cap);
+
+                if (IsPromoSq(to)) PushPromotions<CapturesOnly>(g, sq, to, MoveFlag::Capture);
+                else Push<CapturesOnly>(g, Move(sq, to, MoveFlag::Capture));
+            }
+
+            // en-passant
+            if (epSq != NullPos && (diag & IndexToMask(epSq)) && EnPassantIsLegal(g, sq)) {
+                Push<CapturesOnly>(g, Move(sq, epSq, AddFlag(MoveFlag::EnPassant, MoveFlag::Capture)));
+            }
+
+            if constexpr (!CapturesOnly) {
+                // single push
+                const int to1 = sq + pushDir;
+                const uint64_t to1mask = IndexToMask(to1);
+
+                if (g.Occ & to1mask) continue;
+
+                if (to1mask & allowed) {
+                    if (IsPromoSq(to1)) PushPromotions<false>(g, sq, to1, MoveFlag::None);
+                    else Push<false>(g, Move(sq, to1, MoveFlag::None));
+                }
+
+                // double push from home rank
+                if (sqMask & homeRank) {
+                    const int to2 = to1 + pushDir;
+                    const uint64_t to2mask = IndexToMask(to2);
+
+                    if (!(g.Occ & to2mask) && (to2mask & allowed)) {
+                        Push<false>(g, Move(sq, to2, MoveFlag::PawnDoublePush));
+                    }
+                }
+            }
+        }
+    }
+
+    // moves of one piece to the squares in targets
+    template <bool CapturesOnly>
+    inline void PushTargets(Gen& g, int sq, uint64_t targets) {
+        for (; targets; targets &= targets - 1) {
+            const int to = MaskToIndex(targets);
+
+            if constexpr (CapturesOnly) {
+                g.Out[g.Count++] = Move(sq, to, MoveFlag::Capture);
+            } else {
+                Push<false>(g, Move(sq, to, (g.Enemy & IndexToMask(to)) ? MoveFlag::Capture : MoveFlag::None));
+            }
+        }
+    }
+
+    template <bool CapturesOnly>
+    void GenKnights(Gen& g) {
+        const uint64_t targets = CapturesOnly ? g.Enemy : ~g.Friendly;
+
+        // a pinned knight can never move
+        for (uint64_t tmp = g.B.GetPieceMask(g.MyOff + 2) & ~g.Pins.Pinned; tmp; tmp &= tmp - 1) {
+            const int sq = MaskToIndex(tmp);
+            if (!g.ShouldProcess(sq)) continue;
+
+            PushTargets<CapturesOnly>(g, sq, LUTs::KnightAttacks[sq] & targets & g.CheckMask);
+        }
+    }
+
+    template <bool CapturesOnly, typename AttackFn>
+    void GenSliders(Gen& g, int pieceType, AttackFn attacks) {
+        const uint64_t targets = CapturesOnly ? g.Enemy : ~g.Friendly;
+
+        for (uint64_t tmp = g.B.GetPieceMask(g.MyOff + pieceType); tmp; tmp &= tmp - 1) {
+            const int sq = MaskToIndex(tmp);
+            if (!g.ShouldProcess(sq)) continue;
+
+            PushTargets<CapturesOnly>(g, sq, attacks(sq, g.Occ) & targets & g.Allowed(sq));
+        }
+    }
+
+    template <bool CapturesOnly>
+    void Generate(const Board& board, PieceColor side, uint64_t checkMask, int filterIdx, Move* out, unsigned int& count) {
+        Gen g(board, side, checkMask, filterIdx, !CapturesOnly, out, count);
+
+        GenKing<CapturesOnly>(g);
+
+        // in double check, only king moves are legal
+        if (checkMask == 0ull) return;
+
+        GenPawns<CapturesOnly>(g);
+        GenKnights<CapturesOnly>(g);
+        GenSliders<CapturesOnly>(g, 1, [](int sq, uint64_t occ) { return MagicBitboard::DiagonalAttacks(sq, occ); });
+        GenSliders<CapturesOnly>(g, 3, [](int sq, uint64_t occ) { return MagicBitboard::OrthogonalAttacks(sq, occ); });
+        GenSliders<CapturesOnly>(g, 4, [](int sq, uint64_t occ) { return MagicBitboard::CombinedAttacks(sq, occ); });
+    }
+}
+
+void MoveGen::Legal(const Board& board, Move* out, unsigned int& count) {
+    Legal(board, CheckMask(board), out, count);
+}
+
+void MoveGen::Legal(const Board& board, uint64_t checkMask, Move* out, unsigned int& count) {
+    Generate<false>(board, board.GetSideToMove(), checkMask, -1, out, count);
+}
+
+void MoveGen::Captures(const Board& board, Move* out, unsigned int& count) {
+    Captures(board, CheckMask(board), out, count);
+}
+
+void MoveGen::Captures(const Board& board, uint64_t checkMask, Move* out, unsigned int& count) {
+    Generate<true>(board, board.GetSideToMove(), checkMask, -1, out, count);
+}
+
+#pragma region Board Queries
+
+bool Board::IsUnderCheck() const {
+    const int kingSq = MaskToIndex(m_PieceMask[PieceIndex(PieceType::King, m_SideToMove)]);
+    return IsAttacked(*this, kingSq, InvertColor(m_SideToMove));
+}
+
+bool Board::HasAnyLegalMoves() const {
+    UninitArray<Move, MaxLegalMoves> moves;
+    unsigned int numMoves = 0u;
+
+    Legal(*this, moves, numMoves);
+
+    return numMoves > 0u;
+}
+
+std::vector<Move> Board::GetLegalMoves() const {
+    UninitArray<Move, MaxLegalMoves> moves;
+    unsigned int numMoves = 0u;
+
+    Legal(*this, moves, numMoves);
+
+    return std::vector<Move>(moves.data(), moves.data() + numMoves);
+}
+
+std::vector<Move> Board::GetLegalMoves(int idx) const {
+    const Piece piece = m_Mailbox[idx];
+    if (piece.Type == PieceType::None) return {};
+
+    UninitArray<Move, MaxLegalMoves> moves;
+    unsigned int numMoves = 0u;
+
+    // generated for the color of the piece, even when it isn't that side's turn
+    Generate<false>(*this, piece.Color, GetCheckMask(*this, piece.Color, GetOccupancyMap()), idx, moves, numMoves);
+
+    return std::vector<Move>(moves.data(), moves.data() + numMoves);
+}
+
+#pragma region Perft
+
+uint64_t MoveGen::Perft(const Board& board, int depth) {
+    if (depth <= 0) return 1ull;
+
+    UninitArray<Move, MaxLegalMoves> moves;
+    unsigned int numMoves = 0u;
+
+    Legal(board, moves, numMoves);
+
+    // no need to make the last move to count it
+    if (depth == 1) return numMoves;
+
+    uint64_t total = 0ull;
+
+    for (unsigned int i = 0u; i < numMoves; ++i) {
+        Board copy = board;
+        copy.DoMove(moves[i]);
+
+        total += Perft(copy, depth - 1);
+    }
+
+    return total;
+}
+
+std::vector<std::pair<Move, uint64_t>> MoveGen::Divide(const Board& board, int depth) {
+    UninitArray<Move, MaxLegalMoves> moves;
+    unsigned int numMoves = 0u;
+
+    Legal(board, moves, numMoves);
+
+    std::vector<std::pair<Move, uint64_t>> result;
+    result.reserve(numMoves);
+
+    for (unsigned int i = 0u; i < numMoves; ++i) {
+        Board copy = board;
+        copy.DoMove(moves[i]);
+
+        result.emplace_back(moves[i], Perft(copy, depth - 1));
+    }
+
+    return result;
+}

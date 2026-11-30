@@ -8,7 +8,7 @@
 
 #include "SFML/Graphics.hpp"
 
-#include "Engine/Chess.hpp"
+#include "Chess/Chess.hpp"
 
 #include "GUI/Game/EngineRunner.hpp"
 #include "GUI/Game/Game.hpp"
@@ -145,7 +145,10 @@ private:
     void openWelcome();
 
     Game m_Game;
-    EngineRunner m_Engine{m_Game.Board()};
+    EngineRunner m_Engine;
+
+    // separate analyser engine to not currupt search state
+    Chess::Engine m_Analysis{32};
 
     GameMode m_Mode{GameMode::Local};
     Chess::PieceColor m_PlayerColor{Chess::PieceColor::White};
