@@ -220,6 +220,7 @@ public:
 
     void ClearAnnotations();
     void AddArrow(uint8_t start, uint8_t end);
+    void AddMarker(int idx);
 
     void AnimateMove(Chess::Move move, bool animate);
 

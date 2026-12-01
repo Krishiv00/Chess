@@ -209,6 +209,10 @@ void BoardView::AddArrow(uint8_t start, uint8_t end) {
     if (!exists) m_Arrows.push_back({start, end});
 }
 
+void BoardView::AddMarker(int idx) {
+    m_Markers ^= Chess::IndexToMask(idx);
+}
+
 void BoardView::spawnCaptureGhost(Chess::Move move) {
     const Chess::Board& board = m_Game.Board();
 
@@ -516,7 +520,7 @@ void BoardView::HandleReleased(sf::Mouse::Button button, sf::Vector2i position) 
         const std::optional<int> idx = squareAt(position);
 
         if (idx && m_DrawingArrow.Start == *idx) {
-            m_Markers ^= Chess::IndexToMask(*idx);
+            AddMarker(*idx);
         } else if (idx && m_DrawingArrow.Start != Arrow::NullPos) {
             toggleArrow(m_DrawingArrow.Start, static_cast<uint8_t>(*idx));
         }

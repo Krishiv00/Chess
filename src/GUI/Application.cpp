@@ -1266,7 +1266,7 @@ void Application::Update(float deltaTime, sf::Vector2i mousePosition) {
     if (const std::optional<EngineRunner::Result> result = m_Engine.Take()) {
         if (result->Move && !m_Game.Over()) {
             if (result->Suggestion) {
-                m_BoardView.AddArrow(result->Move.StartingSquare, result->Move.TargetSquare);
+                m_BoardView.AddMarker(result->Move.StartingSquare);
             } else if (!online()) {
                 applyMove(result->Move, true);
             } else if (!m_Game.Inspecting() && m_Net.Connected() && m_Game.SideToMove() == m_PlayerColor) {
