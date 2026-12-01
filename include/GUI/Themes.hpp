@@ -20,33 +20,58 @@ namespace Themes {
         sf::Color m_MarkerHighlight;
         sf::Color m_Arrow;
 
+        bool m_DrawLastMoveTargetIfCapturable{false};
+        bool m_DrawSelectedPieceGhost{false};
+        bool m_DrawKnightArrowAsL{false};
+        bool m_DrawHoveredLegalSq{false};
+        bool m_DrawHoveredSqOutline{false};
+        bool m_DrawIllegalMoveHighlight{false};
+        bool m_PopSelectedPiece{false};
+
     public:
         virtual ~Theme() = default;
 
         virtual void RenderMarker(sf::RenderTarget& target, sf::Vector2f position, float squareSize) const = 0;
 
-        virtual void RenderCaptureOverlay(sf::RenderTarget& target, sf::Vector2f position, float squareSize) const = 0;
+        virtual void RenderCaptureOverlay(sf::RenderTarget& target, sf::Vector2f position, float squareSize, float grow) const = 0;
 
         [[nodiscard]]
         virtual sf::Color GetSelectedPiece() const = 0;
 
         [[nodiscard]]
-        virtual bool DrawLastMoveTargetIfCapturable() const noexcept = 0;
+        inline bool DrawLastMoveTargetIfCapturable() const noexcept {
+            return m_DrawLastMoveTargetIfCapturable;
+        }
 
         [[nodiscard]]
-        virtual bool DrawSelectedPieceGhost() const noexcept = 0;
+        inline bool DrawSelectedPieceGhost() const noexcept {
+            return m_DrawSelectedPieceGhost;
+        }
 
         [[nodiscard]]
-        virtual bool DrawKnightArrowAsL() const noexcept = 0;
+        inline bool DrawKnightArrowAsL() const noexcept {
+            return m_DrawKnightArrowAsL;
+        }
 
         [[nodiscard]]
-        virtual bool DrawHoveredLegalSq() const noexcept = 0;
+        inline bool DrawHoveredLegalSq() const noexcept {
+            return m_DrawHoveredLegalSq;
+        }
 
         [[nodiscard]]
-        virtual bool DrawHoveredSqOutline() const noexcept = 0;
+        inline bool DrawHoveredSqOutline() const noexcept {
+            return m_DrawHoveredSqOutline;
+        }
 
         [[nodiscard]]
-        virtual bool DrawIllegalMoveHighlight() const noexcept = 0;
+        inline bool DrawIllegalMoveHighlight() const noexcept {
+            return m_DrawIllegalMoveHighlight;
+        }
+
+        [[nodiscard]]
+        inline bool PopSelectedPiece() const noexcept {
+            return m_PopSelectedPiece;
+        }
 
         [[nodiscard]]
         inline std::string_view GetName() const noexcept {
@@ -95,40 +120,10 @@ namespace Themes {
 
         virtual void RenderMarker(sf::RenderTarget& target, sf::Vector2f position, float squareSize) const override;
 
-        virtual void RenderCaptureOverlay(sf::RenderTarget& target, sf::Vector2f position, float squareSize) const override;
+        virtual void RenderCaptureOverlay(sf::RenderTarget& target, sf::Vector2f position, float squareSize, float grow) const override;
 
         [[nodiscard]]
         virtual sf::Color GetSelectedPiece() const override;
-
-        [[nodiscard]]
-        virtual bool DrawLastMoveTargetIfCapturable() const noexcept override {
-            return true;
-        }
-
-        [[nodiscard]]
-        virtual bool DrawSelectedPieceGhost() const noexcept override {
-            return false;
-        }
-
-        [[nodiscard]]
-        virtual bool DrawKnightArrowAsL() const noexcept override {
-            return true;
-        }
-
-        [[nodiscard]]
-        virtual bool DrawHoveredLegalSq() const noexcept override {
-            return false;
-        }
-
-        [[nodiscard]]
-        virtual bool DrawHoveredSqOutline() const noexcept override {
-            return true;
-        }
-
-        [[nodiscard]]
-        virtual bool DrawIllegalMoveHighlight() const noexcept override {
-            return true;
-        }
     };
 
     class ChesscomGlass final : public Chesscom {
@@ -217,40 +212,10 @@ namespace Themes {
 
         virtual void RenderMarker(sf::RenderTarget& target, sf::Vector2f position, float squareSize) const override;
 
-        virtual void RenderCaptureOverlay(sf::RenderTarget& target, sf::Vector2f position, float squareSize) const override;
+        virtual void RenderCaptureOverlay(sf::RenderTarget& target, sf::Vector2f position, float squareSize, float grow) const override;
 
         [[nodiscard]]
         virtual sf::Color GetSelectedPiece() const override;
-
-        [[nodiscard]]
-        virtual bool DrawLastMoveTargetIfCapturable() const noexcept override {
-            return false;
-        }
-
-        [[nodiscard]]
-        virtual bool DrawSelectedPieceGhost() const noexcept override {
-            return true;
-        }
-
-        [[nodiscard]]
-        virtual bool DrawKnightArrowAsL() const noexcept override {
-            return false;
-        }
-
-        [[nodiscard]]
-        virtual bool DrawHoveredLegalSq() const noexcept override {
-            return true;
-        }
-
-        [[nodiscard]]
-        virtual bool DrawHoveredSqOutline() const noexcept override {
-            return false;
-        }
-
-        [[nodiscard]]
-        virtual bool DrawIllegalMoveHighlight() const noexcept override {
-            return false;
-        }
     };
 
     class LichessBlue final : public Lichess {

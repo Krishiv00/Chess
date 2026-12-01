@@ -4,16 +4,17 @@ static void RenderRing(
     sf::RenderTarget& target,
     sf::Color color,
     sf::Vector2f position,
-    float squareSize
+    float squareSize,
+    float scale = 1.f
 ) {
-    const float radius = squareSize * 0.5f;
+    const float radius = squareSize * 0.5f * scale;
 
     static sf::CircleShape ring = []() {
         sf::CircleShape shape;
         shape.setFillColor(sf::Color::Transparent);
         shape.setOutlineThickness(-7.f);
         return shape;
-    }();
+        }();
 
     static float builtRadius = -1.f;
 
@@ -23,6 +24,7 @@ static void RenderRing(
         builtRadius = radius;
     }
 
+    ring.setOutlineThickness(-7.f * scale);
     ring.setOutlineColor(color);
     ring.setPosition(sf::Vector2f(position.x + squareSize * 0.5f, position.y + squareSize * 0.5f));
 
@@ -57,6 +59,12 @@ Chesscom::Chesscom() {
     m_LegalMoveHighlight = sf::Color(2, 1, 0, 36);
     m_MarkerHighlight = sf::Color(235, 97, 81, 204);
     m_Arrow = sf::Color(255, 170, 0, 163);
+
+    m_DrawLastMoveTargetIfCapturable = true;
+    m_DrawKnightArrowAsL = true;
+    m_DrawHoveredSqOutline = true;
+    m_DrawIllegalMoveHighlight = true;
+    m_PopSelectedPiece = true;
 }
 
 void Chesscom::RenderMarker(sf::RenderTarget& target, sf::Vector2f position, float squareSize) const {
@@ -70,8 +78,8 @@ void Chesscom::RenderMarker(sf::RenderTarget& target, sf::Vector2f position, flo
     target.draw(vertices, 4, sf::PrimitiveType::TriangleStrip);
 }
 
-void Chesscom::RenderCaptureOverlay(sf::RenderTarget& target, sf::Vector2f position, float squareSize) const {
-    RenderRing(target, m_LegalMoveHighlight, position, squareSize);
+void Chesscom::RenderCaptureOverlay(sf::RenderTarget& target, sf::Vector2f position, float squareSize, float grow) const {
+    RenderRing(target, m_LegalMoveHighlight, position, squareSize, grow);
 }
 
 sf::Color Chesscom::GetSelectedPiece() const {
@@ -471,14 +479,17 @@ Lichess::Lichess() {
     m_LegalMoveHighlight = sf::Color(70, 115, 65, 166);
     m_MarkerHighlight = sf::Color(19, 119, 24, 151);
     m_Arrow = sf::Color(19, 119, 24, 151);
+
+    m_DrawSelectedPieceGhost = true;
+    m_DrawHoveredLegalSq = true;
 }
 
 void Lichess::RenderMarker(sf::RenderTarget& target, sf::Vector2f position, float squareSize) const {
     RenderRing(target, m_MarkerHighlight, position, squareSize);
 }
 
-void Lichess::RenderCaptureOverlay(sf::RenderTarget& target, sf::Vector2f position, float squareSize) const {
-    const sf::Vector2f triangleSize = sf::Vector2f(squareSize, squareSize) * 0.167f;
+void Lichess::RenderCaptureOverlay(sf::RenderTarget& target, sf::Vector2f position, float squareSize, float grow) const {
+    const sf::Vector2f triangleSize = sf::Vector2f(squareSize, squareSize) * (0.167f * grow);
 
     const sf::Vertex topLeft[] = {
         sf::Vertex(position, m_LegalMoveHighlight),
@@ -618,7 +629,7 @@ const std::vector<Themes::Info>& Themes::List() {
         }
 
         return result;
-    }();
+        }();
 
     return list;
 }

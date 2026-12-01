@@ -9,6 +9,7 @@
 
 #include "GUI/Game/Game.hpp"
 #include "GUI/Themes.hpp"
+#include "GUI/UI/Animation.hpp"
 #include "GUI/UI/UI.hpp"
 #include "GUI/UI/Widgets.hpp"
 
@@ -34,13 +35,32 @@ private:
     }
 
     [[nodiscard]]
+    inline float boardSide() const noexcept {
+        return Chess::Files * m_Square;
+    }
+
+    [[nodiscard]]
+    inline sf::Vector2f squareExtent() const noexcept {
+        return {m_Square, m_Square};
+    }
+
+    [[nodiscard]]
     std::optional<int> squareAt(sf::Vector2i position) const noexcept;
 
     [[nodiscard]]
     sf::Vector2f squarePosition(int idx) const noexcept;
 
     [[nodiscard]]
+    bool promotionOpensDown() const noexcept;
+
+    [[nodiscard]]
+    sf::Vector2f promotionSlot(int slot) const noexcept;
+
+    [[nodiscard]]
     int hitTestPromotionMenu(sf::Vector2i position) const noexcept;
+
+    [[nodiscard]]
+    bool isSliding(int idx) const noexcept;
 
     [[nodiscard]]
     bool canGrab(int idx) const;
@@ -48,15 +68,36 @@ private:
     void select(int idx);
     void clearSelection();
     void signal(int idx, bool released);
-    void drop(int idx, bool animate, bool playIllegalSfx);
+
+    void drop(int idx, bool animate, bool reportIllegal);
     void commitPromotion(Chess::MoveFlag flag);
     void toggleArrow(uint8_t start, uint8_t end);
     void rebuildBoard();
 
+    void spawnCaptureGhost(Chess::Move move);
+    void updatePromotion(float deltaTime);
+    void updateKingAlert(float deltaTime);
+
+    [[nodiscard]]
+    uint8_t findCheckedKing() const;
+
+    [[nodiscard]]
+    PieceTransform pieceTransform(int idx) const;
+
     void renderBoard(const UI::Painter& painter) const;
+    void fillBoard(sf::RenderTarget& target, sf::Color color) const;
     void renderHighlights(const UI::Painter& painter, sf::Vector2i mouse) const;
-    void appendPiece(std::vector<sf::Vertex>& out, Chess::Piece piece, float x, float y, float angle = 0.f) const;
-    void renderPiece(sf::RenderTarget& target, Chess::Piece piece, float x, float y, float angle = 0.f) const;
+    void highlightSquare(sf::RenderTarget& target, uint8_t square, sf::Color color, float fill = 1.f) const;
+    void renderIllegalFlash(sf::RenderTarget& target) const;
+    void renderKingAlert(sf::RenderTarget& target) const;
+    void renderHints(sf::RenderTarget& target, std::optional<int> hovered) const;
+
+    void appendPiece(std::vector<sf::Vertex>& out, Chess::Piece piece, sf::Vector2f position, const PieceTransform& transform = {}) const;
+    void appendShadow(std::vector<sf::Vertex>& out, Chess::Piece piece, sf::Vector2f position, const PieceTransform& transform) const;
+    void drawPieceBatch(sf::RenderTarget& target) const;
+    void renderPiece(sf::RenderTarget& target, Chess::Piece piece, sf::Vector2f position, const PieceTransform& transform = {}) const;
+    void renderDraggedPiece(sf::RenderTarget& target, sf::Vector2i mouse) const;
+
     void rebuildCoordinates(const sf::Font& font) const;
     void renderPieces(const UI::Painter& painter, bool mouseHeld) const;
     void renderArrow(sf::RenderTarget& target, Arrow arrow) const;
@@ -86,8 +127,37 @@ private:
     uint8_t m_Selected{Chess::NullPos};
     std::vector<Chess::Move> m_LegalMoves;
 
+    bool m_PressedSelected{false};
+
+    Utils::Stopwatch m_SelectWatch;
+
+    std::vector<Chess::Move> m_Hints;
+    float m_HintGrow{0.f};
+
     bool m_PromotionActive{false};
+    bool m_PromotionAnimate{false};
     uint8_t m_PromotionTarget{Chess::NullPos};
+    Chess::PieceColor m_PromotionColor{Chess::PieceColor::White};
+    float m_PromotionOpen{0.f};
+
+    SquareEffect m_PromotionPop;
+    SquareEffect m_TargetFill;
+    SquareEffect m_IllegalFlash;
+
+    struct CaptureGhost {
+        Chess::Piece Piece;
+        SquareEffect Effect;
+    };
+
+    std::vector<CaptureGhost> m_Ghosts;
+
+    struct KingAlert {
+        uint8_t Square{Chess::NullPos};
+        bool Mate{false};
+        Utils::Stopwatch Watch;
+    };
+
+    KingAlert m_KingAlert;
 
     uint64_t m_Markers{0ull};
     std::vector<Arrow> m_Arrows;
@@ -98,9 +168,6 @@ private:
     float m_DragTilt{0.f};
     float m_InspectionT{0.f};
     bool m_Inspection{false};
-
-    float m_IllegalTimer{0.f};
-    uint8_t m_IllegalSquare{Chess::NullPos};
 
     float m_VersusTimer{0.f};
     std::string m_VersusTop;

@@ -581,8 +581,8 @@ void Application::applyMove(Chess::Move move, bool animate) {
 
     const Chess::PieceColor mover = m_Game.SideToMove();
 
-    m_Game.DoMove(move);
     m_BoardView.AnimateMove(move, animate);
+    m_Game.DoMove(move);
     m_BoardView.DismissVersus();
 
     concludeIfOver();
