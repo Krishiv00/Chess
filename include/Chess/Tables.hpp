@@ -372,8 +372,16 @@ namespace Chess::Tables {
         constexpr inline int CancelScore = 2'000'000;
         constexpr inline int NoEval = 1 << 30;
 
-        // values used by SEE and move ordering, indexed by piece type: pawn, bishop, knight, rook, queen, king
-        constexpr inline int PieceValue[] = {100, 275, 300, 350, 620, 0};
+        // values used by SEE and move ordering, the eval's material averaged over the phases,
+        // indexed by piece type: pawn, bishop, knight, rook, queen, king
+        constexpr inline int PieceValue[] = {
+            (Eval::PieceValue[0].mg + Eval::PieceValue[0].eg) / 2,
+            (Eval::PieceValue[1].mg + Eval::PieceValue[1].eg) / 2,
+            (Eval::PieceValue[2].mg + Eval::PieceValue[2].eg) / 2,
+            (Eval::PieceValue[3].mg + Eval::PieceValue[3].eg) / 2,
+            (Eval::PieceValue[4].mg + Eval::PieceValue[4].eg) / 2,
+            0
+        };
         constexpr inline int SeeKingValue = 20000;
 
     #pragma region Draws
@@ -393,6 +401,13 @@ namespace Chess::Tables {
         constexpr inline int TTCutoffMinHalfMove = 2;
 
     #pragma region Pruning
+
+        // pruning loosens as the game nears the endgame and when the root side is losing
+        constexpr inline float EaseMarginScale = 1.f;
+        constexpr inline float EaseLmpScale = 2.f;
+        constexpr inline int DesperationStart = 200;
+        constexpr inline int DesperationRange = 400;
+        constexpr inline int KingPressureLimit = 2;
 
         constexpr inline int RfpMaxDepth = 6;
         constexpr inline int RfpMargin = 120;
@@ -445,6 +460,9 @@ namespace Chess::Tables {
     #pragma region Move Ordering
 
         constexpr inline int PromotionMult = 40;
+        constexpr inline int UnderPromotion = -30'000;
+        constexpr inline int BadCapture = -20'000;
+        constexpr inline int QuietOrderDiv = 8;
         constexpr inline int WinningCapture = 20'000;
         constexpr inline int EqualCapture = 14'000;
         constexpr inline int LosingCapture = 6'000;

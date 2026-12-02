@@ -77,10 +77,12 @@ namespace Chess {
         PieceColor Color : 1;
     };
 
+    constexpr inline bool isPromotion(MoveFlag flag) noexcept;
+
     struct Move {
         Move() = default;
-        Move(uint8_t start, uint8_t target) : StartingSquare(start), TargetSquare(target) {}
-        Move(uint8_t start, uint8_t target, MoveFlag flag) : StartingSquare(start), TargetSquare(target), Flag(flag) {}
+        constexpr Move(uint8_t start, uint8_t target) : StartingSquare(start), TargetSquare(target) {}
+        constexpr Move(uint8_t start, uint8_t target, MoveFlag flag) : StartingSquare(start), TargetSquare(target), Flag(flag) {}
 
         uint8_t StartingSquare{NullPos};
         uint8_t TargetSquare{NullPos};
@@ -89,11 +91,15 @@ namespace Chess {
 
         [[nodiscard]]
         inline bool operator==(Move other) const noexcept {
-            return StartingSquare == other.StartingSquare && TargetSquare == other.TargetSquare;
+            if (StartingSquare != other.StartingSquare || TargetSquare != other.TargetSquare) return false;
+            if (!isPromotion(Flag) || !isPromotion(other.Flag)) return true;
+
+            constexpr uint8_t GroupMask = 0b1110000;
+            return (static_cast<uint8_t>(Flag) & GroupMask) == (static_cast<uint8_t>(other.Flag) & GroupMask);
         }
 
         [[nodiscard]]
-        inline operator bool() const noexcept {
+        constexpr inline operator bool() const noexcept {
             return StartingSquare != TargetSquare;
         }
     };

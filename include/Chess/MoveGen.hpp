@@ -54,6 +54,8 @@ namespace Chess::MoveGen {
     void Legal(const Board& board, uint64_t checkMask, Move* out, unsigned int& count);
     void Captures(const Board& board, uint64_t checkMask, Move* out, unsigned int& count);
 
+    void QueenPromotions(const Board& board, uint64_t checkMask, Move* out, unsigned int& count);
+
     // ~0 = not in check, 0 = double check, otherwise the squares that capture or block the single checker
     [[nodiscard]]
     uint64_t CheckMask(const Board& board);

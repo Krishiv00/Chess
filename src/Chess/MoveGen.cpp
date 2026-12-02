@@ -708,6 +708,26 @@ void MoveGen::Captures(const Board& board, uint64_t checkMask, Move* out, unsign
     Generate<true>(board, board.GetSideToMove(), checkMask, -1, out, count);
 }
 
+void MoveGen::QueenPromotions(const Board& board, uint64_t checkMask, Move* out, unsigned int& count) {
+    // in double check only the king can move
+    if (checkMask == 0ull) return;
+
+    Gen g(board, board.GetSideToMove(), checkMask, -1, false, out, count);
+
+    const int pushDir = g.IsBlack ? Files : -Files;
+    const uint64_t lastStep = g.IsBlack ? 0x00FF000000000000ull : 0x000000000000FF00ull;
+
+    for (uint64_t tmp = board.GetPieceMask(g.MyOff) & lastStep; tmp; tmp &= tmp - 1) {
+        const int sq = MaskToIndex(tmp);
+        const int to = sq + pushDir;
+        const uint64_t toMask = IndexToMask(to);
+
+        if ((g.Occ & toMask) || !(toMask & g.Allowed(sq))) continue;
+
+        g.Out[g.Count++] = Move(sq, to, MoveFlag::PromoteToQueen);
+    }
+}
+
 #pragma region Board Queries
 
 bool Board::IsUnderCheck() const {

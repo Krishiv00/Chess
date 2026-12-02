@@ -68,7 +68,7 @@ namespace Chess {
         [[nodiscard]]
         Move FindBestMoveByDepth(const Game& game, int depth, bool useOpeningBook = true, std::stop_token stop = {});
 
-        // how well the side to move is doing, from 0 (lost) to 1 (won)
+        // how well White is doing, from 0 (lost) to 1 (won)
         [[nodiscard]]
         float GetConfidence(const Game& game, int thinkTimeMs, std::stop_token stop = {});
     };

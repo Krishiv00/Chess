@@ -1201,7 +1201,7 @@ static void RegisterTests() {
         const auto Plausible = [](const char* fen) {
             const auto p = Chess::Notation::ParseFen(fen);
             return p && Chess::Notation::IsPlausible(*p);
-        };
+            };
 
         return (
             Plausible(Chess::DefaultFEN) &&
@@ -1245,7 +1245,7 @@ static void RegisterTests() {
             Chess::Game g; load(g, fen);
             const auto m = Chess::Notation::ParseUci(g.GetBoard(), uci);
             return m ? Chess::Notation::ToSan(g.GetBoard(), *m) : "?";
-        };
+            };
 
         return (
             San(Chess::DefaultFEN, "e2e4") == "e4" &&
@@ -1319,7 +1319,7 @@ static void RegisterTests() {
             engine.SetInfoCallback([&](const Chess::SearchInfo& info) { nodes = info.Nodes; score = info.Score; });
             const Chess::Move m = engine.FindBestMoveByDepth(g, 8, false);
             return std::make_tuple(nodes, score, Chess::Notation::ToUci(m));
-        };
+            };
 
         Chess::Engine a(16), b(16);
         const auto first = Run(a);
@@ -1405,6 +1405,111 @@ static void RegisterTests() {
 
         const Chess::Move m = engine.FindBestMoveByDepth(g, 1, true);
         return m && Chess::Notation::ParseUci(g.GetBoard(), Chess::Notation::ToUci(m)).has_value();
+    });
+
+    // the promotion piece is part of a move, a move without one stands for any promotion on those squares
+    RegisterTest("Move: equality respects the promotion piece", []() {
+        const Chess::Move bare(8, 0);
+        const Chess::Move queen(8, 0, Chess::MoveFlag::PromoteToQueen);
+        const Chess::Move knight(8, 0, Chess::MoveFlag::PromoteToKnight);
+        const Chess::Move queenCapture(8, 0, Chess::AddFlag(Chess::MoveFlag::Capture, Chess::MoveFlag::PromoteToQueen));
+        const Chess::Move elsewhere(8, 1, Chess::MoveFlag::PromoteToQueen);
+
+        return bare == queen && queen == bare && queen == queenCapture &&
+            queen != knight && queen != elsewhere && !Chess::Move() && Chess::Move() == Chess::Move();
+    });
+
+    RegisterTest("MoveGen: queen promotions only push, and respect pins and blockers", []() {
+        const auto Count = [](const std::string& fen) {
+            Chess::Game g; load(g, fen);
+
+            Chess::Move moves[Chess::MaxLegalMoves];
+            unsigned int count = 0u;
+            Chess::MoveGen::QueenPromotions(g.GetBoard(), Chess::MoveGen::CheckMask(g.GetBoard()), moves, count);
+
+            for (unsigned int i = 0u; i < count; ++i) {
+                if (!Chess::HasFlag(moves[i].Flag, Chess::MoveFlag::PromoteToQueen)) return -1;
+            }
+
+            return static_cast<int>(count);
+            };
+
+        return Count("4k3/P7/8/8/8/8/8/4K3 w - - 0 1") == 1
+            && Count("n3k3/P7/8/8/8/8/8/4K3 w - - 0 1") == 0
+            && Count("1n2k3/P7/8/8/8/8/8/4K3 w - - 0 1") == 1
+            && Count("4k3/P7/8/8/8/8/8/R3K3 w - - 0 1") == 1
+            && Count("4k3/P7/8/8/8/8/8/r3K3 w - - 0 1") == 0
+            && Count("4k3/8/8/8/8/8/p7/4K3 b - - 0 1") == 1
+            && Count("4k3/8/8/8/8/8/8/4K3 w - - 0 1") == 0;
+    });
+
+    RegisterTest("Engine: promotes to a queen", []() {
+        Chess::Engine engine(8);
+        Chess::Game g; load(g, "4k3/P7/8/8/8/8/8/4K3 w - - 0 1");
+
+        const Chess::Move best = engine.FindBestMoveByDepth(g, 6, false);
+
+        return best && Chess::isPromotion(best.Flag) && Chess::PromotionPiece(best.Flag) == Chess::PieceType::Queen;
+    });
+
+    // a mate that is already proven ends the search, only an infinite search keeps going
+    RegisterTest("Engine: a proven mate ends the search at once", []() {
+        Chess::Engine engine(8);
+        Chess::Game g; load(g, "6k1/5ppp/8/8/8/8/8/R5K1 w - - 0 1");
+
+        int depth = 0;
+        engine.SetInfoCallback([&](const Chess::SearchInfo& info) { depth = info.Depth; });
+
+        const auto start = std::chrono::steady_clock::now();
+        const Chess::Move best = engine.FindBestMoveByTime(g, 5000, false);
+        const auto elapsed = std::chrono::steady_clock::now() - start;
+
+        return Chess::Notation::ToUci(best) == "a1a8" && depth == 1 && elapsed < std::chrono::seconds(1);
+    });
+
+    RegisterTest("Engine: finds a mate that starts with a quiet move", []() {
+        Chess::Engine engine(16);
+        Chess::Game g; load(g, "1R6/8/7P/2Qn4/5p2/8/2b2K2/2k5 w - - 9 63");
+
+        std::optional<int> mate;
+        engine.SetInfoCallback([&](const Chess::SearchInfo& info) { mate = info.Mate; });
+
+        const Chess::Move best = engine.FindBestMoveByDepth(g, 10, false);
+
+        return Chess::Notation::ToUci(best) == "f2e1" && mate && *mate == 3;
+    });
+
+    RegisterTest("Engine: reports the distance when it is the one being mated", []() {
+        Chess::Engine engine(16);
+        Chess::Game g; load(g, "1R6/8/7P/2Qn4/5p2/8/2b5/2k1K3 b - - 10 63");
+
+        std::optional<int> mate;
+        engine.SetInfoCallback([&](const Chess::SearchInfo& info) { mate = info.Mate; });
+        (void)engine.FindBestMoveByDepth(g, 8, false);
+
+        return mate && *mate == -2;
+    });
+
+    RegisterTest("Engine: a single legal move still reports a score", []() {
+        Chess::Engine engine(8);
+        Chess::Game g; load(g, "k7/8/1K6/8/8/8/8/R7 b - - 0 1");
+
+        int reports = 0;
+        engine.SetInfoCallback([&](const Chess::SearchInfo&) { ++reports; });
+
+        const Chess::Move best = engine.FindBestMoveByDepth(g, 6, false);
+
+        return Chess::Notation::ToUci(best) == "a8b8" && reports == 1;
+    });
+
+    // checkmate and stalemate positions have no move to give
+    RegisterTest("Engine: no legal moves gives no move", []() {
+        Chess::Engine engine(8);
+        Chess::Game mated, stalemate;
+        load(mated, "R5k1/5ppp/8/8/8/8/8/6K1 b - - 0 1");
+        load(stalemate, "7k/5Q2/6K1/8/8/8/8/8 b - - 0 1");
+
+        return !engine.FindBestMoveByDepth(mated, 4, false) && !engine.FindBestMoveByDepth(stalemate, 4, false);
     });
 
     // a repetition that the game history already holds is seen by the search
