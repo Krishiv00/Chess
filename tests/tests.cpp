@@ -40,7 +40,6 @@ static unsigned int captureMoves(const Chess::Board& board, Chess::PieceColor si
     return n;
 }
 
-// Count moves in a position that have the Check flag set.
 static unsigned int countCheckMoves(const Chess::Game& game, Chess::PieceColor side) {
     Chess::Move moves[Chess::MaxLegalMoves];
     const unsigned int n = legalMoves(game.GetBoard(), side, moves);
@@ -53,13 +52,11 @@ static unsigned int countCheckMoves(const Chess::Game& game, Chess::PieceColor s
     return checks;
 }
 
-// Count total legal moves.
 static unsigned int countMoves(const Chess::Game& game, Chess::PieceColor side) {
     Chess::Move moves[Chess::MaxLegalMoves];
     return legalMoves(game.GetBoard(), side, moves);
 }
 
-// Find a specific move and verify it has (or does not have) the Check flag.
 static bool findMove(const Chess::Game& game, Chess::PieceColor side, int from, int to, bool expectCheck) {
     Chess::Move moves[Chess::MaxLegalMoves];
     const unsigned int n = legalMoves(game.GetBoard(), side, moves);
@@ -74,7 +71,6 @@ static bool findMove(const Chess::Game& game, Chess::PieceColor side, int from, 
     return false; // move not found at all
 }
 
-// Perft node count (leaf nodes at given depth), every move is made so the last ply is exercised too.
 static uint64_t perft(const Chess::Board& board, int depth) {
     if (depth == 0) return 1;
 
@@ -96,7 +92,6 @@ static uint64_t perft(const Chess::Game& game, Chess::PieceColor, int depth) {
     return perft(game.GetBoard(), depth);
 }
 
-// Load a FEN and return the side to move.
 static Chess::PieceColor load(Chess::Game& game, const std::string& fen) {
     const auto placement = Chess::Notation::ParseFen(fen);
 
