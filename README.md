@@ -1,4 +1,4 @@
-# ♟ Chess++ (~2450 Elo)
+# ♟ Chess++ (~2500 Elo)
 
 A high-performance chess engine written from scratch in **C++**, featuring a bitboard-based move generator, advanced search techniques, and multiple interfaces:
 
