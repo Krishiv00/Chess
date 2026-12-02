@@ -1,6 +1,5 @@
 # requires python-chess, numpy and rich
 
-import math
 import os
 import queue
 import random
@@ -8,8 +7,8 @@ import shlex
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import dataclass, field
-from typing import Literal, Optional
+from dataclasses import dataclass
+from typing import Optional, Literal
 
 import chess
 import chess.engine
@@ -21,6 +20,7 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
+
 STOCKFISH_PATH = "stockfish"
 STOCKFISH_NAME = "Stockfish"
 
@@ -30,7 +30,7 @@ ENGINE_A_NAME = "Engine A"
 ENGINE_B_PATH = "old"
 ENGINE_B_NAME = "Engine B"
 
-NUM_POSITIONS = 1000
+NUM_POSITIONS = 6000
 CONCURRENCY = None
 
 DEPTH = 5
@@ -46,6 +46,12 @@ ENGINE_OPTIONS = {
 BALANCED_FRACTION = 0.0
 SKIP_FORCED_MOVES = True
 
+# --- game phases ---
+STRATIFY_PHASES = True
+PHASE_WEIGHTS = {chess.KNIGHT: 1, chess.BISHOP: 1, chess.ROOK: 2, chess.QUEEN: 4}
+OPENING_MIN = 20
+ENDGAME_MAX = 10
+
 # --- score handling ---
 CP_CLAMP = 1500
 MATE_CP = 10000
@@ -59,7 +65,15 @@ LIVE_BOOTSTRAP_ITERS = 400
 LIVE_STATS_INTERVAL = 1.0
 BOOT_SEED = 1234
 
+SHOW_WORKERS = False
+
 STOP = threading.Event()
+
+PHASES = ("opening", "middlegame", "endgame")
+GROUPS = ("overall",) + PHASES
+LABELS = {"overall": "Overall", "opening": "Opening", "middlegame": "Middlegame", "endgame": "Endgame"}
+STYLES = {"overall": "bold white", "opening": "cyan", "middlegame": "yellow", "endgame": "magenta"}
+
 
 PIECE_INITIAL = {chess.KNIGHT: 2, chess.BISHOP: 2, chess.ROOK: 2, chess.QUEEN: 1}
 
@@ -69,6 +83,16 @@ PIECE_WEIGHTS = {
     chess.ROOK: [3, 4, 4, 1],
     chess.QUEEN: [4, 6, 1, 0.3],
 }
+
+
+def _phase_name(value: int) -> str:
+    if value >= OPENING_MIN:
+        return "opening"
+    return "endgame" if value <= ENDGAME_MAX else "middlegame"
+
+
+def board_phase(board: chess.Board) -> str:
+    return _phase_name(sum(PHASE_WEIGHTS.get(p.piece_type, 0) for p in board.piece_map().values()))
 
 
 def _material_ok(m: dict) -> bool:
@@ -98,10 +122,15 @@ def _perturb_material(m: dict, rng: random.Random) -> dict:
     return out
 
 
-def random_board(rng: random.Random) -> chess.Board:
+def random_board(rng: random.Random, phase: Optional[str] = None) -> chess.Board:
     while True:
         white = _random_material(rng)
         black = _perturb_material(white, rng) if rng.random() < BALANCED_FRACTION else _random_material(rng)
+
+        if phase is not None:
+            value = sum(PHASE_WEIGHTS[p] * (white[p] + black[p]) for p in PHASE_WEIGHTS)
+            if _phase_name(value) != phase:
+                continue
 
         board = chess.Board.empty()
         wk = rng.randrange(64)
@@ -136,17 +165,22 @@ def random_board(rng: random.Random) -> chess.Board:
         return board
 
 
+def generate_positions(rng: random.Random, n: int) -> list:
+    targets = [PHASES[i % len(PHASES)] if STRATIFY_PHASES else None for i in range(n)]
+    out = []
+    for target in targets:
+        board = random_board(rng, target)
+        out.append((board, target or board_phase(board)))
+    rng.shuffle(out)
+    return out
+
+
 @dataclass
 class EngineMetrics:
     mae_wp: float
-    rmse_wp: float
     mae_cp: float
-    rmse_cp: float
-    bias_cp: float
-    pearson: float
     spearman: float
     agree: float
-    closeness: float
 
 
 @dataclass
@@ -159,12 +193,21 @@ class PairedResult:
 
 
 @dataclass
-class AccuracyEstimate:
+class GroupResult:
     n: int
     a: Optional[EngineMetrics] = None
     b: Optional[EngineMetrics] = None
-    paired: dict = field(default_factory=dict)
-    baseline_mae_wp: float = 0.0
+    diff: Optional[PairedResult] = None
+
+
+@dataclass
+class PositionEval:
+    index: int
+    fen: str
+    phase: str
+    ref: int
+    a: int
+    b: int
 
 
 def cp_to_wp(cp: np.ndarray) -> np.ndarray:
@@ -187,105 +230,53 @@ def _rank(x: np.ndarray) -> np.ndarray:
     return avg[inv]
 
 
-def _engine_metrics(ref_cp, x_cp, ref_wp, x_wp, baseline_mae_wp) -> EngineMetrics:
-    err_wp, err_cp = x_wp - ref_wp, x_cp - ref_cp
-    mae_wp = float(np.mean(np.abs(err_wp)))
-
-    if baseline_mae_wp > 1e-9:
-        closeness = max(0.0, 1.0 - mae_wp / baseline_mae_wp) * 100.0
-    else:
-        closeness = 100.0 if mae_wp < 1e-9 else 0.0
-
-    return EngineMetrics(
-        mae_wp=mae_wp,
-        rmse_wp=float(np.sqrt(np.mean(err_wp ** 2))),
-        mae_cp=float(np.mean(np.abs(err_cp))),
-        rmse_cp=float(np.sqrt(np.mean(err_cp ** 2))),
-        bias_cp=float(np.mean(err_cp)),
-        pearson=_safe_corr(ref_cp, x_cp),
-        spearman=_safe_corr(_rank(ref_cp), _rank(x_cp)),
-        agree=float(np.mean(_category(ref_cp) == _category(x_cp))),
-        closeness=closeness,
-    )
-
-
-PAIRED_KINDS = {
-    "mae_wp": ("wp", "mean"),
-    "rmse_wp": ("wp", "rms"),
-    "mae_cp": ("cp", "mean"),
-    "rmse_cp": ("cp", "rms"),
-}
-
-
-def _paired_bootstrap(errs: dict, n: int, confidence: float, iters: int) -> dict:
-    def stat(e, e2, kind):
-        return float(np.mean(e)) if kind == "mean" else float(math.sqrt(np.mean(e2)))
-
-    points = {}
-    for key, (space, kind) in PAIRED_KINDS.items():
-        ea, eb = errs[space]
-        points[key] = stat(ea, ea ** 2, kind) - stat(eb, eb ** 2, kind)
-
+def _paired_bootstrap(ea: np.ndarray, eb: np.ndarray, confidence: float, iters: int) -> PairedResult:
+    d = ea - eb
+    n = len(d)
+    point = float(d.mean())
     if n < 2:
-        return {k: PairedResult(v, 0.0, v, v, 1.0 if v < 0 else (0.0 if v > 0 else 0.5)) for k, v in points.items()}
+        return PairedResult(point, 0.0, point, point, 1.0 if point < 0 else (0.0 if point > 0 else 0.5))
 
-    sq = {s: (ea ** 2, eb ** 2) for s, (ea, eb) in errs.items()}
-    diffs = {k: np.empty(iters) for k in PAIRED_KINDS}
     rng = np.random.default_rng(BOOT_SEED)
     chunk = max(1, 2_000_000 // n)
-
+    means = np.empty(iters)
     done = 0
     while done < iters:
         m = min(chunk, iters - done)
-        idx = rng.integers(0, n, size=(m, n))
-        for key, (space, kind) in PAIRED_KINDS.items():
-            ea, eb = errs[space]
-            sa, sb = sq[space]
-            if kind == "mean":
-                d = ea[idx].mean(axis=1) - eb[idx].mean(axis=1)
-            else:
-                d = np.sqrt(sa[idx].mean(axis=1)) - np.sqrt(sb[idx].mean(axis=1))
-            diffs[key][done:done + m] = d
+        means[done:done + m] = d[rng.integers(0, n, size=(m, n))].mean(axis=1)
         done += m
 
     alpha = 1.0 - confidence
-    out = {}
-    for key, d in diffs.items():
-        lo, hi = np.quantile(d, [alpha / 2, 1 - alpha / 2])
-        point = points[key]
-        p_a = float(np.mean(d < 0) + 0.5 * np.mean(d == 0))
-        out[key] = PairedResult(point, float(max(hi - point, point - lo)), float(lo), float(hi), p_a)
-    return out
+    lo, hi = np.quantile(means, [alpha / 2, 1 - alpha / 2])
+    p_a = float(np.mean(means < 0) + 0.5 * np.mean(means == 0))
+    return PairedResult(point, float(max(hi - point, point - lo)), float(lo), float(hi), p_a)
 
 
-def compute_accuracy(ref_cp, a_cp, b_cp, confidence: float, iters: int) -> AccuracyEstimate:
-    ref_cp, a_cp, b_cp = (np.asarray(v, dtype=float) for v in (ref_cp, a_cp, b_cp))
-    n = len(ref_cp)
+def compute_group(evs: list, confidence: float, iters: int) -> GroupResult:
+    n = len(evs)
     if n == 0:
-        return AccuracyEstimate(0)
+        return GroupResult(0)
 
-    ref_wp, a_wp, b_wp = cp_to_wp(ref_cp), cp_to_wp(a_cp), cp_to_wp(b_cp)
-    baseline = float(np.mean(np.abs(0.5 - ref_wp)))
+    ref, a, b = (np.array([getattr(e, k) for e in evs], dtype=float) for k in ("ref", "a", "b"))
+    ref_wp = cp_to_wp(ref)
+    err = {k: np.abs(cp_to_wp(x) - ref_wp) for k, x in (("a", a), ("b", b))}
 
-    errs = {
-        "wp": (np.abs(a_wp - ref_wp), np.abs(b_wp - ref_wp)),
-        "cp": (np.abs(a_cp - ref_cp), np.abs(b_cp - ref_cp)),
-    }
-    return AccuracyEstimate(
-        n=n,
-        a=_engine_metrics(ref_cp, a_cp, ref_wp, a_wp, baseline),
-        b=_engine_metrics(ref_cp, b_cp, ref_wp, b_wp, baseline),
-        paired=_paired_bootstrap(errs, n, confidence, iters),
-        baseline_mae_wp=baseline,
-    )
+    def metrics(x: np.ndarray, e: np.ndarray) -> EngineMetrics:
+        return EngineMetrics(
+            mae_wp=float(e.mean()),
+            mae_cp=float(np.mean(np.abs(x - ref))),
+            spearman=_safe_corr(_rank(ref), _rank(x)),
+            agree=float(np.mean(_category(ref) == _category(x))),
+        )
+
+    return GroupResult(n, metrics(a, err["a"]), metrics(b, err["b"]), _paired_bootstrap(err["a"], err["b"], confidence, iters))
 
 
-@dataclass
-class PositionEval:
-    index: int
-    ref: int
-    a: int
-    b: int
+def compute_report(evals: list, confidence: float, iters: int) -> dict:
+    groups = {"overall": evals}
+    for ph in PHASES:
+        groups[ph] = [e for e in evals if e.phase == ph]
+    return {name: compute_group(evs, confidence, iters) for name, evs in groups.items()}
 
 
 class AccuracyStats:
@@ -294,7 +285,7 @@ class AccuracyStats:
         self.evals: dict = {}
         self.skip_reasons: dict = {}
         self.processed = 0
-        self._cache: Optional[AccuracyEstimate] = None
+        self._cache: Optional[dict] = None
         self._cache_n = -1
         self._cache_time = 0.0
 
@@ -312,11 +303,7 @@ class AccuracyStats:
         with self.lock:
             return dict(self.skip_reasons)
 
-    def _arrays(self):
-        evs = list(self.evals.values())
-        return ([e.ref for e in evs], [e.a for e in evs], [e.b for e in evs])
-
-    def snapshot(self, final: bool = False) -> AccuracyEstimate:
+    def snapshot(self, final: bool = False) -> dict:
         with self.lock:
             n = len(self.evals)
             now = time.time()
@@ -324,14 +311,14 @@ class AccuracyStats:
                 n == self._cache_n or now - self._cache_time < LIVE_STATS_INTERVAL
             ):
                 return self._cache
-            ref, a, b = self._arrays()
+            evs = list(self.evals.values())
 
-        est = compute_accuracy(ref, a, b, CONFIDENCE, BOOTSTRAP_ITERS if final else LIVE_BOOTSTRAP_ITERS)
+        report = compute_report(evs, CONFIDENCE, BOOTSTRAP_ITERS if final else LIVE_BOOTSTRAP_ITERS)
 
         if not final:
             with self.lock:
-                self._cache, self._cache_n, self._cache_time = est, n, time.time()
-        return est
+                self._cache, self._cache_n, self._cache_time = report, n, time.time()
+        return report
 
 
 def start_engine(path: str) -> chess.engine.SimpleEngine:
@@ -358,124 +345,114 @@ def eval_cp(engine: chess.engine.SimpleEngine, board: chess.Board, limit: chess.
 class LiveState:
     worker_id: int
     index: int
-    board: chess.Board
+    phase: str
     stage: Literal["ref", "a", "b", "done"] = "ref"
     ref_cp: Optional[int] = None
     a_cp: Optional[int] = None
     b_cp: Optional[int] = None
     status: Literal["starting", "evaluating", "finished"] = "starting"
-    updated_at: float = field(default_factory=time.time)
 
 
-@dataclass
-class MetricRow:
-    label: str
-    attr: str
-    fmt: str = ".2f"
-    scale: float = 1.0
-    unit: str = ""
-    paired: Optional[str] = None
-    lower_better: bool = True
-    use_abs: bool = False
+def verdict(r: GroupResult, name_a: str, name_b: str):
+    d = r.diff
+    if r.n < 2 or d.ci_lo < 0 < d.ci_hi:
+        return None, max(d.p_a_closer, 1 - d.p_a_closer)
+    a_wins = d.diff < 0
+    return (name_a if a_wins else name_b), (d.p_a_closer if a_wins else 1 - d.p_a_closer)
 
 
-METRIC_ROWS = [
-    MetricRow("★ MAE  win-prob", "mae_wp", ".2f", 100, " pp", paired="mae_wp"),
-    MetricRow("RMSE  win-prob", "rmse_wp", ".2f", 100, " pp", paired="rmse_wp"),
-    MetricRow("MAE   centipawn", "mae_cp", ".1f", 1, " cp", paired="mae_cp"),
-    MetricRow("RMSE  centipawn", "rmse_cp", ".1f", 1, " cp", paired="rmse_cp"),
-    MetricRow("Bias (+ = favours White)", "bias_cp", "+.1f", 1, " cp", use_abs=True),
-    MetricRow("Pearson r", "pearson", ".3f", lower_better=False),
-    MetricRow("Spearman ρ", "spearman", ".3f", lower_better=False),
-    MetricRow("Verdict agreement", "agree", ".1f", 100, " %", lower_better=False),
-    MetricRow("Closeness to Stockfish", "closeness", ".1f", 1, " %", lower_better=False),
-]
-
-
-def metrics_table(est: AccuracyEstimate, name_a: str, name_b: str) -> Table:
+def accuracy_table(report: dict, name_a: str, name_b: str) -> Table:
     table = Table(expand=True, box=None)
-    table.add_column("Metric", style="bold")
+    table.add_column("Phase", style="bold")
+    table.add_column("Positions", justify="right", style="dim")
     table.add_column(name_a, justify="right")
     table.add_column(name_b, justify="right")
-    table.add_column(f"{name_a} − {name_b}", justify="right")
-    table.add_column("Closer to Stockfish")
+    table.add_column("A − B", justify="right")
+    table.add_column(f"Closer to {STOCKFISH_NAME}")
 
-    for row in METRIC_ROWS:
-        va, vb = getattr(est.a, row.attr), getattr(est.b, row.attr)
-        cell_a = f"{va * row.scale:{row.fmt}}{row.unit}"
-        cell_b = f"{vb * row.scale:{row.fmt}}{row.unit}"
+    for g in GROUPS:
+        r = report[g]
+        label = Text(LABELS[g], style=STYLES[g])
+        if r.n == 0:
+            table.add_row(label, "0", "-", "-", "-", Text("-", style="dim"))
+            continue
 
-        if row.paired:
-            pr = est.paired[row.paired]
-            significant = not (pr.ci_lo < 0 < pr.ci_hi)
-            diff_color = "dim" if not significant else ("green" if pr.diff < 0 else "red")
-            diff = Text(f"{pr.diff * row.scale:+.{2 if row.scale == 100 else 1}f} ±{pr.margin * row.scale:.{2 if row.scale == 100 else 1}f}", style=diff_color)
-            if not significant:
-                closer = Text("inconclusive", style="dim")
-            else:
-                a_wins = pr.diff < 0
-                conf = pr.p_a_closer if a_wins else 1 - pr.p_a_closer
-                closer = Text(f"{name_a if a_wins else name_b}  ({conf * 100:.1f}%)", style="bold " + ("green" if a_wins else "red"))
+        a_better, b_better = r.a.mae_wp < r.b.mae_wp, r.b.mae_wp < r.a.mae_wp
+        leader, conf = verdict(r, name_a, name_b)
+        if leader is None:
+            diff_style, closer = "dim", Text("inconclusive", style="dim")
         else:
-            ka, kb = (abs(va), abs(vb)) if row.use_abs else (va, vb)
-            if ka == kb:
-                diff, closer = Text("-", style="dim"), Text("tie", style="dim")
-            else:
-                a_wins = (ka < kb) if row.lower_better else (ka > kb)
-                d = (ka - kb) * row.scale
-                diff = Text(f"{d:+{row.fmt.lstrip('+')}}", style="green" if a_wins else "red")
-                closer = Text(name_a if a_wins else name_b, style="green" if a_wins else "red")
+            color = "green" if leader == name_a else "red"
+            diff_style, closer = color, Text(f"{leader}  ({conf * 100:.1f}%)", style=f"bold {color}")
 
-        table.add_row(row.label, cell_a, cell_b, diff, closer)
+        table.add_row(
+            label, str(r.n),
+            Text(f"{r.a.mae_wp * 100:.2f} pp", style="bold green" if a_better else ""),
+            Text(f"{r.b.mae_wp * 100:.2f} pp", style="bold green" if b_better else ""),
+            Text(f"{r.diff.diff * 100:+.2f} ±{r.diff.margin * 100:.2f}", style=diff_style),
+            closer,
+        )
     return table
 
 
-def metrics_panel(est: AccuracyEstimate, name_a: str, name_b: str) -> Panel:
-    if est.n == 0:
-        return Panel(Align.center(Text("waiting for first result...", style="dim")), title="Accuracy vs Stockfish", border_style="yellow")
+def verdict_line(r: GroupResult, name_a: str, name_b: str) -> Text:
+    if r.n == 0:
+        return Text("waiting for first result...", style="dim")
+    leader, conf = verdict(r, name_a, name_b)
+    if leader is None:
+        return Text(f"Overall: too close to call yet ({CONFIDENCE * 100:.0f}% CI includes 0) - needs more positions", style="bold yellow")
+    color = "green" if leader == name_a else "red"
+    t = Text("Overall: ", style="bold")
+    t.append(f"{leader} is closer to {STOCKFISH_NAME}", style=f"bold {color}")
+    t.append(f" - confidence {conf * 100:.1f}%", style=color)
+    return t
+
+
+def accuracy_panel(report: dict, name_a: str, name_b: str) -> Panel:
+    overall = report["overall"]
+    leader, _ = verdict(overall, name_a, name_b) if overall.n else (None, 0)
+    border = "yellow" if leader is None else ("green" if leader == name_a else "red")
 
     note = Text(
-        f"★ headline metric (decides the winner) · ± = {CONFIDENCE * 100:.0f}% margin, paired bootstrap · "
-        f"% = confidence that the named engine is closer · green = {name_a} closer, red = {name_b} closer",
+        f"phases by material (start = 24): opening ≥ {OPENING_MIN}, endgame ≤ {ENDGAME_MAX} · "
+        f"± = {CONFIDENCE * 100:.0f}% margin · % = confidence in the named engine",
         style="dim",
     )
-    return Panel(Group(metrics_table(est, name_a, name_b), Text(""), note), title=f"Accuracy vs {STOCKFISH_NAME} ({est.n} positions)", border_style="cyan")
-
-
-def verdict_panel(est: AccuracyEstimate, name_a: str, name_b: str) -> Panel:
-    if est.n == 0:
-        return Panel(Align.center(Text("waiting for first result...", style="dim")), title="Evaluation Accuracy", border_style="yellow")
-
-    hp = est.paired["mae_wp"]
-    color = "green" if hp.diff < 0 else ("red" if hp.diff > 0 else "yellow")
-    leader = name_a if hp.diff <= 0 else name_b
-    conf = hp.p_a_closer if hp.diff <= 0 else 1 - hp.p_a_closer
-    inconclusive = hp.ci_lo < 0 < hp.ci_hi
-
-    big = Text(f"{abs(hp.diff) * 100:.2f} pp", style=f"bold {color}", justify="center")
-    big.append(f"  ± {hp.margin * 100:.2f}", style="dim")
-
-    sub = Text(justify="center")
-    sub.append(f"\nmean win-probability error vs {STOCKFISH_NAME} (lower = closer)\n", style="dim")
-    sub.append(f"{name_a}: {est.a.mae_wp * 100:.2f} pp   vs   {name_b}: {est.b.mae_wp * 100:.2f} pp\n", style="white")
-    sub.append(f"{CONFIDENCE * 100:.0f}% CI of ({name_a} − {name_b}): [{hp.ci_lo * 100:+.2f}, {hp.ci_hi * 100:+.2f}] pp\n", style="dim")
-    if inconclusive:
-        sub.append("not yet statistically distinguishable (CI includes 0) - evaluate more positions\n", style="bold yellow")
-    else:
-        sub.append(f"{leader} is closer to {STOCKFISH_NAME} - confidence ", style="white")
-        sub.append(f"{conf * 100:.1f}%\n", style="bold " + ("green" if conf > 0.95 else "yellow"))
-
-    score = Text(justify="center")
-    score.append(f"\n{name_a}: ", style="bold")
-    score.append(f"{est.a.closeness:.1f}% close", style="green" if est.a.closeness >= est.b.closeness else "red")
-    score.append(f"   {name_b}: ", style="bold")
-    score.append(f"{est.b.closeness:.1f}% close", style="green" if est.b.closeness >= est.a.closeness else "red")
-    score.append(f"  ({est.n} positions)", style="dim")
-
     return Panel(
-        Group(Align.center(big), Align.center(sub), Align.center(score)),
-        title="[bold]Evaluation Accuracy[/bold]", border_style="yellow" if inconclusive else color, padding=(1, 2),
+        Group(accuracy_table(report, name_a, name_b), Text(""), verdict_line(overall, name_a, name_b), note),
+        title=f"Mean win-probability error vs {STOCKFISH_NAME} (lower = closer)", border_style=border,
     )
+
+
+def _pair_cell(va: float, vb: float, fmt: str, lower_better: bool) -> Text:
+    a_better = (va < vb) if lower_better else (va > vb)
+    b_better = (vb < va) if lower_better else (vb > va)
+    t = Text()
+    t.append(f"{va:{fmt}}", style="bold green" if a_better else "")
+    t.append(" / ", style="dim")
+    t.append(f"{vb:{fmt}}", style="bold green" if b_better else "")
+    return t
+
+
+def details_table(report: dict, name_a: str, name_b: str) -> Table:
+    table = Table(title=f"Other metrics - {name_a} / {name_b} (better in green)", title_justify="left", box=None)
+    table.add_column("Phase", style="bold")
+    table.add_column("Centipawn error", justify="right")
+    table.add_column("Spearman ρ", justify="right")
+    table.add_column("Verdict agreement %", justify="right")
+    for g in GROUPS:
+        r = report[g]
+        label = Text(LABELS[g], style=STYLES[g])
+        if r.n == 0:
+            table.add_row(label, "-", "-", "-")
+            continue
+        table.add_row(
+            label,
+            _pair_cell(r.a.mae_cp, r.b.mae_cp, ".1f", True),
+            _pair_cell(r.a.spearman, r.b.spearman, ".3f", False),
+            _pair_cell(r.a.agree * 100, r.b.agree * 100, ".1f", False),
+        )
+    return table
 
 
 def describe_skips(reasons: dict, name_a: str, name_b: str) -> str:
@@ -488,49 +465,43 @@ def describe_skips(reasons: dict, name_a: str, name_b: str) -> str:
 
 def progress_panel(processed: int, total: int, reasons: dict, elapsed: float) -> Panel:
     pct = processed / total if total else 0
-    width = 40
+    width = 30
     filled = int(width * pct)
-    bar = Text()
-    bar.append("█" * filled, style="cyan")
-    bar.append("░" * (width - filled), style="dim")
     rate = processed / elapsed if elapsed > 0 else 0
     eta = (total - processed) / rate if rate > 0 else 0
 
     txt = Text()
-    txt.append(f"{processed}/{total} positions  ")
-    txt.append(bar)
-    txt.append(f"  {pct * 100:.0f}%\n", style="bold")
-    txt.append(f"rate: {rate:.1f} pos/s   elapsed: {elapsed:.0f}s   eta: {eta:.0f}s", style="dim")
+    txt.append("█" * filled, style="cyan")
+    txt.append("░" * (width - filled), style="dim")
+    txt.append(f"  {processed}/{total} ({pct * 100:.0f}%)  {rate:.1f} pos/s  eta {eta:.0f}s", style="dim")
     if reasons:
-        txt.append(f"\nskipped {sum(reasons.values())} ({describe_skips(reasons, ENGINE_A_NAME, ENGINE_B_NAME)})", style="yellow")
-    return Panel(txt, title="Progress", border_style="blue")
+        txt.append(f"   skipped {sum(reasons.values())} ({describe_skips(reasons, ENGINE_A_NAME, ENGINE_B_NAME)})", style="yellow")
+    return Panel(txt, border_style="blue")
 
 
-def workers_table(states: dict, name_a: str, name_b: str) -> Panel:
+def workers_panel(states: dict, name_a: str, name_b: str) -> Panel:
     def cp(v: Optional[int]) -> str:
         return "…" if v is None else f"{v:+d}"
 
     stage_names = {"ref": STOCKFISH_NAME, "a": name_a, "b": name_b, "done": "-"}
 
     table = Table(expand=True, box=None)
-    table.add_column("Worker", style="dim", width=7)
-    table.add_column("Pos#", width=6)
-    table.add_column("Searching", width=14)
-    table.add_column(STOCKFISH_NAME, width=11, justify="right")
-    table.add_column(name_a, width=11, justify="right")
-    table.add_column(name_b, width=11, justify="right")
-    table.add_column("Side", width=5)
-    table.add_column("FEN", ratio=1, no_wrap=True, overflow="ellipsis", style="dim")
+    table.add_column("Worker", style="dim")
+    table.add_column("Pos#")
+    table.add_column("Phase")
+    table.add_column("Searching")
+    table.add_column(STOCKFISH_NAME, justify="right")
+    table.add_column(name_a, justify="right")
+    table.add_column(name_b, justify="right")
 
-    for wid in sorted(states.keys()):
+    for wid in sorted(states):
         st = states[wid]
         searching = stage_names[st.stage] if st.status == "evaluating" else st.status
         table.add_row(
-            f"#{wid}", str(st.index), Text(searching, style="green" if st.status == "evaluating" else "dim"),
+            f"#{wid}", str(st.index), Text(st.phase, style=STYLES[st.phase]),
+            Text(searching, style="green" if st.status == "evaluating" else "dim"),
             cp(st.ref_cp), cp(st.a_cp), cp(st.b_cp),
-            "W" if st.board.turn == chess.WHITE else "B", st.board.fen(),
         )
-
     return Panel(table, title="Workers (cp from White's view)", border_style="magenta")
 
 
@@ -545,7 +516,6 @@ class Dashboard:
         self.console = Console()
 
     def on_update(self, state: LiveState) -> None:
-        state.updated_at = time.time()
         with self.lock:
             self.states[state.worker_id] = state
 
@@ -553,25 +523,24 @@ class Dashboard:
         with self.lock:
             states = dict(self.states)
 
-        est = self.stats.snapshot()
+        report = self.stats.snapshot()
         elapsed = time.time() - self.start
 
         header = Panel(
-            Align.center(Group(
-                Text(f"{ENGINE_A_NAME}  vs  {ENGINE_B_NAME}   →   closer to {STOCKFISH_NAME}?", style="bold white", justify="center"),
-                Text(f"engines depth {DEPTH} · reference depth {REF_DEPTH} · {NUM_POSITIONS} random positions", style="dim", justify="center"),
+            Align.center(Text(
+                f"{ENGINE_A_NAME} vs {ENGINE_B_NAME} → closer to {STOCKFISH_NAME}?  "
+                f"depth {DEPTH} (ref {REF_DEPTH}) · {self.total} positions",
+                style="bold white",
             )),
             border_style="white",
         )
-
         parts = [
             header,
-            verdict_panel(est, ENGINE_A_NAME, ENGINE_B_NAME),
-            metrics_panel(est, ENGINE_A_NAME, ENGINE_B_NAME),
+            accuracy_panel(report, ENGINE_A_NAME, ENGINE_B_NAME),
             progress_panel(self.stats.processed, self.total, self.stats.skip_summary(), elapsed),
         ]
-
-        parts.append(workers_table(states, ENGINE_A_NAME, ENGINE_B_NAME))
+        if SHOW_WORKERS and states:
+            parts.append(workers_panel(states, ENGINE_A_NAME, ENGINE_B_NAME))
         return Group(*parts)
 
     def __enter__(self):
@@ -612,18 +581,17 @@ def run_worker(worker_id: int, work_q: "queue.Queue", stats: AccuracyStats, dash
 
         while not STOP.is_set():
             try:
-                idx, board = work_q.get_nowait()
+                idx, board, phase = work_q.get_nowait()
             except queue.Empty:
                 break
 
-            state = LiveState(worker_id, idx, board.copy(), status="evaluating")
+            state = LiveState(worker_id, idx, phase, status="evaluating")
             dashboard.on_update(state)
 
             values: dict = {}
             skip_reason = None
             for key in ("ref", "a", "b"):
                 state.stage = key
-                dashboard.on_update(state)
                 try:
                     cp = eval_cp(engines[key], board, limits[key], idx)
                 except (chess.engine.EngineError, TimeoutError, OSError):
@@ -639,10 +607,9 @@ def run_worker(worker_id: int, work_q: "queue.Queue", stats: AccuracyStats, dash
 
             state.stage = "done"
             state.status = "finished"
-            dashboard.on_update(state)
 
             if len(values) == 3:
-                stats.record(PositionEval(idx, values["ref"], values["a"], values["b"]))
+                stats.record(PositionEval(idx, board.fen(), phase, values["ref"], values["a"], values["b"]))
             else:
                 stats.skip(skip_reason or "error")
     finally:
@@ -650,37 +617,22 @@ def run_worker(worker_id: int, work_q: "queue.Queue", stats: AccuracyStats, dash
             close(eng)
 
 
-def print_final(console: Console, est: AccuracyEstimate) -> None:
+def print_final(console: Console, report: dict) -> None:
     console.print()
-    if est.n == 0:
+    overall = report["overall"]
+    if overall.n == 0:
         console.print("[yellow]No positions evaluated.[/yellow]")
         return
 
-    console.print(metrics_panel(est, ENGINE_A_NAME, ENGINE_B_NAME))
+    console.print(accuracy_panel(report, ENGINE_A_NAME, ENGINE_B_NAME))
+    console.print(details_table(report, ENGINE_A_NAME, ENGINE_B_NAME))
 
-    hp = est.paired["mae_wp"]
-    ci_lo, ci_hi = hp.ci_lo, hp.ci_hi
-    console.print(
-        f"[bold]Result:[/bold] mean win-prob error vs {STOCKFISH_NAME}: "
-        f"{ENGINE_A_NAME} {est.a.mae_wp * 100:.2f} pp, {ENGINE_B_NAME} {est.b.mae_wp * 100:.2f} pp  "
-        f"(A−B = {hp.diff * 100:+.2f} ± {hp.margin * 100:.2f} pp over {est.n} positions)"
-    )
-    if ci_lo < 0 < ci_hi:
+    leader, _ = verdict(overall, ENGINE_A_NAME, ENGINE_B_NAME)
+    cp_leader = ENGINE_A_NAME if overall.a.mae_cp < overall.b.mae_cp else ENGINE_B_NAME
+    if leader is not None and cp_leader != leader:
         console.print(
-            "[bold yellow]Not enough positions yet to say which is closer "
-            f"({CONFIDENCE * 100:.0f}% CI [{ci_lo * 100:+.2f}, {ci_hi * 100:+.2f}] pp includes 0). Run more positions.[/bold yellow]"
-        )
-    else:
-        winner = ENGINE_A_NAME if hp.diff < 0 else ENGINE_B_NAME
-        conf = hp.p_a_closer if hp.diff < 0 else 1 - hp.p_a_closer
-        console.print(f"[bold]{winner}[/bold] evaluates closer to {STOCKFISH_NAME} (confidence: {conf * 100:.1f}%)")
-
-    cp = est.paired["mae_cp"]
-    cp_sig = not (cp.ci_lo < 0 < cp.ci_hi)
-    if cp_sig and (cp.diff < 0) != (hp.diff < 0):
-        console.print(
-            "[yellow]Note: raw-centipawn error favours the other engine. That usually means the engines use "
-            "different cp scales, not that one judges positions worse - win-probability is the headline for that reason.[/yellow]"
+            "[yellow]Note: raw centipawn error favours the other engine - usually a cp-scale difference, "
+            "not worse judgement (win-probability decides the winner).[/yellow]"
         )
 
 
@@ -690,15 +642,18 @@ def main() -> None:
 
     concurrency = CONCURRENCY or max(1, (os.cpu_count() or 0) - 2)
 
+    console.print(f"[dim]Generating {NUM_POSITIONS} random positions...[/dim]")
     rng = random.Random()
-    positions = [random_board(rng) for _ in range(NUM_POSITIONS)]
+    positions = generate_positions(rng, NUM_POSITIONS)
+    counts = {ph: sum(1 for _, p in positions if p == ph) for ph in PHASES}
+    console.print("[dim]" + " · ".join(f"{counts[ph]} {ph}" for ph in PHASES) + "[/dim]\n")
 
     stats = AccuracyStats()
     dashboard = Dashboard(stats, NUM_POSITIONS)
 
     work_q: "queue.Queue" = queue.Queue()
-    for i, board in enumerate(positions):
-        work_q.put((i, board))
+    for i, (board, phase) in enumerate(positions):
+        work_q.put((i, board, phase))
 
     workers = max(1, min(concurrency, NUM_POSITIONS))
 
@@ -729,8 +684,8 @@ def main() -> None:
     reasons = stats.skip_summary()
     if reasons:
         console.print(
-            f"[yellow]Skipped {sum(reasons.values())} position(s) ({describe_skips(reasons, ENGINE_A_NAME, ENGINE_B_NAME)}). "
-            "Skipped positions are dropped for all engines so the comparison stays paired.[/yellow]"
+            f"[yellow]Skipped {sum(reasons.values())} position(s) ({describe_skips(reasons, ENGINE_A_NAME, ENGINE_B_NAME)}) "
+            "- dropped for all engines so the comparison stays paired.[/yellow]"
         )
 
 
