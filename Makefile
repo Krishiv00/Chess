@@ -1,7 +1,10 @@
 SRC_DIR := src
 INCLUDE_DIR := include
 BUILD_DIR := build
+
 OUT_DIR := dist
+GUI_DIST := $(OUT_DIR)/GUI
+UCI_DIST := $(OUT_DIR)/UCI
 
 GUI_EXE := Chess++GUI.exe
 UCI_EXE := Chess++UCI.exe
@@ -57,25 +60,26 @@ dev: gui uci
 release: release-gui release-uci
 
 gui: $(GUI_EXE)
-release-gui: $(OUT_DIR)/$(GUI_EXE)
+release-gui: $(GUI_DIST)/$(GUI_EXE)
 
 $(GUI_EXE): $(GUI_DEV_OBJ) $(RES_OBJ)
 	@echo Linking $@
 	@$(CXX) $(GUI_DEV_OBJ) $(RES_OBJ) -o $@ $(GUI_DEV_LIBS)
 
-$(OUT_DIR)/$(GUI_EXE): $(GUI_REL_OBJ) $(RES_OBJ) copy-assets
+$(GUI_DIST)/$(GUI_EXE): $(GUI_REL_OBJ) $(RES_OBJ) copy-assets
 	@echo Linking $@
 	@$(CXX) -static -s -mwindows -Wl,--gc-sections -L$(SFML_LIB) $(GUI_REL_OBJ) $(RES_OBJ) -o $@ $(GUI_REL_LIBS)
 
 uci: $(UCI_EXE)
-release-uci: $(OUT_DIR)/$(UCI_EXE)
+release-uci: $(UCI_DIST)/$(UCI_EXE)
 
 $(UCI_EXE): $(UCI_DEV_OBJ)
 	@echo Linking $@
 	@$(CXX) $(UCI_DEV_OBJ) -o $@
 
-$(OUT_DIR)/$(UCI_EXE): $(UCI_REL_OBJ) copy-assets
+$(UCI_DIST)/$(UCI_EXE): $(UCI_REL_OBJ)
 	@echo Linking $@
+	@if not exist "$(UCI_DIST)" mkdir "$(UCI_DIST)"
 	@$(CXX) -static -s -Wl,--gc-sections $(UCI_REL_OBJ) -o $@
 
 $(BUILD_DIR)/dev/GUI/%.o: $(SRC_DIR)/GUI/%.cpp Makefile
@@ -124,8 +128,8 @@ else
 endif
 
 copy-assets:
-	@if not exist "$(OUT_DIR)" mkdir "$(OUT_DIR)"
-	@if exist "$(DIST_ASSETS)\" (echo icon.ico> xcopy_exclude.txt && xcopy "$(DIST_ASSETS)" "$(OUT_DIR)\$(DIST_ASSETS)" /E /I /Y /Q /EXCLUDE:xcopy_exclude.txt >nul && del /Q xcopy_exclude.txt) else (copy /Y "$(DIST_ASSETS)" "$(OUT_DIR)" >nul)
+	@if not exist "$(GUI_DIST)" mkdir "$(GUI_DIST)"
+	@if exist "$(DIST_ASSETS)\" (echo icon.ico> xcopy_exclude.txt && xcopy "$(DIST_ASSETS)" "$(GUI_DIST)\$(DIST_ASSETS)" /E /I /Y /Q /EXCLUDE:xcopy_exclude.txt >nul && del /Q xcopy_exclude.txt) else (copy /Y "$(DIST_ASSETS)" "$(GUI_DIST)" >nul)
 
 FORCE:
 
