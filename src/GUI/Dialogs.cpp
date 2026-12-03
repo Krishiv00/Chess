@@ -3,17 +3,18 @@
 #include <cstdio>
 
 namespace {
-    // 50ms below 1s, 250ms below 10s, 1.25s below 100s
-    int ThinkTimeStep(int value, bool up) {
-        const int probe = up ? value : value - 1;
+    UI::StepFunction ScaledStep(int base) {
+        return [base](int value, bool up) {
+            const int probe = up ? value : value - 1;
 
-        int step = Limits::ThinkTimeStep;
-        for (int v = probe / 1000; v >= 1; v /= 10) step *= 5;
+            int step = base;
+            for (int tier = probe / (20 * base); tier >= 1; tier /= 10) step *= 5;
 
-        return up ? value + step : value - step;
+            return up ? value + step : value - step;
+            };
     }
 
-    std::string FormatThinkTime(int ms) {
+    std::string FormatTime(int ms) {
         if (ms < 1000) return std::to_string(ms) + " ms";
 
         char buffer[32];
@@ -80,15 +81,15 @@ void Application::openMenu() {
         ));
 
         addRow(*page, "Think time", "How long the engine thinks per move", MakeIntStepper(
-            m_Ctx, m_Settings.ThinkTimeMs, Limits::ThinkTimeMin, Limits::ThinkTimeMax, ThinkTimeStep, FormatThinkTime, {}
+            m_Ctx, m_Settings.ThinkTimeMs, Limits::ThinkTimeMin, Limits::ThinkTimeMax, ScaledStep(Limits::ThinkTimeStep), FormatTime, {}
         )).ShowIf([this]() { return !m_Settings.LimitByDepth; });
 
         addRow(*page, "Search depth", "Depth the engine searches to on every move", MakeIntStepper(
             m_Ctx, m_Settings.SearchDepth, Limits::DepthMin, Limits::DepthMax, PlusMinusOne, Plain, {}
         )).ShowIf([this]() { return m_Settings.LimitByDepth; });
 
-        addRow(*page, "Evaluation depth", "Depth behind the evaluation bar", MakeIntStepper(
-            m_Ctx, m_Settings.EvalDepth, Limits::DepthMin, Limits::DepthMax, PlusMinusOne, Plain, {}
+        addRow(*page, "Evaluation time", "How long the evaluation bar thinks", MakeIntStepper(
+            m_Ctx, m_Settings.EvalTimeMs, Limits::EvalTimeMin, Limits::EvalTimeMax, ScaledStep(Limits::EvalTimeStep), FormatTime, {}
         ));
 
         addToggle(*page, "Opening book", "Use the engine's own opening book", m_Settings.OwnBook);

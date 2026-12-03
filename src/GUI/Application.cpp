@@ -734,7 +734,7 @@ void Application::updateEvaluation() {
         return;
     }
 
-    m_EvalBar.SetEval(m_Analysis.GetConfidence(m_Game.Position(), m_Settings.EvalDepth));
+    m_EvalBar.SetEval(m_Analysis.GetConfidence(m_Game.Position(), m_Settings.EvalTimeMs));
 }
 
 std::string Application::buildPgn() const {

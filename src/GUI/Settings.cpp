@@ -9,12 +9,12 @@
 #include <unordered_map>
 
 #if defined(_WIN32)
-    #define WIN32_LEAN_AND_MEAN
-    #include <windows.h>
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
 #elif defined(__APPLE__)
-    #include <sys/sysctl.h>
+#include <sys/sysctl.h>
 #else
-    #include <unistd.h>
+#include <unistd.h>
 #endif
 
 namespace {
@@ -23,7 +23,7 @@ namespace {
         visit("LimitByDepth", s.LimitByDepth);
         visit("ThinkTimeMs", s.ThinkTimeMs);
         visit("SearchDepth", s.SearchDepth);
-        visit("EvalDepth", s.EvalDepth);
+        visit("EvalTimeMs", s.EvalTimeMs);
         visit("OwnBook", s.OwnBook);
         visit("Ponder", s.Ponder);
         visit("CatchAll", s.CatchAll);
@@ -98,13 +98,21 @@ void Settings::Save(const std::filesystem::path& path) const {
     });
 }
 
+constexpr inline int clampTime(int value, int min, int max, int stepSize = 1) {
+    value = std::clamp(value, min, max);
+    return std::max(value - value % stepSize, min);
+}
+
 void Settings::clamp() {
-    ThinkTimeMs = std::clamp(ThinkTimeMs, Limits::ThinkTimeMin, Limits::ThinkTimeMax);
-    ThinkTimeMs -= ThinkTimeMs % Limits::ThinkTimeStep;
-    ThinkTimeMs = std::max(ThinkTimeMs, Limits::ThinkTimeMin);
+    ThinkTimeMs = clampTime(
+        ThinkTimeMs, Limits::ThinkTimeMin, Limits::ThinkTimeMax, Limits::ThinkTimeStep
+    );
+
+    EvalTimeMs = clampTime(
+        EvalTimeMs, Limits::EvalTimeMin, Limits::EvalTimeMax, Limits::EvalTimeStep
+    );
 
     SearchDepth = std::clamp(SearchDepth, Limits::DepthMin, Limits::DepthMax);
-    EvalDepth = std::clamp(EvalDepth, Limits::DepthMin, Limits::DepthMax);
     Volume = std::clamp(Volume, Limits::VolumeMin, Limits::VolumeMax);
 
     HashMB = std::clamp(HashMB, 1, static_cast<int>(Platform::MaxHashMB()));
@@ -113,7 +121,7 @@ void Settings::clamp() {
     const auto printable = [](std::string& text, std::size_t maxLength) {
         text.erase(std::remove_if(text.begin(), text.end(), [](unsigned char c) { return c < 32 || c > 126; }), text.end());
         if (text.size() > maxLength) text.resize(maxLength);
-    };
+        };
 
     printable(PlayerName, Limits::PlayerNameMax);
 
@@ -125,21 +133,21 @@ void Settings::clamp() {
 
 namespace {
     std::uint64_t PhysicalMemoryMB() noexcept {
-#if defined(_WIN32)
+    #if defined(_WIN32)
         MEMORYSTATUSEX status{};
         status.dwLength = sizeof(status);
         if (GlobalMemoryStatusEx(&status)) return status.ullTotalPhys / (1024ull * 1024ull);
-#elif defined(__APPLE__)
+    #elif defined(__APPLE__)
         std::uint64_t bytes = 0;
         std::size_t size = sizeof(bytes);
         if (sysctlbyname("hw.memsize", &bytes, &size, nullptr, 0) == 0) return bytes / (1024ull * 1024ull);
-#else
+    #else
         const long pages = sysconf(_SC_PHYS_PAGES);
         const long pageSize = sysconf(_SC_PAGE_SIZE);
         if (pages > 0 && pageSize > 0) {
             return static_cast<std::uint64_t>(pages) * static_cast<std::uint64_t>(pageSize) / (1024ull * 1024ull);
         }
-#endif
+    #endif
         return 2048;
     }
 }

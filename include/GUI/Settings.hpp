@@ -28,6 +28,9 @@ namespace Limits {
     constexpr inline const int ThinkTimeMin = 50; // ms
     constexpr inline const int ThinkTimeMax = 120000;
     constexpr inline const int ThinkTimeStep = 50;
+    constexpr inline const int EvalTimeMin = 5; // ms
+    constexpr inline const int EvalTimeMax = 100;
+    constexpr inline const int EvalTimeStep = 5;
     constexpr inline const int DepthMin = 1;
     constexpr inline const int DepthMax = 20;
     constexpr inline const int VolumeMin = 0;
@@ -41,7 +44,7 @@ struct Settings {
     bool LimitByDepth{false};
     int ThinkTimeMs{250};
     int SearchDepth{12};
-    int EvalDepth{12};
+    int EvalTimeMs{10};
     bool OwnBook{true};
     bool Ponder{false};
     bool CatchAll{false};
