@@ -673,11 +673,12 @@ void Application::offerDraw() {
         return;
     }
 
-    // the engine only takes a draw when the position is about equal, the evaluation is white's share
-    // of the position so 0.5 is level and 0.05 is roughly a fifth of a pawn either way
+    // the engine only takes a draw when the position is about equal or losing for it
     constexpr float DrawMargin = 0.05f;
 
-    if (std::abs(m_EvalBar.GetEval() - 0.5f) <= DrawMargin) {
+    const float engineScore = engineColor() == Chess::PieceColor::White ? m_EvalBar.GetEval() : (1.f - m_EvalBar.GetEval());
+
+    if (engineScore < (0.5f - DrawMargin)) {
         m_Game.AcceptDraw();
         endGame();
     } else {
