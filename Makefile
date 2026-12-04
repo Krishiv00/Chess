@@ -4,10 +4,12 @@ BUILD_DIR := build
 
 OUT_DIR := dist
 GUI_DIST := $(OUT_DIR)/GUI
-UCI_DIST := $(OUT_DIR)/UCI
+UCI_DIST := $(OUT_DIR)
 
 GUI_EXE := Chess++GUI.exe
+GUI_REL_EXE := Chess++.exe
 UCI_EXE := Chess++UCI.exe
+UCI_REL_EXE := Chess++.exe
 
 ICON_PNG := Resources/icon.png
 ICON_PREBUILT := Resources/icon.ico
@@ -60,24 +62,24 @@ dev: gui uci
 release: release-gui release-uci
 
 gui: $(GUI_EXE)
-release-gui: $(GUI_DIST)/$(GUI_EXE)
+release-gui: $(GUI_DIST)/$(GUI_REL_EXE)
 
 $(GUI_EXE): $(GUI_DEV_OBJ) $(RES_OBJ)
 	@echo Linking $@
 	@$(CXX) $(GUI_DEV_OBJ) $(RES_OBJ) -o $@ $(GUI_DEV_LIBS)
 
-$(GUI_DIST)/$(GUI_EXE): $(GUI_REL_OBJ) $(RES_OBJ) copy-assets
+$(GUI_DIST)/$(GUI_REL_EXE): $(GUI_REL_OBJ) $(RES_OBJ) copy-assets
 	@echo Linking $@
 	@$(CXX) -static -s -mwindows -Wl,--gc-sections -L$(SFML_LIB) $(GUI_REL_OBJ) $(RES_OBJ) -o $@ $(GUI_REL_LIBS)
 
 uci: $(UCI_EXE)
-release-uci: $(UCI_DIST)/$(UCI_EXE)
+release-uci: $(UCI_DIST)/$(UCI_REL_EXE)
 
 $(UCI_EXE): $(UCI_DEV_OBJ)
 	@echo Linking $@
 	@$(CXX) $(UCI_DEV_OBJ) -o $@
 
-$(UCI_DIST)/$(UCI_EXE): $(UCI_REL_OBJ)
+$(UCI_DIST)/$(UCI_REL_EXE): $(UCI_REL_OBJ)
 	@echo Linking $@
 	@if not exist "$(UCI_DIST)" mkdir "$(UCI_DIST)"
 	@$(CXX) -static -s -Wl,--gc-sections $(UCI_REL_OBJ) -o $@
