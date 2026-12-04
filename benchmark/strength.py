@@ -7,7 +7,7 @@ import random
 import shlex
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from typing import Optional, Literal
 
@@ -32,6 +32,8 @@ PGN_PATH = "games.pgn"
 
 OUTPUT_PGN_PATH = "out.pgn"
 PGN_LOCK = threading.Lock()
+
+STOP = threading.Event()
 
 PGN_MIN_PLY = 8
 PGN_MAX_PLY = 60
@@ -240,7 +242,7 @@ def make_limit() -> chess.engine.Limit:
 
 def start_engine(path: str) -> chess.engine.SimpleEngine:
     cmd = shlex.split(path) if " " in path else path
-    engine = chess.engine.SimpleEngine.popen_uci(cmd)
+    engine = chess.engine.SimpleEngine.popen_uci(cmd, setpgrp=True)
 
     for name, value in ENGINE_OPTIONS.items():
         if name in engine.options:
@@ -253,7 +255,7 @@ def play_one_game(
     engine_white, engine_black, name_white, name_black,
     start_board, game_index, worker_id, limit, on_update,
     pair_index=None, search_stats=None,
-) -> GameOutcome:
+) -> Optional[GameOutcome]:
     board = start_board.copy()
     state = LiveState(worker_id, game_index, name_white, name_black, board.copy())
     state.status = "playing"
@@ -274,7 +276,15 @@ def play_one_game(
 
         return GameOutcome(result_str, name_white, name_black)
 
+    def abort() -> None:
+        state.status = "finished"
+        on_update(state)
+        return None
+
     while not board.is_game_over(claim_draw=True):
+        if STOP.is_set():
+            return abort()
+
         if board.fullmove_number > MAX_MOVES:
             return finish("1/2-1/2")
 
@@ -283,6 +293,8 @@ def play_one_game(
         try:
             result = engine.play(board, limit, info=chess.engine.INFO_ALL)
         except chess.engine.EngineTerminatedError:
+            if STOP.is_set():
+                return abort()
             return finish("1/2-1/2")
 
         move = result.move
@@ -652,7 +664,7 @@ def run_worker(worker_id: int, work_q: "queue.Queue", stats: MatchStats, search_
     engine_b = start_engine(ENGINE_B_PATH)
     limit = make_limit()
     try:
-        while True:
+        while not STOP.is_set():
             try:
                 pair_index, start_board = work_q.get_nowait()
             except queue.Empty:
@@ -662,12 +674,16 @@ def run_worker(worker_id: int, work_q: "queue.Queue", stats: MatchStats, search_
                 engine_a, engine_b, ENGINE_A_NAME, ENGINE_B_NAME, start_board, pair_index * 2, worker_id, limit,
                 dashboard.on_update, pair_index=pair_index, search_stats=search_stats,
             )
+            if outcome1 is None:
+                break
             stats.record(outcome1, ENGINE_A_NAME)
 
             outcome2 = play_one_game(
                 engine_b, engine_a, ENGINE_B_NAME, ENGINE_A_NAME, start_board, pair_index * 2 + 1, worker_id, limit,
                 dashboard.on_update, pair_index=pair_index, search_stats=search_stats,
             )
+            if outcome2 is None:
+                break
             stats.record(outcome2, ENGINE_A_NAME)
     finally:
         dashboard.on_worker_done(worker_id)
@@ -713,10 +729,17 @@ def main() -> None:
         try:
             with ThreadPoolExecutor(max_workers=workers) as pool:
                 futures = [pool.submit(run_worker, wid, work_q, stats, search_stats, dashboard) for wid in range(workers)]
-                for f in as_completed(futures):
-                    f.result()
+                try:
+                    pending = set(futures)
+                    while pending:
+                        done, pending = wait(pending, timeout=0.2)
+                        for f in done:
+                            f.result()
+                except KeyboardInterrupt:
+                    STOP.set()
+                    dashboard.console.print("\n[yellow]Interrupted.[/yellow]")
         except KeyboardInterrupt:
-            dashboard.console.print("\n[yellow]Interrupted.[/yellow]")
+            STOP.set()
         finally:
             stop_refresh.set()
             rt.join(timeout=1)
@@ -746,6 +769,8 @@ def main() -> None:
         console.print(
             f"[bold]Depth:[/bold] {search_est.depth_diff:+.2f} ±{search_est.depth_margin:.2f} "
             f"({search_est.depth_conf*100:.0f}%)   "
+            f"[bold]Time:[/bold] {ENGINE_A_NAME} {search_est.time_a:.2f} ms vs {ENGINE_B_NAME} {search_est.time_b:.2f} ms "
+            f"({search_est.time_pct_diff:+.1f}%)   "
             f"[bold]EBF:[/bold] {ENGINE_A_NAME} {search_est.ebf_a:.2f} vs {ENGINE_B_NAME} {search_est.ebf_b:.2f} "
             f"({search_est.ebf_pct_diff:+.1f}% ±{search_est.ebf_pct_margin:.1f}%, {search_est.ebf_conf*100:.0f}%)   "
             f"[bold]NPS:[/bold] {search_est.nps_pct_diff:+.1f}%  "
