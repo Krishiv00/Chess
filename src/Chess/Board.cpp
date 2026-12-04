@@ -39,6 +39,9 @@ namespace {
     }
 }
 
+uint64_t Board::ZobristPieceKey(int pieceIdx, int sq) noexcept { return Zobrist::PieceHash[pieceIdx][sq]; }
+uint64_t Board::ZobristSideKey() noexcept { return Zobrist::SideHash; }
+
 void Board::Init() {
     std::unordered_set<uint64_t> usedHashes;
     usedHashes.reserve(12 * Ranks * Files + 1 + 16 + Files);

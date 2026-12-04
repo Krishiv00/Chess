@@ -402,26 +402,25 @@ namespace Chess::Tables {
 
     #pragma region Pruning
 
-        // pruning loosens as the game nears the endgame and when the root side is losing
+        // pruning loosens when the root side is losing
         constexpr inline float EaseMarginScale = 1.f;
         constexpr inline float EaseLmpScale = 2.f;
         constexpr inline int DesperationStart = 200;
         constexpr inline int DesperationRange = 400;
-        constexpr inline int KingPressureLimit = 2;
 
         constexpr inline int RfpMaxDepth = 6;
-        constexpr inline int RfpMargin = 120;
-        constexpr inline int RfpImprovingBonus = 60;
+        constexpr inline int RfpMargin = 97;
+        constexpr inline int RfpImprovingBonus = 57;
 
         constexpr inline int NullMinDepth = 3;
         constexpr inline float NullMaxEndgameWeight = 0.6f;
         constexpr inline int NullBaseReduction = 3;
         constexpr inline int NullDepthDiv = 4;
-        constexpr inline int NullEvalDiv = 200;
+        constexpr inline int NullEvalDiv = 184;
         constexpr inline int NullEvalMaxBonus = 2;
 
         constexpr inline int ProbcutMinDepth = 5;
-        constexpr inline int ProbcutMargin = 200;
+        constexpr inline int ProbcutMargin = 177;
         constexpr inline int ProbcutDepthReduction = 4;
 
         constexpr inline int IirMinDepth = 4;
@@ -430,30 +429,35 @@ namespace Chess::Tables {
         constexpr inline int LmpTable[] = {0, 8, 12, 18, 24};
 
         constexpr inline int FutilityMaxDepth = 5;
-        constexpr inline int FutilityBase = 100;
-        constexpr inline int FutilityPerDepth = 90;
+        constexpr inline int FutilityBase = 92;
+        constexpr inline int FutilityPerDepth = 84;
 
         constexpr inline int SeePruneMaxDepth = 5;
-        constexpr inline int SeePrunePerDepth = 100;
+        constexpr inline int SeePrunePerDepth = 78;
 
     #pragma region Extensions
 
         constexpr inline int SingularMinDepth = 6;
         constexpr inline int SingularTTDepthMargin = 3;
         constexpr inline int SingularBetaPerDepth = 2;
-        constexpr inline int SingularDoubleMargin = 40;
+        constexpr inline int SingularDoubleMargin = 45;
         constexpr inline int MaxExtensionPerMove = 2;
 
     #pragma region Reductions
 
         constexpr inline int LmrMinDepth = 3;
         constexpr inline int LmrMinMoveIndex = 2;
-        constexpr inline int LmrHistoryDiv = 5000;
+        // reduction = base + ln(depth) * ln(move number) / divisor
+        constexpr inline float LmrBase = 0.438f;
+        constexpr inline float LmrDivisor = 1.573f;
+        // quiet root moves from this index on are scouted at a reduced depth
+        constexpr inline unsigned int RootLmrMinMoveIndex = 3;
+        constexpr inline int LmrHistoryDiv = 5098;
         constexpr inline int LmrHistoryClamp = 2;
 
     #pragma region History
 
-        constexpr inline int HistoryBonusMult = 4;
+        constexpr inline int HistoryBonusMult = 3;
         constexpr inline int HistoryBonusMax = 1600;
         constexpr inline int KillerBonus[] = {5000, 4000};
 
@@ -472,12 +476,12 @@ namespace Chess::Tables {
 
     #pragma region Quiescence
 
-        constexpr inline int DeltaMargin = 200;
+        constexpr inline int DeltaMargin = 216;
 
     #pragma region Root
 
         constexpr inline int AspirationMinDepth = 4;
-        constexpr inline int AspirationDelta = 25;
+        constexpr inline int AspirationDelta = 21;
         constexpr inline int AspirationMaxDelta = 400;
 
         // lazy smp: helper threads skip some depths so they don't all search the same one

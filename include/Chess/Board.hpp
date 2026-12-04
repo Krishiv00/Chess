@@ -66,6 +66,10 @@ namespace Chess {
         // call once before any board is made
         static void Init();
 
+        // zobrist components, used for detecting upcoming repetitions
+        [[nodiscard]] static uint64_t ZobristPieceKey(int pieceIdx, int sq) noexcept;
+        [[nodiscard]] static uint64_t ZobristSideKey() noexcept;
+
         // starting position
         Board();
 
