@@ -1,4 +1,4 @@
-# ♟ Chess++ (~2550 Elo)
+# ♟ Chess++ (~2900 Elo Blitz)
 
 A high-performance chess engine written from scratch in **C++**, featuring a bitboard-based move generator, advanced search techniques, and multiple interfaces:
 
@@ -215,7 +215,7 @@ The engine implements all **mandatory UCI commands** plus additional configurati
 
 # Playing Strength
 
-Rating is measured via a gauntlet against Stockfish at limited strength levels (2400 / 2450 / 2500 / 2550 / 2600) using `cutechess-cli`, rated with `Ordo`.
+Rating is measured via a gauntlet against Stockfish at limited strength levels (2750 / 2800 / 2850 / 2900 / 2950) using `cutechess-cli`, rated with `Ordo`. With time control of 1+0.6.
 
 ---
 
