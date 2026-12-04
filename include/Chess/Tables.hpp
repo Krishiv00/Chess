@@ -397,8 +397,7 @@ namespace Chess::Tables {
     #pragma region Transposition Table
 
         // close to the root with a reversible move played, repetitions make table scores unreliable
-        constexpr inline int TTCutoffMaxPly = 6;
-        constexpr inline int TTCutoffMinHalfMove = 2;
+        constexpr inline int TTCutoffMaxHalfMove = 90;
 
     #pragma region Pruning
 
@@ -434,6 +433,8 @@ namespace Chess::Tables {
 
         constexpr inline int SeePruneMaxDepth = 5;
         constexpr inline int SeePrunePerDepth = 78;
+        constexpr inline int SeeQuietMaxDepth = 6;
+        constexpr inline int SeeQuietPerDepth = 60;
 
     #pragma region Extensions
 

@@ -31,8 +31,10 @@ namespace {
 
         struct Entry {
             int32_t Score{0};
+            int32_t Eval{NoEval};
             int8_t Depth{-1};
             Flag NodeFlag{Flag::Exact};
+            bool Pv{false};
             uint8_t Age{0};
             Move BestMove;
         };
@@ -70,23 +72,60 @@ namespace {
             return Move(from, to, static_cast<MoveFlag>(((bits >> 12) & 7u) << 4));
         }
 
+        static constexpr int MateBase = 32000;
+        static constexpr int ScoreLimit = 31400;
+
+        [[nodiscard]]
+        static constexpr uint64_t PackScore(int score) noexcept {
+            int v;
+            if (score > MateThreshold) v = MateBase - (Inf - score);
+            else if (score < -MateThreshold) v = -(MateBase - (Inf + score));
+            else v = std::clamp(score, -ScoreLimit, ScoreLimit);
+
+            return static_cast<uint16_t>(static_cast<int16_t>(v));
+        }
+
+        [[nodiscard]]
+        static constexpr int UnpackScore(uint64_t bits) noexcept {
+            const int v = static_cast<int16_t>(static_cast<uint16_t>(bits));
+
+            if (v > ScoreLimit) return Inf - (MateBase - v);
+            if (v < -ScoreLimit) return -Inf + (MateBase + v);
+            return v;
+        }
+
+        [[nodiscard]]
+        static constexpr uint64_t PackEval(int eval) noexcept {
+            return static_cast<uint16_t>(eval == NoEval ? int16_t(-32768) : static_cast<int16_t>(std::clamp(eval, -30000, 30000)));
+        }
+
+        [[nodiscard]]
+        static constexpr int UnpackEval(uint64_t bits) noexcept {
+            const int16_t v = static_cast<int16_t>(static_cast<uint16_t>(bits));
+            return v == -32768 ? NoEval : v;
+        }
+
         [[nodiscard]]
         static constexpr uint64_t Pack(const Entry& e) noexcept {
-            return static_cast<uint64_t>(static_cast<uint32_t>(e.Score)) |
+            return PackScore(e.Score) |
+                (PackEval(e.Eval) << 16) |
                 (PackMove(e.BestMove) << 32) |
                 (static_cast<uint64_t>(static_cast<uint8_t>(e.Depth)) << 48) |
                 (static_cast<uint64_t>(static_cast<uint8_t>(e.NodeFlag) & 3u) << 56) |
-                (static_cast<uint64_t>(e.Age & 63u) << 58);
+                (static_cast<uint64_t>(e.Pv ? 1u : 0u) << 58) |
+                (static_cast<uint64_t>(e.Age & 31u) << 59);
         }
 
         [[nodiscard]]
         static constexpr Entry Unpack(uint64_t d) noexcept {
             Entry e;
-            e.Score = static_cast<int32_t>(static_cast<uint32_t>(d & 0xFFFFFFFFull));
+            e.Score = UnpackScore(d);
+            e.Eval = UnpackEval(d >> 16);
             e.BestMove = UnpackMove((d >> 32) & 0x7FFFull);
             e.Depth = static_cast<int8_t>((d >> 48) & 0xFF);
             e.NodeFlag = static_cast<Flag>((d >> 56) & 3u);
-            e.Age = static_cast<uint8_t>((d >> 58) & 63u);
+            e.Pv = ((d >> 58) & 1u) != 0u;
+            e.Age = static_cast<uint8_t>((d >> 59) & 31u);
             return e;
         }
 
@@ -100,7 +139,7 @@ namespace {
 
         // called once per new search so that entries from earlier searches can be replaced
         void NewSearch() noexcept {
-            m_Age = static_cast<uint8_t>((m_Age + 1) & 63u);
+            m_Age = static_cast<uint8_t>((m_Age + 1) & 31u);
         }
 
         inline void Prefetch(uint64_t key) const noexcept {
@@ -132,7 +171,7 @@ namespace {
             return false;
         }
 
-        void Store(uint64_t key, int depth, int score, Flag flag, Move bestMove) {
+        void Store(uint64_t key, int depth, int score, Flag flag, Move bestMove, int eval, bool pv) {
             if (!m_Count) return;
 
             const std::size_t start = bucketStart(key);
@@ -159,7 +198,7 @@ namespace {
                 }
 
                 // otherwise replace the shallowest and oldest entry; empty slots go first
-                const int age = (m_Age - e.Age) & 63;
+                const int age = (m_Age - e.Age) & 31;
                 const int value = data == 0 ? -1000 : e.Depth - 4 * age;
 
                 if (value < worst) {
@@ -173,6 +212,9 @@ namespace {
             e.Depth = static_cast<int8_t>(depth);
             e.NodeFlag = flag;
             e.Age = m_Age;
+            e.Eval = eval;
+            e.Pv = pv;
+            if (eval == NoEval && samePosition) e.Eval = targetEntry.Eval;
             e.BestMove = (!bestMove && samePosition) ? targetEntry.BestMove : bestMove;
 
             const uint64_t data = Pack(e);
@@ -191,6 +233,9 @@ namespace {
 
 namespace {
     constexpr int ContKeys = 12 * Ranks * Files;
+    constexpr int CorrSize = 16384;
+    constexpr int CorrGrain = 256;
+    constexpr int CorrMax = 100 * CorrGrain;
 
     struct ScoredMove {
         Chess::Move Move;
@@ -214,6 +259,7 @@ namespace {
         int PliesFromNull[MaxPly];
         // if a position came from a null move, it can't do a null move again
         bool SkipNull[MaxPly];
+        int16_t PawnCorr[2][CorrSize]{};
         // how well a move followed another
         std::unique_ptr<int16_t[]> ContHist = std::make_unique<int16_t[]>(static_cast<std::size_t>(ContKeys) * ContKeys);
 
@@ -232,6 +278,7 @@ namespace {
         void Forget() {
             std::memset(HistoryTable, 0, sizeof(HistoryTable));
             std::memset(ContHist.get(), 0, sizeof(int16_t) * static_cast<std::size_t>(ContKeys) * ContKeys);
+            std::memset(PawnCorr, 0, sizeof(PawnCorr));
         }
 
         // history fades with every search
@@ -397,6 +444,9 @@ namespace {
         // how badly the root side is doing, 0 to 1, loosens the pruning
         float m_Desperation{0.f};
 
+        // share of the last finished iteration's nodes that went into the best root move
+        float m_RootEffort{0.f};
+
         inline void countNode(int ply) noexcept {
             const uint64_t nodes = m_Nodes.load(std::memory_order_relaxed) + 1;
             m_Nodes.store(nodes, std::memory_order_relaxed);
@@ -500,7 +550,7 @@ namespace {
             int quiescence(const Board& b, int alpha, int beta, int ply);
 
         [[nodiscard]]
-        int negamax(const Board& b, int depth, int alpha, int beta, int ply = 1, int ext = 0);
+        int negamax(const Board& b, int depth, int alpha, int beta, int ply = 1, int ext = 0, bool cutNode = false);
 
         [[nodiscard]]
         int evaluateMove(const Board& root, Move move, int depth, int alpha, int beta);
@@ -522,6 +572,11 @@ namespace {
         [[nodiscard]]
         inline int GetSelDepth() const noexcept {
             return m_SelDepth.load(std::memory_order_relaxed);
+        }
+
+        [[nodiscard]]
+        inline float GetRootEffort() const noexcept {
+            return m_RootEffort;
         }
 
         [[nodiscard]]
@@ -577,8 +632,6 @@ namespace {
 }
 
 int Worker::see(const Board& b, Move move) const {
-    if (!HasFlag(move.Flag, MoveFlag::Capture)) return 0;
-
     const bool isEnPassant = HasFlag(move.Flag, MoveFlag::EnPassant);
 
     const int toSq = move.TargetSquare;
@@ -588,7 +641,7 @@ int Worker::see(const Board& b, Move move) const {
 
     int gain[32];
     int depth = 0;
-    gain[0] = PieceValue[static_cast<int>(capturedType)];
+    gain[0] = capturedType == PieceType::None ? 0 : PieceValue[static_cast<int>(capturedType)];
 
     // full occupancy - attacker and en-passant victim
     uint64_t occ = b.GetOccupancyMap() & ~IndexToMask(fromSq);
@@ -709,9 +762,11 @@ int Worker::quiescence(const Board& b, int alpha, int beta, int ply) {
     const bool pvNode = beta - alpha > 1;
 
     Move ttMove;
+    int ttEval = NoEval;
 
     if (TranspositionTable::Entry tte; m_State.TT.Peek(b.GetHash(), tte)) {
         ttMove = tte.BestMove;
+        ttEval = tte.Eval;
 
         const bool usable =
             tte.NodeFlag == TranspositionTable::Flag::Exact ||
@@ -731,14 +786,15 @@ int Worker::quiescence(const Board& b, int alpha, int beta, int ply) {
     const bool inCheck = checkMask != ~0ull;
 
     int standPat = -Inf;
+    int rawStandPat = NoEval;
     int bestScore = -Inf;
     Move bestMove;
     int deltaMargin = DeltaMargin;
 
     if (!inCheck) {
-        const float endgameWeight = Eval::EndgameWeight(b);
-
-        standPat = Eval::Evaluate(b, m_Data.PawnTT, endgameWeight);
+        standPat = ttEval != NoEval ? ttEval : Eval::Evaluate(b, m_Data.PawnTT);
+        rawStandPat = standPat;
+        standPat += m_Data.PawnCorr[static_cast<int>(b.GetSideToMove())][b.GetPawnAndKingHash() & (CorrSize - 1)] / CorrGrain;
 
         if (standPat >= beta) return standPat;
         if (standPat > alpha) alpha = standPat;
@@ -803,6 +859,8 @@ int Worker::quiescence(const Board& b, int alpha, int beta, int ply) {
         Board copy = b;
         copy.DoMove(moves[i].Move);
 
+        m_State.TT.Prefetch(copy.GetHash());
+
         const int score = -quiescence(copy, -beta, -alpha, ply + 1);
 
         if (score > bestScore) {
@@ -824,7 +882,7 @@ int Worker::quiescence(const Board& b, int alpha, int beta, int ply) {
         if (bestScore > MateThreshold) ttStoreScore = bestScore + ply;
         if (bestScore < -MateThreshold) ttStoreScore = bestScore - ply;
 
-        m_State.TT.Store(b.GetHash(), 0, ttStoreScore, flag, flag == TranspositionTable::Flag::UpperBound ? Move() : bestMove);
+        m_State.TT.Store(b.GetHash(), 0, ttStoreScore, flag, flag == TranspositionTable::Flag::UpperBound ? Move() : bestMove, inCheck ? NoEval : rawStandPat, false);
     }
 
     return bestScore;
@@ -832,7 +890,7 @@ int Worker::quiescence(const Board& b, int alpha, int beta, int ply) {
 
 #pragma region Negamax
 
-int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int ext) {
+int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int ext, bool cutNode) {
     if (m_State.IsCancelled()) return CancelScore;
 
     // the quiescence search counts its own nodes
@@ -886,11 +944,12 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
     const bool ttHit = m_State.TT.Peek(b.GetHash(), tte);
 
     Move ttMove;
+    const bool ttPv = pvNode || (ttHit && tte.Pv);
+
     if (ttHit) {
         ttMove = tte.BestMove;
 
-        const bool ttCutoffAllowed = !excluded && !(ply <= TTCutoffMaxPly && b.GetHalfMoveClock() >= TTCutoffMinHalfMove);
-
+        const bool ttCutoffAllowed = !excluded && b.GetHalfMoveClock() < TTCutoffMaxHalfMove;
         if (ttCutoffAllowed && tte.Depth >= depth) {
             const bool usable =
                 tte.NodeFlag == TranspositionTable::Flag::Exact ||
@@ -913,7 +972,8 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
     // pruning loosens while the root side is losing
     const float ease = m_Desperation;
 
-    const int staticEval = inCheck ? NoEval : Eval::Evaluate(b, td.PawnTT, endgameWeight);
+    const int rawEval = inCheck ? NoEval : (ttHit && tte.Eval != NoEval ? tte.Eval : Eval::Evaluate(b, td.PawnTT, endgameWeight));
+    const int staticEval = inCheck ? NoEval : rawEval + td.PawnCorr[static_cast<int>(sideToMove)][b.GetPawnAndKingHash() & (CorrSize - 1)] / CorrGrain;
     td.StaticEval[ply] = staticEval;
 
     // the table's score is a better guess of the true value than the static eval when its bound agrees
@@ -941,6 +1001,11 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
     // moves that lead into this node, for continuation history
     const int contKey1 = td.ContKey[ply];
     const int contKey2 = ply >= 1 ? td.ContKey[ply - 1] : -1;
+
+    const auto contSum = [&](int key) noexcept {
+        int sum = contHistoryScore(contKey1, key) + contHistoryScore(contKey2, key);
+        return sum;
+    };
 
     // reverse futility pruning
     if (
@@ -971,13 +1036,15 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
         Board copy = b;
         copy.DoNullMove();
 
+        m_State.TT.Prefetch(copy.GetHash());
+
         td.PositionHistory[ply + 1] = copy.GetHash();
         td.PliesFromNull[ply + 1] = 0;
         td.ContKey[ply + 1] = -1;
         td.SkipNull[ply + 1] = true; // no two null moves in a row
 
         const int reduction = NullBaseReduction + depth / NullDepthDiv + std::min((pruneEval - beta) / NullEvalDiv, NullEvalMaxBonus);
-        const int score = -negamax(copy, depth - 1 - reduction, -beta, -beta + 1, ply + 1, ext);
+        const int score = -negamax(copy, depth - 1 - reduction, -beta, -beta + 1, ply + 1, ext, !cutNode);
 
         td.SkipNull[ply + 1] = false;
 
@@ -1010,17 +1077,21 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
             Board copy = b;
             copy.DoMove(move);
 
+            m_State.TT.Prefetch(copy.GetHash());
+
             td.PositionHistory[ply + 1] = copy.GetHash();
             td.PliesFromNull[ply + 1] = td.PliesFromNull[ply] + 1;
             td.ContKey[ply + 1] = ContinuationKey(b.GetPieceAt(move.StartingSquare), move.TargetSquare);
 
-            const int score = -negamax(copy, depth - ProbcutDepthReduction, -probcutBeta, -probcutBeta + 1, ply + 1, ext);
+            const int score = -negamax(copy, depth - ProbcutDepthReduction, -probcutBeta, -probcutBeta + 1, ply + 1, ext, !cutNode);
 
             if (m_State.IsCancelled()) return CancelScore;
 
             if (score >= probcutBeta) return score;
         }
     }
+
+    const bool ttMoveIsCapture = ttMove && b.GetPieceAt(ttMove.TargetSquare).Type != PieceType::None;
 
     // a reduced search that can't see the mate would pass as a fail low
     const bool mateHunt = alpha >= MateThreshold;
@@ -1048,7 +1119,7 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
 
         td.ExcludedMove[ply] = ttMove;
 
-        const int singularScore = negamax(b, (depth - 1) / 2, singularBeta - 1, singularBeta, ply, ext + 1);
+        const int singularScore = negamax(b, (depth - 1) / 2, singularBeta - 1, singularBeta, ply, ext + 1, cutNode);
 
         td.ExcludedMove[ply] = Move();
 
@@ -1102,7 +1173,8 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
                 }
             } else if (!isPromotion(move.Flag)) {
                 const int key = ContinuationKey(b.GetPieceAt(move.StartingSquare), move.TargetSquare);
-                moveScore += (contHistoryScore(contKey1, key) + contHistoryScore(contKey2, key)) / QuietOrderDiv;
+                int quietExtra = contSum(key);
+                moveScore += quietExtra / QuietOrderDiv;
 
                 // quiet moves which are actually killer
                 if (!HasFlag(move.Flag, MoveFlag::Check)) {
@@ -1141,8 +1213,10 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
     const int originalAlpha = alpha;
     Move bestMove;
 
-    UninitArray<Move, MaxLegalMoves> quietsTried;
+    UninitArray<Move, 64> quietsTried;
     unsigned int numQuietsTried = 0u;
+
+    bool bestIsCapture = false;
 
     // late move pruning counts quiet moves only
     unsigned int quietsSeen = 0u;
@@ -1168,11 +1242,7 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
         // combined history score of this move, used for pruning and reductions
         int histScore = 0;
         if (isQuiet) {
-            histScore = (
-                td.HistoryTable[HistoryIndex(sideToMove, move.StartingSquare, move.TargetSquare)] +
-                contHistoryScore(contKey1, contKey) +
-                contHistoryScore(contKey2, contKey)
-            );
+            histScore = td.HistoryTable[HistoryIndex(sideToMove, move.StartingSquare, move.TargetSquare)] + contSum(contKey);
         }
 
         // nothing is pruned while every move so far loses to a mate, or while looking for a faster mate
@@ -1191,6 +1261,8 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
 
                 if (pruneEval + margin <= alpha) continue;
             }
+
+            if (isQuiet && !isCastle(move.Flag) && depth <= SeeQuietMaxDepth && see(b, move) < -SeeQuietPerDepth * depth) continue;
 
             // moves that lose a lot of material by exchange, at low depth
             if (!pvNode && isCapture && depth <= SeePruneMaxDepth) {
@@ -1221,7 +1293,7 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
 
         if (i == 0) {
             // first move: full window
-            score = -negamax(copy, nextDepth, -beta, -alpha, ply + 1, newExt);
+            score = -negamax(copy, nextDepth, -beta, -alpha, ply + 1, newExt, pvNode ? false : !cutNode);
         } else {
             bool searchFull = true;
 
@@ -1235,6 +1307,9 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
 
                 if (pvNode) --reduction;
                 if (!improving) ++reduction;
+                if (cutNode) ++reduction;
+                if (ttPv && !pvNode) --reduction;
+                if (ttMoveIsCapture && move != ttMove) ++reduction;
                 if (move == td.KillerMoves[ply][0] || move == td.KillerMoves[ply][1]) --reduction;
 
                 // good history -> reduce less, bad history -> reduce more
@@ -1243,7 +1318,7 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
                 if (reduction > 0) {
                     const int reducedDepth = std::max(1, nextDepth - reduction);
 
-                    score = -negamax(copy, reducedDepth, -alpha - 1, -alpha, ply + 1, newExt);
+                    score = -negamax(copy, reducedDepth, -alpha - 1, -alpha, ply + 1, newExt, true);
 
                     if (m_State.IsCancelled()) return CancelScore;
 
@@ -1258,14 +1333,14 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
 
             // scout with a null window at full depth
             if (searchFull) {
-                score = -negamax(copy, nextDepth, -alpha - 1, -alpha, ply + 1, newExt);
+                score = -negamax(copy, nextDepth, -alpha - 1, -alpha, ply + 1, newExt, !cutNode);
 
                 if (m_State.IsCancelled()) return CancelScore;
             }
 
             // re-search with the full window if the scout landed inside it
             if (score > alpha && score < beta) {
-                score = -negamax(copy, nextDepth, -beta, -alpha, ply + 1, newExt);
+                score = -negamax(copy, nextDepth, -beta, -alpha, ply + 1, newExt, false);
             }
         }
 
@@ -1274,6 +1349,7 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
         if (score > bestScore) {
             bestScore = score;
             bestMove = move;
+            bestIsCapture = isCapture;
         }
 
         if (score > alpha) {
@@ -1281,10 +1357,10 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
         }
 
         if (alpha >= beta) {
+            const int bonus = std::min(depth * depth * HistoryBonusMult, HistoryBonusMax);
+
             // what seemed like a quiet move, is actually killer
             if (isQuiet) {
-                const int bonus = std::min(depth * depth * HistoryBonusMult, HistoryBonusMax);
-
                 updateHistory(sideToMove, move.StartingSquare, move.TargetSquare, bonus);
                 updateContHistory(contKey1, contKey, bonus);
                 updateContHistory(contKey2, contKey, bonus);
@@ -1309,7 +1385,7 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
             break;
         }
 
-        if (isQuiet && numQuietsTried < MaxLegalMoves) {
+        if (isQuiet && numQuietsTried < 64u) {
             quietsTried[numQuietsTried++] = move;
         }
 
@@ -1324,11 +1400,24 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
     if (bestScore > MateThreshold) ttStoreScore = bestScore + ply;
     if (bestScore < -MateThreshold) ttStoreScore = bestScore - ply;
 
+    if (
+        !excluded && !inCheck && !(bestMove && bestIsCapture) &&
+        std::abs(bestScore) < MateThreshold &&
+        !(flag == TranspositionTable::Flag::LowerBound && bestScore <= staticEval) &&
+        !(flag == TranspositionTable::Flag::UpperBound && bestScore >= staticEval)
+    ) {
+        int16_t& entry = td.PawnCorr[static_cast<int>(sideToMove)][b.GetPawnAndKingHash() & (CorrSize - 1)];
+        const int target = std::clamp((bestScore - rawEval) * CorrGrain, -CorrMax, CorrMax);
+        const int weight = std::min(depth + 1, 16);
+
+        entry = static_cast<int16_t>((entry * (256 - weight) + target * weight) / 256);
+    }
+
     if (!excluded) {
         // a fail low node has no real best move, don't let it pollute move ordering
         m_State.TT.Store(
             b.GetHash(), depth, ttStoreScore, flag,
-            flag == TranspositionTable::Flag::UpperBound ? Move() : bestMove
+            flag == TranspositionTable::Flag::UpperBound ? Move() : bestMove, rawEval, ttPv
         );
     }
 
@@ -1357,6 +1446,10 @@ bool Worker::searchRoot(
     Move& bestMove, int& bestScore, bool allowPartial
 ) {
     int rootScores[MaxLegalMoves];
+
+    Move rootNodeMove[MaxLegalMoves];
+    uint64_t rootNodeCount[MaxLegalMoves];
+    const uint64_t nodesAtStart = m_Nodes.load(std::memory_order_relaxed);
 
     // two plies down the tree compares against this
     m_Data.StaticEval[0] = MoveGen::CheckMask(root) == ~0ull ? Eval::Evaluate(root, m_Data.PawnTT) : NoEval;
@@ -1399,6 +1492,7 @@ bool Worker::searchRoot(
 
         for (unsigned int i = 0u; i < numMoves; ++i) {
             const Move move = moves[i];
+            const uint64_t nodesBefore = m_Nodes.load(std::memory_order_relaxed);
 
             int score;
 
@@ -1430,6 +1524,22 @@ bool Worker::searchRoot(
                 if (!m_State.IsCancelled() && score > alpha && score < beta) {
                     score = evaluateMove(root, move, depth, alpha, beta);
                     note(move, score);
+                }
+            }
+
+            {
+                const uint64_t spent = m_Nodes.load(std::memory_order_relaxed) - nodesBefore;
+                unsigned int k = 0u;
+
+                while (k < numMoves && rootNodeMove[k] && !(rootNodeMove[k] == move)) ++k;
+
+                if (k < numMoves) {
+                    if (!rootNodeMove[k]) {
+                        rootNodeMove[k] = move;
+                        rootNodeCount[k] = 0ull;
+                    }
+
+                    rootNodeCount[k] += spent;
                 }
             }
 
@@ -1480,6 +1590,17 @@ bool Worker::searchRoot(
 
     bestMove = iterationBest;
     bestScore = iterationScore;
+
+    {
+        const uint64_t total = m_Nodes.load(std::memory_order_relaxed) - nodesAtStart;
+        uint64_t mine = 0ull;
+
+        for (unsigned int k = 0u; k < numMoves && rootNodeMove[k]; ++k) {
+            if (rootNodeMove[k] == bestMove) mine = rootNodeCount[k];
+        }
+
+        m_RootEffort = total ? static_cast<float>(mine) / static_cast<float>(total) : 0.f;
+    }
 
     // best move first, then by the scores of this iteration
     unsigned int order[MaxLegalMoves];
@@ -1643,7 +1764,7 @@ struct Engine::Impl {
     }
 
     [[nodiscard]]
-    Move search(const Game& game, bool timed, int limit, bool useOpeningBook, std::stop_token stop);
+    Move search(const Game& game, bool timed, int limit, bool useOpeningBook, std::stop_token stop, int hardLimit = 0);
 };
 
 namespace {
@@ -1712,7 +1833,7 @@ namespace {
     }
 }
 
-Move Engine::Impl::search(const Game& game, bool timed, int limit, bool useOpeningBook, std::stop_token stop) {
+Move Engine::Impl::search(const Game& game, bool timed, int limit, bool useOpeningBook, std::stop_token stop, int hardLimit) {
     const Board& root = game.GetBoard();
 
     // try opening book first
@@ -1735,7 +1856,7 @@ Move Engine::Impl::search(const Game& game, bool timed, int limit, bool useOpeni
     applyPendingChanges();
 
     SearchState state = makeState(game);
-    if (timed) setDeadline(state, limit);
+    if (timed) setDeadline(state, std::max(limit, hardLimit));
 
     // a stop that was already requested is seen right away
     std::stop_callback cancelOnStop(stop, [&state]() { state.Cancel(); });
@@ -1805,6 +1926,12 @@ Move Engine::Impl::search(const Game& game, bool timed, int limit, bool useOpeni
     // the mate score of the last iteration, what a verified mate has to match
     int lastMate = knownMate;
 
+    // with a hard limit above the target time, the target stretches or shrinks with what the search is finding
+    const bool adaptive = timed && !infinite && hardLimit > limit;
+    int stableIterations = 0;
+    int previousScore = -Inf;
+    Move previousMove;
+
     // iterative deepening
     for (int depth = firstDepth; depth <= maxDepth && !state.IsCancelled(); ++depth) {
         state.CheckDeadline();
@@ -1812,9 +1939,31 @@ Move Engine::Impl::search(const Game& game, bool timed, int limit, bool useOpeni
         if (!main.SearchDepth(root, rootMoves, numMoves, depth, bestMove, bestScore)) break;
 
         // what was learned about the root is there for the next search
-        TT.Store(root.GetHash(), depth, bestScore, TranspositionTable::Flag::Exact, bestMove);
+        TT.Store(root.GetHash(), depth, bestScore, TranspositionTable::Flag::Exact, bestMove, NoEval, true);
 
         report(depth, bestScore, bestMove);
+
+        if (adaptive) {
+            stableIterations = (previousMove && bestMove == previousMove) ? stableIterations + 1 : 0;
+
+            static constexpr float StabilityScale[] = {1.5f, 1.3f, 1.15f, 1.f, 0.9f, 0.8f, 0.75f, 0.7f};
+            float scale = StabilityScale[std::min(stableIterations, 7)];
+
+            // the score fell since the last iteration: worth thinking longer
+            if (previousScore > -Inf && depth >= 5) {
+                scale *= 1.f + std::clamp(static_cast<float>(previousScore - bestScore) / 100.f, 0.f, 1.f) * 0.5f;
+            }
+
+            // one root move that took most of the effort is probably clearly best
+            scale *= std::clamp(1.6f - main.GetRootEffort(), 0.7f, 1.3f);
+
+            const int64_t elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - searchStart).count();
+
+            previousScore = bestScore;
+            previousMove = bestMove;
+
+            if (depth >= 6 && static_cast<float>(elapsed) >= static_cast<float>(limit) * scale) break;
+        }
 
         // a mate that was searched through to its end and held on, can't get any better
         if (!infinite && bestScore > MateThreshold && depth >= Inf - bestScore) {
@@ -1882,8 +2031,8 @@ void Engine::SetInfoCallback(std::function<void(const SearchInfo&)> callback) {
     m_Impl->OnInfo = std::move(callback);
 }
 
-Move Engine::FindBestMoveByTime(const Game& game, int thinkTimeMs, bool useOpeningBook, std::stop_token stop) {
-    return m_Impl->search(game, true, thinkTimeMs, useOpeningBook, stop);
+Move Engine::FindBestMoveByTime(const Game& game, int thinkTimeMs, bool useOpeningBook, std::stop_token stop, int hardLimitMs) {
+    return m_Impl->search(game, true, thinkTimeMs, useOpeningBook, stop, hardLimitMs);
 }
 
 Move Engine::FindBestMoveByDepth(const Game& game, int depth, bool useOpeningBook, std::stop_token stop) {

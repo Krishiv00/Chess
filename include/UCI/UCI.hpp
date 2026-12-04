@@ -27,8 +27,13 @@ private:
         bool Infinite{false};
     };
 
+    struct ThinkTime {
+        int Soft;
+        int Hard;
+    };
+
     GoParams parseGoParams(const std::string& command) const;
-    int computeThinkTime(const GoParams& params) const;
+    ThinkTime computeThinkTime(const GoParams& params) const;
 
     void stopCurrentSearch();
 

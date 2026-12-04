@@ -63,7 +63,7 @@ namespace Chess {
         void SetInfoCallback(std::function<void(const SearchInfo&)> callback);
 
         [[nodiscard]]
-        Move FindBestMoveByTime(const Game& game, int thinkTimeMs, bool useOpeningBook = true, std::stop_token stop = {});
+        Move FindBestMoveByTime(const Game& game, int thinkTimeMs, bool useOpeningBook = true, std::stop_token stop = {}, int hardLimitMs = 0);
 
         [[nodiscard]]
         Move FindBestMoveByDepth(const Game& game, int depth, bool useOpeningBook = true, std::stop_token stop = {});

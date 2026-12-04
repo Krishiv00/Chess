@@ -1,9 +1,11 @@
 #include <charconv>
+#include <cmath>
 #include <limits>
 #include <vector>
 
 #include "UCI/UCI.hpp"
 
+#include "Chess/Eval.hpp"
 #include "Chess/MoveGen.hpp"
 
 // --------- Utils ---------
@@ -161,7 +163,7 @@ void UciHandler::command_go(const std::string& command) {
         m_Engine.ClearHash();
     }
 
-    const int thinkTime = computeThinkTime(params);
+    const ThinkTime thinkTime = computeThinkTime(params);
 
     m_SearchThread = std::jthread([this, game = m_Game, params, thinkTime, ownBook = Options::OwnBook, ponder = Options::Ponder](std::stop_token stop) -> void {
         if (params.Perft) {
@@ -185,7 +187,7 @@ void UciHandler::command_go(const std::string& command) {
         } else if (params.Depth > 0) {
             bestMove = m_Engine.FindBestMoveByDepth(game, params.Depth, ownBook, stop);
         } else {
-            bestMove = m_Engine.FindBestMoveByTime(game, thinkTime, ownBook, stop);
+            bestMove = m_Engine.FindBestMoveByTime(game, thinkTime.Soft, ownBook, stop, thinkTime.Hard);
         }
 
         std::cout << "bestmove " << Chess::Notation::ToUci(bestMove) << std::endl;
@@ -391,25 +393,28 @@ UciHandler::GoParams UciHandler::parseGoParams(const std::string& command) const
     return params;
 }
 
-int UciHandler::computeThinkTime(const GoParams& params) const {
+UciHandler::ThinkTime UciHandler::computeThinkTime(const GoParams& params) const {
     if (params.Movetime > 0) {
-        return params.Movetime;
+        return {params.Movetime, params.Movetime};
     }
 
-    const bool isBlack = m_Game.GetBoard().GetSideToMove() == Chess::PieceColor::Black;
+    const Chess::Board& board = m_Game.GetBoard();
+    const bool isBlack = board.GetSideToMove() == Chess::PieceColor::Black;
 
     const int rawRemaining = isBlack ? params.Btime : params.Wtime;
     const int increment = std::max(0, isBlack ? params.Binc : params.Winc);
 
     if (rawRemaining < 0) {
-        return std::max<int>(Options::MinimumThinkingTime, 1000);
+        const int fixed = std::max<int>(Options::MinimumThinkingTime, 1000);
+        return {fixed, fixed};
     }
 
     const int safetyReserve = std::clamp(rawRemaining / 20, 10, 1000);
     const int remaining = std::max(0, rawRemaining - Options::MoveOverhead - safetyReserve);
 
     if (remaining <= 0) {
-        return std::clamp(rawRemaining / 2, 1, 50);
+        const int panic = std::clamp(rawRemaining / 2, 1, 50);
+        return {panic, panic};
     }
 
     int movesToGo;
@@ -417,21 +422,36 @@ int UciHandler::computeThinkTime(const GoParams& params) const {
     if (params.Movestogo > 0) {
         movesToGo = params.Movestogo;
     } else {
-        const int movesPlayed = m_Game.GetBoard().GetFullMoveNumber() - 1;
+        const int movesPlayed = board.GetFullMoveNumber() - 1;
         movesToGo = std::max(50 - movesPlayed, 17);
     }
 
     movesToGo = std::max(movesToGo, 1);
     const bool nearingControl = params.Movestogo > 0 && movesToGo <= 3;
 
-    const double idealMs = static_cast<double>(remaining) / (movesToGo + std::min(movesToGo, 5)) + increment * 0.75;
+    double idealMs = static_cast<double>(remaining) / (movesToGo + std::min(movesToGo, 5)) + increment * 0.75;
+
+    // the middlegame is where thinking pays off most, openings and bare endgames get less
+    const double material = 1.0 - Chess::Eval::EndgameWeight(board);
+    idealMs *= 0.85 + 0.45 * 4.0 * material * (1.0 - material);
+
+    // a clock lead can be spent, a clock deficit has to be protected
+    const int opponentRaw = isBlack ? params.Wtime : params.Btime;
+    const int opponentIncrement = std::max(0, isBlack ? params.Winc : params.Binc);
+
+    if (opponentRaw > 0) {
+        const double ours = rawRemaining + 30.0 * increment;
+        const double theirs = opponentRaw + 30.0 * opponentIncrement;
+
+        idealMs *= std::clamp(1.0 + 0.2 * std::log2(ours / theirs), 0.8, 1.25);
+    }
+
     const double maxMs = remaining * (nearingControl ? 0.5 : 0.33) + increment * 0.5;
+    const int ceiling = std::max(1, static_cast<int>(std::min<double>(maxMs, remaining)));
 
     const int floorMs = std::min<int>(Options::MinimumThinkingTime, remaining / 4);
+    const int soft = std::clamp(static_cast<int>(idealMs), std::max(1, floorMs), ceiling);
+    const int hard = std::clamp(static_cast<int>(idealMs * 3.0), soft, ceiling);
 
-    return std::clamp(
-        static_cast<int>(idealMs),
-        std::max(1, floorMs),
-        std::max(1, static_cast<int>(std::min<double>(maxMs, remaining)))
-    );
+    return {soft, hard};
 }
