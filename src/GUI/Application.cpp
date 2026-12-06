@@ -620,10 +620,6 @@ void Application::startSearch(bool suggestion) {
 
     m_Engine.Engine().SetEngineColor(side);
 
-    if (m_Settings.CatchAll && side != m_LastEngineColor) m_Engine.Engine().ClearHash();
-
-    m_LastEngineColor = side;
-
     SearchLimit limit;
     limit.ByDepth = m_Settings.LimitByDepth;
     limit.TimeMs = m_Settings.ThinkTimeMs;

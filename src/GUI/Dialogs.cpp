@@ -80,7 +80,7 @@ void Application::openMenu() {
             [this](int index) { m_Settings.LimitByDepth = index == 1; }
         ));
 
-        addRow(*page, "Think time", "How long the engine thinks per move", MakeIntStepper(
+        addRow(*page, "Think time", "About how long the engine thinks per move", MakeIntStepper(
             m_Ctx, m_Settings.ThinkTimeMs, Limits::ThinkTimeMin, Limits::ThinkTimeMax, ScaledStep(Limits::ThinkTimeStep), FormatTime, {}
         )).ShowIf([this]() { return !m_Settings.LimitByDepth; });
 

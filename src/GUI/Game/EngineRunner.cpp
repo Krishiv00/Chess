@@ -24,7 +24,7 @@ void EngineRunner::Search(const Chess::Game& game, const SearchLimit& limit, boo
     m_Thread = std::jthread([this, game, limit, suggestion](std::stop_token stop) {
         const Chess::Move best = limit.ByDepth
             ? m_Engine.FindBestMoveByDepth(game, limit.Depth, limit.UseBook, stop)
-            : m_Engine.FindBestMoveByTime(game, limit.TimeMs, limit.UseBook, stop);
+            : m_Engine.FindBestMoveByThinkTime(game, limit.TimeMs, limit.UseBook, stop);
 
         std::lock_guard lock(m_Mutex);
         m_Thinking = false;

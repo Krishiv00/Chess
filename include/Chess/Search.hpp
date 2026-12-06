@@ -6,6 +6,7 @@
 #include <stop_token>
 
 #include "Chess/Board.hpp"
+#include "Chess/TimeManager.hpp"
 
 namespace Chess {
     struct SearchInfo {
@@ -45,8 +46,13 @@ namespace Chess {
         void SetCatchAll(bool value);
         void SetEngineColor(PieceColor color);
 
+        void SetMoveOverhead(int ms);
+        void SetMinimumThinkingTime(int ms);
+
         void NewGame();
         void ClearHash();
+
+        void Prepare();
 
         [[nodiscard]]
         int GetContempt() const noexcept;
@@ -60,10 +66,25 @@ namespace Chess {
         [[nodiscard]]
         bool GetCatchAll() const noexcept;
 
-        void SetInfoCallback(std::function<void(const SearchInfo&)> callback);
+        [[nodiscard]]
+        int GetMoveOverhead() const noexcept;
 
         [[nodiscard]]
-        Move FindBestMoveByTime(const Game& game, int thinkTimeMs, bool useOpeningBook = true, std::stop_token stop = {}, int hardLimitMs = 0);
+        int GetMinimumThinkingTime() const noexcept;
+
+        void SetInfoCallback(std::function<void(const SearchInfo&)> callback);
+
+        // searches for exactly this long, or until stopped
+        [[nodiscard]]
+        Move FindBestMoveByTime(const Game& game, int thinkTimeMs, bool useOpeningBook = true, std::stop_token stop = {});
+
+        // plays against a clock, the engine decides how much of it to use
+        [[nodiscard]]
+        Move FindBestMoveByClock(const Game& game, const TimeControl& timeControl, bool useOpeningBook = true, std::stop_token stop = {});
+
+        // there is no clock, the engine thinks around the base time and takes less or more depending on the position
+        [[nodiscard]]
+        Move FindBestMoveByThinkTime(const Game& game, int baseTimeMs, bool useOpeningBook = true, std::stop_token stop = {});
 
         [[nodiscard]]
         Move FindBestMoveByDepth(const Game& game, int depth, bool useOpeningBook = true, std::stop_token stop = {});

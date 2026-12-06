@@ -1,11 +1,9 @@
 #include <charconv>
-#include <cmath>
 #include <limits>
 #include <vector>
 
 #include "UCI/UCI.hpp"
 
-#include "Chess/Eval.hpp"
 #include "Chess/MoveGen.hpp"
 
 // --------- Utils ---------
@@ -57,21 +55,19 @@ void UciHandler::command_stop() {
 void UciHandler::command_uci() const {
     Options::Ponder = false;
     Options::OwnBook = true;
-    Options::MoveOverhead = 10;
-    Options::MinimumThinkingTime = 30;
 
     std::cout
         // Bio
         << "id name " << Chess::EngineName << std::endl
         << "id author Krishiv" << std::endl
         // Expose options
-        << "option name Move Overhead type spin default " << Options::MoveOverhead << " min 0 max 500" << std::endl
+        << "option name Move Overhead type spin default " << m_Engine.GetMoveOverhead() << " min 0 max 500" << std::endl
         << "option name Threads type spin default " << m_Engine.GetThreads() << " min 1 max 4" << std::endl
         << "option name Hash type spin default " << m_Engine.GetHashSize() << " min 1 max 1024" << std::endl
         << "option name SyzygyPath type string default <empty>" << std::endl
         << "option name UCI_ShowWDL type check default false" << std::endl
         << "option name Clear Hash type button" << std::endl
-        << "option name Minimum Thinking Time type spin default " << Options::MinimumThinkingTime << " min 0 max 5000" << std::endl
+        << "option name Minimum Thinking Time type spin default " << m_Engine.GetMinimumThinkingTime() << " min 0 max 5000" << std::endl
         << "option name Ponder type check default " << (Options::Ponder ? "true" : "false") << std::endl
         << "option name OwnBook type check default " << (Options::OwnBook ? "true" : "false") << std::endl
         << "option name CatchAll type check default " << (m_Engine.GetCatchAll() ? "true" : "false") << std::endl
@@ -79,7 +75,9 @@ void UciHandler::command_uci() const {
         << "uciok" << std::endl;
 }
 
-void UciHandler::command_isready() const {
+void UciHandler::command_isready() {
+    m_Engine.Prepare();
+
     std::cout << "readyok" << std::endl;
 }
 
@@ -145,27 +143,7 @@ void UciHandler::command_go(const std::string& command) {
 
     m_Engine.SetEngineColor(sideToMove);
 
-    // clear hash if engine color has changed this game
-    // since hash values are misleading now
-    if (m_Engine.GetCatchAll()) {
-        if (sideToMove != m_LastEngineColor) {
-            m_Engine.ClearHash();
-        }
-
-        m_LastEngineColor = sideToMove;
-    }
-
-    if (
-        m_Engine.GetCatchAll() &&
-        (sideToMove == Chess::PieceColor::Black ? params.Btime : params.Wtime) <= 10000
-    ) {
-        m_Engine.SetCatchAll(false);
-        m_Engine.ClearHash();
-    }
-
-    const ThinkTime thinkTime = computeThinkTime(params);
-
-    m_SearchThread = std::jthread([this, game = m_Game, params, thinkTime, ownBook = Options::OwnBook, ponder = Options::Ponder](std::stop_token stop) -> void {
+    m_SearchThread = std::jthread([this, game = m_Game, params, ownBook = Options::OwnBook, ponder = Options::Ponder](std::stop_token stop) -> void {
         if (params.Perft) {
             uint64_t total = 0ull;
 
@@ -187,7 +165,7 @@ void UciHandler::command_go(const std::string& command) {
         } else if (params.Depth > 0) {
             bestMove = m_Engine.FindBestMoveByDepth(game, params.Depth, ownBook, stop);
         } else {
-            bestMove = m_Engine.FindBestMoveByTime(game, thinkTime.Soft, ownBook, stop, thinkTime.Hard);
+            bestMove = m_Engine.FindBestMoveByClock(game, params.Time, ownBook, stop);
         }
 
         std::cout << "bestmove " << Chess::Notation::ToUci(bestMove) << std::endl;
@@ -255,7 +233,6 @@ void UciHandler::command_setoption(const std::string& command) {
 
     else if (name == "CatchAll") {
         m_Engine.SetCatchAll(value == "true");
-        m_Engine.ClearHash();
     }
 
     else if (name == "Clear Hash") {
@@ -263,7 +240,7 @@ void UciHandler::command_setoption(const std::string& command) {
     }
 
     else if (name == "Move Overhead") {
-        Options::MoveOverhead = Utils::ParseInt(value, 10);
+        m_Engine.SetMoveOverhead(Utils::ParseInt(value, Chess::DefaultMoveOverhead));
     }
 
     else if (name == "Contempt") {
@@ -271,7 +248,7 @@ void UciHandler::command_setoption(const std::string& command) {
     }
 
     else if (name == "Minimum Thinking Time") {
-        Options::MinimumThinkingTime = Utils::ParseInt(value, 30);
+        m_Engine.SetMinimumThinkingTime(Utils::ParseInt(value, Chess::DefaultMinimumThinkingTime));
     }
 }
 
@@ -377,12 +354,12 @@ UciHandler::GoParams UciHandler::parseGoParams(const std::string& command) const
     while (currentToken < tokens.size()) {
         const std::string& token = ConsumeToken();
 
-        if (token == "wtime") params.Wtime = Utils::ParseInt(ConsumeToken(), params.Wtime);
-        else if (token == "btime") params.Btime = Utils::ParseInt(ConsumeToken(), params.Btime);
-        else if (token == "winc") params.Winc = Utils::ParseInt(ConsumeToken(), params.Winc);
-        else if (token == "binc") params.Binc = Utils::ParseInt(ConsumeToken(), params.Binc);
-        else if (token == "movestogo")params.Movestogo = Utils::ParseInt(ConsumeToken(), params.Movestogo);
-        else if (token == "movetime") params.Movetime = Utils::ParseInt(ConsumeToken(), params.Movetime);
+        if (token == "wtime") params.Time.Wtime = Utils::ParseInt(ConsumeToken(), params.Time.Wtime);
+        else if (token == "btime") params.Time.Btime = Utils::ParseInt(ConsumeToken(), params.Time.Btime);
+        else if (token == "winc") params.Time.Winc = Utils::ParseInt(ConsumeToken(), params.Time.Winc);
+        else if (token == "binc") params.Time.Binc = Utils::ParseInt(ConsumeToken(), params.Time.Binc);
+        else if (token == "movestogo") params.Time.Movestogo = Utils::ParseInt(ConsumeToken(), params.Time.Movestogo);
+        else if (token == "movetime") params.Time.Movetime = Utils::ParseInt(ConsumeToken(), params.Time.Movetime);
         else if (token == "depth") params.Depth = Utils::ParseInt(ConsumeToken(), params.Depth);
         else if (token == "infinite") params.Infinite = true;
         else if (token == "perft") {
@@ -391,67 +368,4 @@ UciHandler::GoParams UciHandler::parseGoParams(const std::string& command) const
     }
 
     return params;
-}
-
-UciHandler::ThinkTime UciHandler::computeThinkTime(const GoParams& params) const {
-    if (params.Movetime > 0) {
-        return {params.Movetime, params.Movetime};
-    }
-
-    const Chess::Board& board = m_Game.GetBoard();
-    const bool isBlack = board.GetSideToMove() == Chess::PieceColor::Black;
-
-    const int rawRemaining = isBlack ? params.Btime : params.Wtime;
-    const int increment = std::max(0, isBlack ? params.Binc : params.Winc);
-
-    if (rawRemaining < 0) {
-        const int fixed = std::max<int>(Options::MinimumThinkingTime, 1000);
-        return {fixed, fixed};
-    }
-
-    const int safetyReserve = std::clamp(rawRemaining / 20, 10, 1000);
-    const int remaining = std::max(0, rawRemaining - Options::MoveOverhead - safetyReserve);
-
-    if (remaining <= 0) {
-        const int panic = std::clamp(rawRemaining / 2, 1, 50);
-        return {panic, panic};
-    }
-
-    int movesToGo;
-
-    if (params.Movestogo > 0) {
-        movesToGo = params.Movestogo;
-    } else {
-        const int movesPlayed = board.GetFullMoveNumber() - 1;
-        movesToGo = std::max(50 - movesPlayed, 17);
-    }
-
-    movesToGo = std::max(movesToGo, 1);
-    const bool nearingControl = params.Movestogo > 0 && movesToGo <= 3;
-
-    double idealMs = static_cast<double>(remaining) / (movesToGo + std::min(movesToGo, 5)) + increment * 0.75;
-
-    // the middlegame is where thinking pays off most, openings and bare endgames get less
-    const double material = 1.0 - Chess::Eval::EndgameWeight(board);
-    idealMs *= 0.85 + 0.45 * 4.0 * material * (1.0 - material);
-
-    // a clock lead can be spent, a clock deficit has to be protected
-    const int opponentRaw = isBlack ? params.Wtime : params.Btime;
-    const int opponentIncrement = std::max(0, isBlack ? params.Winc : params.Binc);
-
-    if (opponentRaw > 0) {
-        const double ours = rawRemaining + 30.0 * increment;
-        const double theirs = opponentRaw + 30.0 * opponentIncrement;
-
-        idealMs *= std::clamp(1.0 + 0.2 * std::log2(ours / theirs), 0.8, 1.25);
-    }
-
-    const double maxMs = remaining * (nearingControl ? 0.5 : 0.33) + increment * 0.5;
-    const int ceiling = std::max(1, static_cast<int>(std::min<double>(maxMs, remaining)));
-
-    const int floorMs = std::min<int>(Options::MinimumThinkingTime, remaining / 4);
-    const int soft = std::clamp(static_cast<int>(idealMs), std::max(1, floorMs), ceiling);
-    const int hard = std::clamp(static_cast<int>(idealMs * 3.0), soft, ceiling);
-
-    return {soft, hard};
 }

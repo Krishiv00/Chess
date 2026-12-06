@@ -152,7 +152,6 @@ private:
 
     GameMode m_Mode{GameMode::Local};
     Chess::PieceColor m_PlayerColor{Chess::PieceColor::White};
-    Chess::PieceColor m_LastEngineColor{Chess::PieceColor::White};
 
     Settings m_Settings;
     std::filesystem::path m_SettingsPath;
