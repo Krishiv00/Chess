@@ -10,37 +10,39 @@ using namespace Chess;
 
 #pragma region Hashing
 
-namespace {
-    namespace Zobrist {
-        uint64_t PieceHash[12][Ranks * Files];
-        uint64_t SideHash;
-        uint64_t CastlingHash[16];
-        uint64_t EnPassantHash[Files];
+namespace Zobrist {
+    static uint64_t PieceHash[12][Ranks * Files];
+    static uint64_t SideHash;
+    static uint64_t CastlingHash[16];
+    static uint64_t EnPassantHash[Files];
 
-        [[nodiscard]]
-        inline uint64_t HashSideToMove(uint64_t hash) noexcept {
-            return hash ^ SideHash;
-        }
+    [[nodiscard]]
+    static inline uint64_t HashSideToMove(uint64_t hash) noexcept {
+        return hash ^ SideHash;
+    }
 
-        [[nodiscard]]
-        inline uint64_t HashCastlingRights(uint64_t hash, uint8_t castlingRights) noexcept {
-            return hash ^ CastlingHash[castlingRights];
-        }
+    [[nodiscard]]
+    static inline uint64_t HashCastlingRights(uint64_t hash, uint8_t castlingRights) noexcept {
+        return hash ^ CastlingHash[castlingRights];
+    }
 
-        [[nodiscard]]
-        inline uint64_t HashEnPassantSquare(uint64_t hash, int enPassantSquare) noexcept {
-            return hash ^ EnPassantHash[ToFile(enPassantSquare)];
-        }
+    [[nodiscard]]
+    static inline uint64_t HashEnPassantSquare(uint64_t hash, int enPassantSquare) noexcept {
+        return hash ^ EnPassantHash[ToFile(enPassantSquare)];
+    }
 
-        [[nodiscard]]
-        inline uint64_t HashPiece(uint64_t hash, Piece piece, int sq) noexcept {
-            return hash ^ PieceHash[PieceIndex(piece.Type, piece.Color)][sq];
-        }
+    [[nodiscard]]
+    static inline uint64_t HashPiece(uint64_t hash, Piece piece, int sq) noexcept {
+        return hash ^ PieceHash[PieceIndex(piece.Type, piece.Color)][sq];
     }
 }
 
-uint64_t Board::ZobristPieceKey(int pieceIdx, int sq) noexcept { return Zobrist::PieceHash[pieceIdx][sq]; }
-uint64_t Board::ZobristSideKey() noexcept { return Zobrist::SideHash; }
+uint64_t Board::ZobristPieceKey(int pieceIdx, int sq) noexcept {
+    return Zobrist::PieceHash[pieceIdx][sq];
+}
+uint64_t Board::ZobristSideKey() noexcept {
+    return Zobrist::SideHash;
+}
 
 void Board::Init() {
     std::unordered_set<uint64_t> usedHashes;
@@ -61,7 +63,7 @@ void Board::Init() {
         return hash;
         };
 
-    // the order matters, opening book hashes depend on it
+    // order matters, book hashes depend on it
     for (auto& pieceHashes : Zobrist::PieceHash) {
         for (uint64_t& hash : pieceHashes) hash = GetUniqueRandomHash();
     }
@@ -74,19 +76,17 @@ void Board::Init() {
 
 #pragma region Incremental Eval
 
-namespace {
-    // adds (sign = 1) or removes (sign = -1) a piece from the running material / piece square sums
-    inline void UpdateIncremental(int& mg, int& eg, int& phase, PieceType type, bool black, int sq, int sign) noexcept {
-        if (type == PieceType::Pawn || type == PieceType::King) return;
+// sign 1 adds, -1 removes, from the material / pst sums
+static inline void UpdateIncremental(int& mg, int& eg, int& phase, PieceType type, bool black, int sq, int sign) noexcept {
+    if (type == PieceType::Pawn || type == PieceType::King) return;
 
-        const int t = static_cast<int>(type);
-        const int s = black ? -sign : sign;
+    const int t = static_cast<int>(type);
+    const int s = black ? -sign : sign;
 
-        mg += s * (Tables::Eval::PieceValue[t].mg + Tables::Pst::Mg(t, sq, black));
-        eg += s * (Tables::Eval::PieceValue[t].eg + Tables::Pst::Eg(t, sq, black));
+    mg += s * (Tables::Eval::PieceValue[t].mg + Tables::Pst::Mg(t, sq, black));
+    eg += s * (Tables::Eval::PieceValue[t].eg + Tables::Pst::Eg(t, sq, black));
 
-        phase += sign * Tables::Eval::PhaseWeight[t];
-    }
+    phase += sign * Tables::Eval::PhaseWeight[t];
 }
 
 #pragma region Setup
@@ -132,7 +132,7 @@ Board::Board(const Placement& placement) {
 
     refreshDerivedState();
 
-    // hashes are built from scratch here, moves keep them up to date incrementally
+    // built from scratch, moves update them incrementally
     for (int pieceIdx = 0; pieceIdx < 12; ++pieceIdx) {
         for (uint64_t mask = m_PieceMask[pieceIdx]; mask; mask &= mask - 1) {
             m_Hash ^= Zobrist::PieceHash[pieceIdx][MaskToIndex(mask)];
@@ -207,14 +207,12 @@ void Board::DoMove(Move move) {
     const bool isCapture = HasFlag(move.Flag, MoveFlag::Capture);
     const bool isEnPassant = HasFlag(move.Flag, MoveFlag::EnPassant);
 
-    // XOR out old piece
     m_Hash = Zobrist::HashPiece(m_Hash, mover, move.StartingSquare);
 
     if (mover.Type == PieceType::Pawn || mover.Type == PieceType::King) {
         m_PawnAndKingHash = Zobrist::HashPiece(m_PawnAndKingHash, mover, move.StartingSquare);
     }
 
-    // XOR out captured piece
     if (isCapture && !isEnPassant) {
         const Piece captured = m_Mailbox[move.TargetSquare];
 
@@ -230,19 +228,17 @@ void Board::DoMove(Move move) {
         }
     }
 
-    // flip side to move
     m_Hash = Zobrist::HashSideToMove(m_Hash);
     m_SideToMove = InvertColor(m_SideToMove);
 
     if (moverIsBlack) ++m_FullMoveNumber;
 
-    // remove old en-passant square from hash
     if (m_EnPassantSquare != NullPos) {
         m_Hash = Zobrist::HashEnPassantSquare(m_Hash, m_EnPassantSquare);
     }
 
     if (m_CastlingRights) {
-        // to track whether castling rights have actually changed
+        // to see if rights changed
         const uint8_t prevCastlingRights = m_CastlingRights;
 
         if (mover.Type == PieceType::King) {
@@ -279,25 +275,21 @@ void Board::DoMove(Move move) {
         }
 
         if (m_CastlingRights != prevCastlingRights) {
-            // XOR out last rights
             m_Hash = Zobrist::HashCastlingRights(m_Hash, prevCastlingRights);
 
-            // XOR in new rights
             m_Hash = Zobrist::HashCastlingRights(m_Hash, m_CastlingRights);
         }
     }
 
-    // remove piece from starting square
     m_PieceMask[srcIdx] &= ~fromMask;
 
     m_ColorOcc[myColor] = (m_ColorOcc[myColor] & ~fromMask) | toMask;
     UpdateIncremental(m_IncMg, m_IncEg, m_Phase, mover.Type, moverIsBlack, move.StartingSquare, -1);
 
-    // move pieces in mailbox
-    m_Mailbox[move.TargetSquare].Color = mover.Color; // type is set below after promotions
+    m_Mailbox[move.TargetSquare].Color = mover.Color; // type set below after promotion
     m_Mailbox[move.StartingSquare].Type = PieceType::None;
 
-    // reset en-passant square (will be set below if required)
+    // reset ep, set below if needed
     m_EnPassantSquare = NullPos;
 
     // 50-move rule
@@ -307,10 +299,9 @@ void Board::DoMove(Move move) {
         ++m_HalfMoveClock;
     }
 
-    // handle move flags
     PieceType landingType = mover.Type;
 
-    if (isCastle(move.Flag)) {
+    if (IsCastle(move.Flag)) {
         const Move rookMove = CastleRookMove(move);
         const int rookIdx = 3 + srcColorOff;
         const Piece rook(PieceType::Rook, mover.Color);
@@ -350,11 +341,10 @@ void Board::DoMove(Move move) {
         m_Mailbox[capturedPos].Type = PieceType::None;
     }
 
-    else if (isPromotion(move.Flag)) {
+    else if (IsPromotion(move.Flag)) {
         landingType = PromotionPiece(move.Flag);
     }
 
-    // set piece at new position
     m_PieceMask[static_cast<int>(landingType) + srcColorOff] |= toMask;
     m_Mailbox[move.TargetSquare].Type = landingType;
 
@@ -362,7 +352,6 @@ void Board::DoMove(Move move) {
 
     const Piece lander = Piece(landingType, mover.Color);
 
-    // XOR in the moved piece at its destination
     m_Hash = Zobrist::HashPiece(m_Hash, lander, move.TargetSquare);
 
     if (landingType == PieceType::Pawn || landingType == PieceType::King) {
@@ -392,7 +381,7 @@ bool Board::IsThreefoldRepetition(std::span<const uint64_t> history) const noexc
     const int histSize = static_cast<int>(history.size());
     const int lookback = std::min<int>(histSize - 1, m_HalfMoveClock);
 
-    // the last entry is the position the search started from, skipped on purpose
+    // last entry is the search root, skipped on purpose
     for (int i = histSize - 2; i >= histSize - 1 - lookback; --i) {
         if (history[i] == m_Hash && ++count >= 3) return true;
     }
@@ -421,11 +410,11 @@ bool Board::hasInsufficientMinors() const noexcept {
     if (whiteMinors == 1 && blackMinors == 0) return true;
     if (blackMinors == 1 && whiteMinors == 0) return true;
 
-    // K+N+N vs K - cannot force checkmate
+    // K+N+N vs K, no forced mate
     if (whiteKnightCount == 2 && blackMinors == 0 && whiteBishopCount == 0) return true;
     if (blackKnightCount == 2 && whiteMinors == 0 && blackBishopCount == 0) return true;
 
-    // K+N vs K+N - neither side has mating potential
+    // K+N vs K+N, no mating potential
     if (
         whiteKnightCount == 1 && blackKnightCount == 1 &&
         whiteBishopCount == 0 && blackBishopCount == 0
@@ -433,8 +422,7 @@ bool Board::hasInsufficientMinors() const noexcept {
         return true;
     }
 
-    // K+B* vs K+B*, all the bishops on both sides on the same color squares
-    // e.g. white has 2 light bishops, black has 1 light bishop - still a draw
+    // K+B* vs K+B*, every bishop on the same color
     if (
         whiteKnightCount == 0 && blackKnightCount == 0 &&
         whiteBishopCount >= 1 && blackBishopCount >= 1

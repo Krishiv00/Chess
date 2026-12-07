@@ -3,64 +3,61 @@
 #include <algorithm>
 #include <cstdlib>
 
+static constexpr inline const float Pi = 3.14159265f;
 
-namespace {
-    constexpr float Pi = 3.14159265f;
+static int SegmentsFor(float radius) {
+    return std::clamp(static_cast<int>(radius * 0.5f) + 3, 4, 12);
+}
 
-    int SegmentsFor(float radius) {
-        return std::clamp(static_cast<int>(radius * 0.5f) + 3, 4, 12);
-    }
+static const std::vector<sf::Vector2f>& ArcTable(int segments) {
+    static std::vector<sf::Vector2f> tables[13];
 
-    const std::vector<sf::Vector2f>& ArcTable(int segments) {
-        static std::vector<sf::Vector2f> tables[13];
+    std::vector<sf::Vector2f>& table = tables[segments];
 
-        std::vector<sf::Vector2f>& table = tables[segments];
-
-        if (table.empty()) {
-            for (int i = 0; i <= segments; ++i) {
-                const float rad = 90.f * static_cast<float>(i) / static_cast<float>(segments) * Pi / 180.f;
-                table.emplace_back(std::cos(rad), std::sin(rad));
-            }
-        }
-
-        return table;
-    }
-
-    void AppendRoundedPath(
-        std::vector<sf::Vector2f>& path, sf::Vector2f position, sf::Vector2f size, float radius, int segments
-    ) {
-        const sf::Vector2f centers[] = {
-            {position.x + size.x - radius, position.y + radius},
-            {position.x + size.x - radius, position.y + size.y - radius},
-            {position.x + radius, position.y + size.y - radius},
-            {position.x + radius, position.y + radius}
-        };
-
-        const std::vector<sf::Vector2f>& arc = ArcTable(segments);
-
-        for (int corner = 0; corner < 4; ++corner) {
-            for (const sf::Vector2f& unit : arc) {
-                const sf::Vector2f direction = corner == 0 ? sf::Vector2f(unit.y, -unit.x)
-                    : corner == 1 ? sf::Vector2f(unit.x, unit.y)
-                    : corner == 2 ? sf::Vector2f(-unit.y, unit.x)
-                    : sf::Vector2f(-unit.x, -unit.y);
-
-                path.emplace_back(centers[corner].x + direction.x * radius, centers[corner].y + direction.y * radius);
-            }
+    if (table.empty()) {
+        for (int i = 0; i <= segments; ++i) {
+            const float rad = 90.f * static_cast<float>(i) / static_cast<float>(segments) * Pi / 180.f;
+            table.emplace_back(std::cos(rad), std::sin(rad));
         }
     }
 
-    std::vector<sf::Vector2f>& Path() {
-        static thread_local std::vector<sf::Vector2f> path;
-        path.clear();
-        return path;
-    }
+    return table;
+}
 
-    std::vector<sf::Vertex>& Vertices() {
-        static thread_local std::vector<sf::Vertex> vertices;
-        vertices.clear();
-        return vertices;
+static void AppendRoundedPath(
+    std::vector<sf::Vector2f>& path, sf::Vector2f position, sf::Vector2f size, float radius, int segments
+) {
+    const sf::Vector2f centers[] = {
+        {position.x + size.x - radius, position.y + radius},
+        {position.x + size.x - radius, position.y + size.y - radius},
+        {position.x + radius, position.y + size.y - radius},
+        {position.x + radius, position.y + radius}
+    };
+
+    const std::vector<sf::Vector2f>& arc = ArcTable(segments);
+
+    for (int corner = 0; corner < 4; ++corner) {
+        for (const sf::Vector2f& unit : arc) {
+            const sf::Vector2f direction = corner == 0 ? sf::Vector2f(unit.y, -unit.x)
+                : corner == 1 ? sf::Vector2f(unit.x, unit.y)
+                : corner == 2 ? sf::Vector2f(-unit.y, unit.x)
+                : sf::Vector2f(-unit.x, -unit.y);
+
+            path.emplace_back(centers[corner].x + direction.x * radius, centers[corner].y + direction.y * radius);
+        }
     }
+}
+
+static std::vector<sf::Vector2f>& Path() {
+    static thread_local std::vector<sf::Vector2f> path;
+    path.clear();
+    return path;
+}
+
+static std::vector<sf::Vertex>& Vertices() {
+    static thread_local std::vector<sf::Vertex> vertices;
+    vertices.clear();
+    return vertices;
 }
 
 void Utils::RenderQuad(sf::RenderTarget& target, sf::Color color, sf::Vector2f position, sf::Vector2f size) {
@@ -259,7 +256,7 @@ void ParticleSystem::Render(
         }
 
         return points;
-    }();
+        }();
 
     std::vector<sf::Vertex>& vertices = Vertices();
     vertices.reserve(m_Particles.size() * CircleSegments * 3);
@@ -270,7 +267,7 @@ void ParticleSystem::Render(
         const float alpha = std::clamp(p.Life, 0.f, 1.f);
 
         sf::Color col = colors[p.ColorIndex];
-        col.a = static_cast<std::uint8_t>(255.f * alpha * fade);
+        col.a = static_cast<uint8_t>(255.f * alpha * fade);
 
         const float half = p.Size * 0.5f;
 

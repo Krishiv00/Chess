@@ -13,63 +13,61 @@
 
 #pragma region Piece sets
 
-namespace {
-    // unanswered draw offers lapse after this long
-    constexpr float DrawOfferDuration = 10.f;
+// draw offers lapse after this long
+static constexpr inline const float DrawOfferDuration = 10.f;
 
-    std::string FormatMaterial(int difference) {
-        return difference == 0 ? std::string() : (difference > 0 ? "+" : "") + std::to_string(difference);
+static std::string FormatMaterial(int difference) {
+    return difference == 0 ? std::string() : (difference > 0 ? "+" : "") + std::to_string(difference);
+}
+
+// "neo-wood" -> "Neo Wood"
+static std::string DisplayName(const std::string& id) {
+    std::string name = id;
+    bool wordStart = true;
+
+    for (char& c : name) {
+        if (c == '-' || c == '_') c = ' ';
+
+        if (wordStart && std::isalpha(static_cast<unsigned char>(c))) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+
+        wordStart = c == ' ';
     }
 
-    // "neo-wood" -> "Neo Wood"
-    std::string DisplayName(const std::string& id) {
-        std::string name = id;
-        bool wordStart = true;
+    return name;
+}
 
-        for (char& c : name) {
-            if (c == '-' || c == '_') c = ' ';
+static const char* ColorName(Chess::PieceColor color) {
+    return color == Chess::PieceColor::White ? "White" : "Black";
+}
 
-            if (wordStart && std::isalpha(static_cast<unsigned char>(c))) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+struct Outcome {
+    BannerTone Tone{BannerTone::Neutral};
+    std::string Title;
+    std::string Subtitle;
+};
 
-            wordStart = c == ' ';
-        }
+static Outcome DescribeResult(const Game& game, std::optional<Chess::PieceColor> viewer) {
+    const std::optional<Chess::PieceColor> winner = game.Winner();
 
-        return name;
+    std::string reason;
+
+    switch (game.Result()) {
+    case GameResult::Checkmate: reason = "By checkmate"; break;
+    case GameResult::Stalemate: reason = "Stalemate"; break;
+    case GameResult::DrawFiftyMove: reason = "Fifty-move rule"; break;
+    case GameResult::DrawRepetition: reason = "Threefold repetition"; break;
+    case GameResult::DrawInsufficient: reason = "Insufficient material"; break;
+    case GameResult::DrawAgreement: reason = "Draw by agreement"; break;
+    case GameResult::Resignation: reason = winner && viewer ? (*winner == *viewer ? "Opponent resigned" : "You resigned") : "By resignation"; break;
+    case GameResult::Abandoned: reason = "Opponent left the game"; break;
+    default: return {};
     }
 
-    const char* ColorName(Chess::PieceColor color) {
-        return color == Chess::PieceColor::White ? "White" : "Black";
-    }
+    if (!winner) return {BannerTone::Draw, "DRAW", reason};
 
-    struct Outcome {
-        BannerTone Tone{BannerTone::Neutral};
-        std::string Title;
-        std::string Subtitle;
-    };
+    if (!viewer) return {BannerTone::Neutral, std::string(ColorName(*winner)) + " WINS", reason};
 
-    Outcome DescribeResult(const Game& game, std::optional<Chess::PieceColor> viewer) {
-        const std::optional<Chess::PieceColor> winner = game.Winner();
-
-        std::string reason;
-
-        switch (game.Result()) {
-        case GameResult::Checkmate: reason = "By checkmate"; break;
-        case GameResult::Stalemate: reason = "Stalemate"; break;
-        case GameResult::DrawFiftyMove: reason = "Fifty-move rule"; break;
-        case GameResult::DrawRepetition: reason = "Threefold repetition"; break;
-        case GameResult::DrawInsufficient: reason = "Insufficient material"; break;
-        case GameResult::DrawAgreement: reason = "Draw by agreement"; break;
-        case GameResult::Resignation: reason = winner && viewer ? (*winner == *viewer ? "Opponent resigned" : "You resigned") : "By resignation"; break;
-        case GameResult::Abandoned: reason = "Opponent left the game"; break;
-        default: return {};
-        }
-
-        if (!winner) return {BannerTone::Draw, "DRAW", reason};
-
-        if (!viewer) return {BannerTone::Neutral, std::string(ColorName(*winner)) + " WINS", reason};
-
-        return *winner == *viewer ? Outcome{BannerTone::Win, "YOU WIN", reason} : Outcome{BannerTone::Loss, "YOU LOSE", reason};
-    }
+    return *winner == *viewer ? Outcome{BannerTone::Win, "YOU WIN", reason} : Outcome{BannerTone::Loss, "YOU LOSE", reason};
 }
 
 void PieceSets::Scan(const std::filesystem::path& directory) {
@@ -172,7 +170,7 @@ namespace Panel {
 
             painter.Round(avatar, m_Data.AvatarFill, m_Ctx.Px(6.f));
 
-            // the side to move gets an accent ring around the avatar
+            // side to move gets an accent ring on the avatar
             if (m_Data.Turn) {
                 const float outset = m_Ctx.Px(3.f);
                 const sf::FloatRect ring({avatar.position.x - outset, avatar.position.y - outset}, {avatar.size.x + 2.f * outset, avatar.size.y + 2.f * outset});
@@ -205,7 +203,7 @@ namespace Panel {
                 m_Ctx.FontPx(12.f), pal.TextDim
             );
 
-            // no clocks yet, the slot keeps the layout ready for them
+            // no clocks yet, slot keeps the layout ready
             const sf::FloatRect clock({x + m_Rect.size.x - clockWidth, y + (h - m_Ctx.Px(36.f)) * 0.5f}, {clockWidth, m_Ctx.Px(36.f)});
 
             painter.Round(clock, pal.Inset, m_Ctx.Px(6.f));
@@ -219,8 +217,8 @@ namespace Panel {
         private:
             const Game& m_Game;
 
-            static constexpr float RowHeight = 28.f;
-            static constexpr float NumberWidth = 34.f;
+            static constexpr inline const float RowHeight = 28.f;
+            static constexpr inline const float NumberWidth = 34.f;
 
             [[nodiscard]]
             int rowCount() const {
@@ -245,7 +243,7 @@ namespace Panel {
                 const float cellWidth = (m_Rect.size.x - numberWidth) * 0.5f;
                 const unsigned int size = m_Ctx.FontPx(14.f);
 
-                // only the rows inside the visible area are touched, however long the game gets
+                // only visible rows are touched
                 const sf::FloatRect& visible = painter.VisibleRect();
                 const int rows = rowCount();
                 const int firstRow = std::max(0, static_cast<int>(std::floor((visible.position.y - m_Rect.position.y) / rowHeight)));
@@ -413,7 +411,7 @@ bool Application::LoadResources(const std::filesystem::path& root) {
     m_BoardView.OnMove = [this](Chess::Move move, bool animate) {
         applyMove(move, animate);
 
-        // moves made while inspecting are only for looking around
+        // moves made while inspecting are throwaway
         if (online() && !m_Game.Inspecting()) m_Net.Send(Net::EventType::Move, Chess::Notation::ToUci(move));
         };
     m_BoardView.OnIllegalMove = [this]() { m_Sfx.Play(Sfx::Illegal); };
@@ -423,7 +421,7 @@ bool Application::LoadResources(const std::filesystem::path& root) {
     layout();
 
     applyEngineConfig();
-    // every launch starts a local game, other modes are started on purpose
+    // always starts local, other modes on purpose
     (void)startNewGame(GameMode::Local, false, "", false);
 
     if (m_FirstRun) openWelcome();
@@ -455,7 +453,7 @@ void Application::layout() {
     m_EvalBarRect = sf::FloatRect({0.f, 0.f}, {evalWidth, height});
     m_BoardView.SetGeometry({evalWidth, 0.f}, height / Chess::Ranks);
 
-    // the panel takes whatever the board leaves, so hiding the eval bar widens it
+    // panel takes what the board leaves, hiding the eval bar widens it
     m_PanelRect = sf::FloatRect({evalWidth + height, 0.f}, {std::max(0.f, width - evalWidth - height), height});
 
     if (m_Panel) m_Panel->SetRect(m_PanelRect);
@@ -506,7 +504,7 @@ void Application::applyEngineConfig() {
     m_ConfigDirty = false;
 }
 
-// Hash and thread changes rebuild engine tables, so holding a stepper waits until it settles
+// hash / thread changes rebuild engine tables, wait until the stepper settles
 void Application::scheduleEngineConfig() {
     m_ConfigDirty = true;
     m_ConfigTimer = 0.4f;
@@ -590,8 +588,8 @@ void Application::applyMove(Chess::Move move, bool animate) {
     const bool selfMove = (mover == Chess::PieceColor::White) != m_BoardView.Flipped();
 
     if (m_Game.Board().IsUnderCheck()) m_Sfx.Play(Sfx::Check);
-    else if (Chess::isCastle(move.Flag)) m_Sfx.Play(Sfx::SpecialMove);
-    else if (Chess::isPromotion(move.Flag)) m_Sfx.Play(Sfx::Promotion);
+    else if (Chess::IsCastle(move.Flag)) m_Sfx.Play(Sfx::SpecialMove);
+    else if (Chess::IsPromotion(move.Flag)) m_Sfx.Play(Sfx::Promotion);
     else if (Chess::HasFlag(move.Flag, Chess::MoveFlag::Capture) || Chess::HasFlag(move.Flag, Chess::MoveFlag::EnPassant)) m_Sfx.Play(Sfx::Capture);
     else m_Sfx.Play(selfMove ? Sfx::MoveSelf : Sfx::MoveOpponent);
 
@@ -599,7 +597,7 @@ void Application::applyMove(Chess::Move move, bool animate) {
     afterPositionChanged();
 }
 
-// Decides what the engine does next, called whenever the position or the rules around it changed
+// decides what the engine does next, call when position or rules change
 void Application::afterPositionChanged() {
     if (m_Game.Over() || m_Game.Inspecting() || m_Mode != GameMode::Engine) return;
 
@@ -669,7 +667,7 @@ void Application::offerDraw() {
         return;
     }
 
-    // the engine only takes a draw when the position is about equal or losing for it
+    // engine accepts a draw only if equal or losing
     constexpr float DrawMargin = 0.05f;
 
     const float engineScore = engineColor() == Chess::PieceColor::White ? m_EvalBar.GetEval() : (1.f - m_EvalBar.GetEval());
@@ -708,7 +706,7 @@ void Application::concludeIfOver() {
 
     if (m_Game.Inspecting()) return;
 
-    // confetti for a win in a game with a side of mine, and for either side's win when both are played here
+    // confetti when my side wins, or either side if both are local
     const std::optional<Chess::PieceColor> winner = m_Game.Winner();
     const bool celebrate = winner && (m_Mode == GameMode::Local || *winner == m_PlayerColor);
 
@@ -716,7 +714,7 @@ void Application::concludeIfOver() {
     m_BoardView.ShowGameOver(outcome.Tone, outcome.Title, outcome.Subtitle, celebrate);
 }
 
-// Wraps up a game that ended without a move, resigning or an accepted draw
+// ends a game that ended without a move: resign or accepted draw
 void Application::endGame() {
     m_Engine.Reset();
     updateEvaluation();
@@ -1051,7 +1049,7 @@ void Application::buildPanel() {
 
     m_Panel->AddFlex<Spacer>().ShowIf([this]() { return !m_Settings.ShowMoveList; });
 
-    // shows a draw offer that needs an answer, or a short message such as a declined draw
+    // draw offer needing an answer, or a short message like a declined draw
     Column& banner = m_Panel->Add<Column>(10.f, 12.f, 12.f);
     banner.Background(m_Ctx.Pal.WarningBackground, m_Ctx.Pal.Warning, 8.f);
     banner.ShowIf([this]() { return m_Game.DrawOfferedBy().has_value() || m_Rematch != Rematch::None || m_MessageTimer > 0.f || (online() && m_Net.Reconnecting()); });
@@ -1089,7 +1087,7 @@ void Application::buildPanel() {
         notify("Draw declined");
     });
 
-    // time left on an offer that needs an answer
+    // time left on an offer
     banner.Add<Countdown>([this]() {
         return std::clamp((m_Rematch != Rematch::None ? m_RematchTimer : m_DrawOfferTimer) / m_OfferTotal, 0.f, 1.f);
     }).ShowIf([this]() { return m_Rematch != Rematch::None || m_Game.DrawOfferedBy().has_value(); });
@@ -1228,7 +1226,7 @@ void Application::closeDialog() {
     if (m_Dialog) m_Dialog->Close();
 }
 
-// Dialogs are only destroyed here, never from inside one of their own callbacks
+// dialogs only get destroyed here, never inside their own callbacks
 void Application::reapDialogs() {
     if (m_Dialog && m_Dialog->Closed()) {
         if (m_Dialog.get() == m_WaitDialog) {
@@ -1267,7 +1265,7 @@ void Application::Update(float deltaTime, sf::Vector2i mousePosition) {
             } else if (!online()) {
                 applyMove(result->Move, true);
             } else if (!m_Game.Inspecting() && m_Net.Connected() && m_Game.SideToMove() == m_PlayerColor) {
-                // a best move in an online game is a move of mine, so the opponent needs it too
+                // online: my best move has to reach the opponent too
                 applyMove(result->Move, true);
                 m_Net.Send(Net::EventType::Move, Chess::Notation::ToUci(result->Move));
             }
@@ -1302,7 +1300,7 @@ void Application::Update(float deltaTime, sf::Vector2i mousePosition) {
 
     const sf::Vector2f mouse(mousePosition);
 
-    // widgets come and go (draw offers, the move list), so the panel is laid out again every frame
+    // widgets come and go, relayout the panel every frame
     syncPanel();
     m_Panel->SetRect(m_PanelRect);
     m_Panel->Update(deltaTime, m_Dialog ? UI::NoMouse : mouse);
@@ -1337,7 +1335,6 @@ bool Application::HandleKeyPressed(sf::Keyboard::Scancode key, bool control) {
         reapDialogs();
         return true;
     }
-
 
     return key != sf::Keyboard::Scancode::Escape;
 }

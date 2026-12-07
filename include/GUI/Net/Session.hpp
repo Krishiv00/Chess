@@ -9,10 +9,10 @@
 #include "SFML/Network.hpp"
 
 namespace Net {
-    constexpr unsigned short DiscoveryPort = 47821;
-    constexpr int ProtocolVersion = 1;
-    inline constexpr const char* RelayUrl = "https://chess-relay-5fjx.onrender.com/";
-    constexpr std::size_t CodeLength = 6;
+    constexpr inline const unsigned short DiscoveryPort = 47821;
+    constexpr inline const int ProtocolVersion = 1;
+    constexpr inline const char* RelayUrl = "https://chess-relay-5fjx.onrender.com/";
+    constexpr inline const std::size_t CodeLength = 6;
 
     [[nodiscard]]
     std::string GenerateCode();
@@ -54,8 +54,12 @@ namespace Net {
         std::shared_ptr<State> m_State;
 
     public:
-        enum class Mode : uint8_t { Host, Join };
-        enum class Phase : uint8_t { Connecting, Waiting, Paired, Dead };
+        enum class Mode : uint8_t {
+            Host, Join
+        };
+        enum class Phase : uint8_t {
+            Connecting, Waiting, Paired, Dead
+        };
 
         RelayLink(const std::string& url, Mode mode, const std::string& code, const std::string& owner);
         ~RelayLink();
@@ -140,11 +144,13 @@ namespace Net {
             Idle, Hosting, Joining, Connected, Reconnecting, Closed
         };
 
-        enum class Link : uint8_t { Connecting, Connected, Error };
+        enum class Link : uint8_t {
+            Connecting, Connected, Error
+        };
 
         struct Config {
             std::string Name;
-            std::string Relay; // empty for local network only
+            std::string Relay; // empty = local network only
         };
 
     private:
@@ -181,14 +187,14 @@ namespace Net {
         std::deque<Event> m_Events;
         float m_Elapsed{0.f};
 
-        // Connected
+        // connected
         LineSocket m_Peer;
         float m_SincePing{0.f};
         float m_SinceReceive{0.f};
         bool m_ViaRelay{false};
         bool m_IsHost{false};
 
-        // Getting a dropped connection back
+        // reconnecting
         std::string m_Token;
         bool m_Resumable{false};
         bool m_Resuming{false};
@@ -196,20 +202,20 @@ namespace Net {
         float m_ResumeLeft{0.f};
         float m_ResumeHandshake{0.f};
 
-        // Hosting
+        // hosting
         sf::TcpListener m_Listener;
         sf::UdpSocket m_Udp;
         bool m_UdpBound{false};
         std::vector<Pending> m_Pending;
 
-        // Relay (both roles)
+        // relay, both roles
         std::shared_ptr<RelayLink> m_Relay;
         std::string m_RelayOwner;
         bool m_RelayEnabled{false};
         bool m_RelayReached{false};
         float m_RelayTimer{0.f};
 
-        // Joining on the local network
+        // joining on lan
         Connector m_LanConnector;
         LineSocket m_Lan;
         std::vector<sf::IpAddress> m_FindTargets;

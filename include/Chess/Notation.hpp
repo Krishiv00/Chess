@@ -14,7 +14,7 @@ namespace Chess::Notation {
     [[nodiscard]]
     std::optional<Placement> ParseFen(std::string_view text);
 
-    // whether the position is possible in a real game
+    // can this happen in a real game
     [[nodiscard]]
     bool IsPlausible(const Placement& placement);
 
@@ -51,7 +51,7 @@ namespace Chess::Notation {
     [[nodiscard]]
     std::string ToPgn(const PgnGame& game);
 
-    // "1-0", "0-1", "1/2-1/2" or "*" for a game that is still going
+    // 1-0, 0-1, 1/2-1/2 or * if ongoing
     [[nodiscard]]
     std::string PgnResult(bool over, std::optional<PieceColor> winner);
 

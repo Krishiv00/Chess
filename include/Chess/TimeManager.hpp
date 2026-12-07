@@ -5,8 +5,8 @@
 #include "Chess/Board.hpp"
 
 namespace Chess {
-    inline constexpr int DefaultMoveOverhead = 10; // ms
-    inline constexpr int DefaultMinimumThinkingTime = 30; // ms
+    constexpr inline const int DefaultMoveOverhead = 10; // ms
+    constexpr inline const int DefaultMinimumThinkingTime = 30; // ms
 
     struct TimeControl {
         int Wtime{-1};
@@ -28,22 +28,16 @@ namespace Chess {
     };
 
     struct IterationResult {
-        int Depth;
-
         int64_t ElapsedMs;
-        Move BestMove;
 
+        int Depth;
         int Score;
         float RootEffort;
+
+        Move BestMove;
     };
 
     class SoftLimit {
-    public:
-        explicit SoftLimit(int softMs) noexcept : m_SoftMs(softMs) {}
-
-        [[nodiscard]]
-        bool ShouldStop(const IterationResult& result) noexcept;
-
     private:
         int m_SoftMs;
 
@@ -54,6 +48,12 @@ namespace Chess {
 
         int64_t m_LastElapsedMs{0};
         int64_t m_LastIterationMs{0};
+
+    public:
+        explicit SoftLimit(int softMs) noexcept : m_SoftMs(softMs) {}
+
+        [[nodiscard]]
+        bool ShouldStop(const IterationResult& result) noexcept;
     };
 
     namespace TimeManager {

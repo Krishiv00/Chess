@@ -1,51 +1,49 @@
-#include "GUI/Application.hpp"
-
 #include <cstdio>
 
-namespace {
-    UI::StepFunction ScaledStep(int base) {
-        return [base](int value, bool up) {
-            const int probe = up ? value : value - 1;
+#include "GUI/Application.hpp"
 
-            int step = base;
-            for (int tier = probe / (20 * base); tier >= 1; tier /= 10) step *= 5;
+static UI::StepFunction ScaledStep(int base) {
+    return [base](int value, bool up) {
+        const int probe = up ? value : value - 1;
 
-            return up ? value + step : value - step;
-            };
-    }
+        int step = base;
+        for (int tier = probe / (20 * base); tier >= 1; tier /= 10) step *= 5;
 
-    std::string FormatTime(int ms) {
-        if (ms < 1000) return std::to_string(ms) + " ms";
+        return up ? value + step : value - step;
+        };
+}
 
-        char buffer[32];
-        std::snprintf(buffer, sizeof(buffer), "%.2f", static_cast<double>(ms) / 1000.0);
+static std::string FormatTime(int ms) {
+    if (ms < 1000) return std::to_string(ms) + " ms";
 
-        std::string seconds = buffer;
-        while (seconds.back() == '0') seconds.pop_back();
-        if (seconds.back() == '.') seconds.pop_back();
+    char buffer[32];
+    std::snprintf(buffer, sizeof(buffer), "%.2f", static_cast<double>(ms) / 1000.0);
 
-        return seconds + " s";
-    }
+    std::string seconds = buffer;
+    while (seconds.back() == '0') seconds.pop_back();
+    if (seconds.back() == '.') seconds.pop_back();
 
-    int HashStep(int value, bool up) {
-        return up ? value * 2 : value / 2;
-    }
+    return seconds + " s";
+}
 
-    std::string FormatHash(int mb) {
-        return mb >= 1024 && mb % 1024 == 0 ? std::to_string(mb / 1024) + " GB" : std::to_string(mb) + " MB";
-    }
+static int HashStep(int value, bool up) {
+    return up ? value * 2 : value / 2;
+}
 
-    int PlusMinusOne(int value, bool up) {
-        return up ? value + 1 : value - 1;
-    }
+static std::string FormatHash(int mb) {
+    return mb >= 1024 && mb % 1024 == 0 ? std::to_string(mb / 1024) + " GB" : std::to_string(mb) + " MB";
+}
 
-    int PlusMinusTen(int value, bool up) {
-        return up ? value + 10 : value - 10;
-    }
+static int PlusMinusOne(int value, bool up) {
+    return up ? value + 1 : value - 1;
+}
 
-    std::string Plain(int value) {
-        return std::to_string(value);
-    }
+static int PlusMinusTen(int value, bool up) {
+    return up ? value + 10 : value - 10;
+}
+
+static std::string Plain(int value) {
+    return std::to_string(value);
 }
 
 void Application::openMenu() {
@@ -61,17 +59,12 @@ void Application::openMenu() {
         return addRow(page, title, description, std::make_unique<Toggle>(m_Ctx, value, std::move(onChange)));
         };
 
-    const auto makeButton = [this](const std::string& label, std::function<void()> onClick) {
-        auto button = std::make_unique<Button>(m_Ctx, label, ButtonKind::Standard, std::nullopt, std::move(onClick));
-        button->Width(120.f);
-        return button;
-        };
-
     const auto makeChoices = [this](std::vector<Choice> choices, std::function<int()> get, std::function<void(int)> set) {
         return std::make_unique<ChoiceBar>(m_Ctx, std::move(choices), std::move(get), std::move(set), 200.f);
         };
 
-    /* Engine */ {
+    // engine
+    {
         auto page = std::make_unique<Column>(m_Ctx);
 
         addRow(*page, "Search limit", "Think for a set time or to a set depth", makeChoices(
@@ -112,7 +105,8 @@ void Application::openMenu() {
         tabs->AddPage("Engine", std::move(page));
     }
 
-    /* Display */ {
+    // display
+    {
         auto page = std::make_unique<Column>(m_Ctx, 8.f);
 
         const auto addPicker = [&](const std::string& title, TileGrid::Model model) {
@@ -180,7 +174,8 @@ void Application::openMenu() {
         tabs->AddPage("Display", std::move(page));
     }
 
-    /* Sound */ {
+    // sound
+    {
         auto page = std::make_unique<Column>(m_Ctx);
 
         addToggle(*page, "Sound effects", "Play sounds for moves and results", m_Settings.SoundEnabled, [this]() { applySound(); });
@@ -193,7 +188,8 @@ void Application::openMenu() {
         tabs->AddPage("Sound", std::move(page));
     }
 
-    /* Online */ {
+    // online
+    {
         auto page = std::make_unique<Column>(m_Ctx);
 
         const auto makeField = [this](const std::string& placeholder, std::string& setting) {
@@ -267,13 +263,13 @@ void Application::openNewGame() {
 
     if (!m_JoinCode.empty()) codeField.SetValue(Net::FormatCode(m_JoinCode));
 
-    // settings of the room, fixed for the whole game
+    // room settings, fixed for the whole game
     content->Add<Label>("ROOM", 11.5f, Tone::Dim, true).ShowIf(hosting);
 
     content->Add<FormRow>("Evaluation bar", "Shown to both players during the game", std::make_unique<Toggle>(m_Ctx, m_NewGameEval)).ShowIf(hosting);
     content->Add<FormRow>("Use engine", "Turns on Hint and Best Move for both players", std::make_unique<Toggle>(m_Ctx, m_NewGameAssist)).ShowIf(hosting);
 
-    // one position, edited from either place depending on the mode
+    // one position, edited from either place by mode
     content->Add<Label>("STARTING POSITION", 11.5f, Tone::Dim, true).ShowIf(plainPosition);
 
     Row& plain = content->Add<Row>(8.f);
@@ -390,7 +386,7 @@ void Application::openNotation() {
 
     content->Add<Header>("Notation", [this]() { closeDialog(); });
 
-    // a titled box with a copy button, same for both
+    // titled box with a copy button, shared
     const auto addSection = [&](const std::string& title, std::string text, float height) {
         Row& heading = content->Add<Row>(8.f);
         heading.Add<Label>(title, 11.5f, Tone::Dim, true).Middle();

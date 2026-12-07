@@ -7,15 +7,15 @@
 #include "Chess/Board.hpp"
 
 namespace Chess::MoveGen {
-    // generates every lookup table
+    // builds all lookup tables
     void Init();
 
     namespace LUTs {
-        // only diagonal captures, indexed by the color of the pawn
+        // diagonal captures only, by pawn color
         inline uint64_t PawnAttacks[2][64];
         inline uint64_t KnightAttacks[64];
         inline uint64_t KingAttacks[64];
-        // squares strictly between a and b, 0 if not aligned
+        // squares between a and b, 0 if not aligned
         inline uint64_t RayBetween[64][64];
     }
 
@@ -48,19 +48,21 @@ namespace Chess::MoveGen {
         }
     }
 
+    // computes the check mask itself
     void Legal(const Board& board, Move* out, unsigned int& count);
     void Captures(const Board& board, Move* out, unsigned int& count);
 
+    // takes a check mask you already have
     void Legal(const Board& board, uint64_t checkMask, Move* out, unsigned int& count);
     void Captures(const Board& board, uint64_t checkMask, Move* out, unsigned int& count);
 
     void QueenPromotions(const Board& board, uint64_t checkMask, Move* out, unsigned int& count);
 
-    // ~0 = not in check, 0 = double check, otherwise the squares that capture or block the single checker
+    // ~0 no check, 0 double check, else squares that capture or block the checker
     [[nodiscard]]
     uint64_t CheckMask(const Board& board);
 
-    // pieces giving check to the side to move
+    // checkers of the side to move
     [[nodiscard]]
     uint64_t Checkers(const Board& board);
 
@@ -70,7 +72,7 @@ namespace Chess::MoveGen {
     [[nodiscard]]
     uint64_t Perft(const Board& board, int depth);
 
-    // leaf count below every root move
+    // leaf count per root move
     [[nodiscard]]
     std::vector<std::pair<Move, uint64_t>> Divide(const Board& board, int depth);
 }

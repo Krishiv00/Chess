@@ -1,7 +1,7 @@
 #pragma once
 
-#include <cstdint>
 #include <cstddef>
+#include <cstdint>
 
 #if defined(_MSC_VER)
 #include <intrin.h>
@@ -35,6 +35,9 @@ namespace Chess {
         CastleKingSide = 5 << 4,
         CastleQueenSide = 6 << 4,
     };
+
+    // the 3 bits that pick promotion / castle
+    constexpr inline const uint8_t FlagGroupMask = 0b1110000;
 
     enum class PieceType : uint8_t {
         Pawn, Bishop, Knight,
@@ -77,7 +80,7 @@ namespace Chess {
         PieceColor Color : 1;
     };
 
-    constexpr inline bool isPromotion(MoveFlag flag) noexcept;
+    constexpr inline bool IsPromotion(MoveFlag flag) noexcept;
 
     struct Move {
         Move() = default;
@@ -92,10 +95,9 @@ namespace Chess {
         [[nodiscard]]
         inline bool operator==(Move other) const noexcept {
             if (StartingSquare != other.StartingSquare || TargetSquare != other.TargetSquare) return false;
-            if (!isPromotion(Flag) || !isPromotion(other.Flag)) return true;
+            if (!IsPromotion(Flag) || !IsPromotion(other.Flag)) return true;
 
-            constexpr uint8_t GroupMask = 0b1110000;
-            return (static_cast<uint8_t>(Flag) & GroupMask) == (static_cast<uint8_t>(other.Flag) & GroupMask);
+            return (static_cast<uint8_t>(Flag) & FlagGroupMask) == (static_cast<uint8_t>(other.Flag) & FlagGroupMask);
         }
 
         [[nodiscard]]
@@ -148,7 +150,7 @@ namespace Chess {
         return color == PieceColor::White ? PieceColor::Black : PieceColor::White;
     }
 
-    // index into the 12 piece masks: white pieces first, then black
+    // index into the 12 piece masks, white first
     [[nodiscard]]
     constexpr inline int PieceIndex(PieceType type, PieceColor color) noexcept {
         const int pt = static_cast<int>(type);
@@ -167,11 +169,10 @@ namespace Chess {
 
     [[nodiscard]]
         constexpr inline bool HasFlag(MoveFlag value, MoveFlag flag) noexcept {
-        constexpr uint8_t GroupMask = 0b1110000;
         const uint8_t f = static_cast<uint8_t>(flag);
 
-        if (f & GroupMask) {
-            return (static_cast<uint8_t>(value) & GroupMask) == f;
+        if (f & FlagGroupMask) {
+            return (static_cast<uint8_t>(value) & FlagGroupMask) == f;
         }
 
         return static_cast<uint8_t>(value) & f;
@@ -183,9 +184,8 @@ namespace Chess {
     }
 
     [[nodiscard]]
-    constexpr inline bool isPromotion(MoveFlag flag) noexcept {
-        constexpr uint8_t GroupMask = 0b1110000;
-        const uint8_t group = static_cast<uint8_t>(flag) & GroupMask;
+    constexpr inline bool IsPromotion(MoveFlag flag) noexcept {
+        const uint8_t group = static_cast<uint8_t>(flag) & FlagGroupMask;
 
         return (
             group >= static_cast<uint8_t>(MoveFlag::PromoteToKnight) &&
@@ -194,9 +194,8 @@ namespace Chess {
     }
 
     [[nodiscard]]
-    constexpr inline bool isCastle(MoveFlag flag) noexcept {
-        constexpr uint8_t GroupMask = 0b111'0000;
-        const uint8_t group = static_cast<uint8_t>(flag) & GroupMask;
+    constexpr inline bool IsCastle(MoveFlag flag) noexcept {
+        const uint8_t group = static_cast<uint8_t>(flag) & FlagGroupMask;
 
         return (
             group == static_cast<uint8_t>(MoveFlag::CastleKingSide) ||
@@ -214,7 +213,7 @@ namespace Chess {
 
 #pragma region Low Level Helpers
 
-    // maps a 64 bit key onto [0, n) without a division
+    // 64 bit key to [0, n), no division
     [[nodiscard]]
         inline std::size_t FastRange(uint64_t key, std::size_t n) noexcept {
     #if defined(__SIZEOF_INT128__)
@@ -236,9 +235,12 @@ namespace Chess {
     #endif
     }
 
-    // stack buffer that skips construction, for move lists that are filled right away
+    // stack buffer without ctor, for move lists filled right away
     template <typename T, std::size_t N>
     class UninitArray {
+    private:
+        alignas(T) unsigned char m_Storage[sizeof(T) * N];
+
     public:
         UninitArray() noexcept {}
 
@@ -256,8 +258,5 @@ namespace Chess {
         inline operator T* () noexcept {
             return data();
         }
-
-    private:
-        alignas(T) unsigned char m_Storage[sizeof(T) * N];
     };
 }

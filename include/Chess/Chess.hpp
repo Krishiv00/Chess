@@ -1,9 +1,9 @@
 #pragma once
 
-#include "Chess/Shared.hpp"
 #include "Chess/Board.hpp"
 #include "Chess/Notation.hpp"
 #include "Chess/Search.hpp"
+#include "Chess/Shared.hpp"
 #include "Chess/TimeManager.hpp"
 
 namespace Chess {

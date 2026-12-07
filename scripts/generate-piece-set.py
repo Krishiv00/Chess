@@ -1,4 +1,5 @@
 from pathlib import Path
+from typing import Optional
 import argparse
 import io
 
@@ -35,7 +36,7 @@ def render_piece(path: Path, size: int) -> Image.Image:
         return source.convert("RGBA")
 
 
-def get_set_extension(folder: Path) -> str | None:
+def get_set_extension(folder: Path) -> Optional[str]:
     for extension in (".svg", ".png"):
         if all(
             (folder / f"{color}{piece}{extension}").is_file()

@@ -1,10 +1,10 @@
 #include "GUI/Settings.hpp"
 
 #include <algorithm>
-#include <cstdint>
-#include <thread>
 #include <charconv>
+#include <cstdint>
 #include <fstream>
+#include <thread>
 #include <type_traits>
 #include <unordered_map>
 
@@ -17,53 +17,51 @@
 #include <unistd.h>
 #endif
 
-namespace {
-    template <class Self, class Visitor>
-    void VisitFields(Self& s, Visitor&& visit) {
-        visit("LimitByDepth", s.LimitByDepth);
-        visit("ThinkTimeMs", s.ThinkTimeMs);
-        visit("SearchDepth", s.SearchDepth);
-        visit("EvalTimeMs", s.EvalTimeMs);
-        visit("OwnBook", s.OwnBook);
-        visit("Ponder", s.Ponder);
-        visit("CatchAll", s.CatchAll);
-        visit("HashMB", s.HashMB);
-        visit("Threads", s.Threads);
-        visit("Theme", s.Theme);
-        visit("PieceSet", s.PieceSet);
-        visit("ShowEvalBar", s.ShowEvalBar);
-        visit("ShowMoveList", s.ShowMoveList);
-        visit("ShowCoordinates", s.ShowCoordinates);
-        visit("SoundEnabled", s.SoundEnabled);
-        visit("Volume", s.Volume);
-        visit("PlayerName", s.PlayerName);
-        visit("WindowWidth", s.WindowWidth);
-        visit("WindowHeight", s.WindowHeight);
-        visit("WindowMaximized", s.WindowMaximized);
+template <class Self, class Visitor>
+static void VisitFields(Self& s, Visitor&& visit) {
+    visit("LimitByDepth", s.LimitByDepth);
+    visit("ThinkTimeMs", s.ThinkTimeMs);
+    visit("SearchDepth", s.SearchDepth);
+    visit("EvalTimeMs", s.EvalTimeMs);
+    visit("OwnBook", s.OwnBook);
+    visit("Ponder", s.Ponder);
+    visit("CatchAll", s.CatchAll);
+    visit("HashMB", s.HashMB);
+    visit("Threads", s.Threads);
+    visit("Theme", s.Theme);
+    visit("PieceSet", s.PieceSet);
+    visit("ShowEvalBar", s.ShowEvalBar);
+    visit("ShowMoveList", s.ShowMoveList);
+    visit("ShowCoordinates", s.ShowCoordinates);
+    visit("SoundEnabled", s.SoundEnabled);
+    visit("Volume", s.Volume);
+    visit("PlayerName", s.PlayerName);
+    visit("WindowWidth", s.WindowWidth);
+    visit("WindowHeight", s.WindowHeight);
+    visit("WindowMaximized", s.WindowMaximized);
+}
+
+template <class T>
+static void FromText(const std::string& text, T& value) {
+    if constexpr (std::is_same_v<T, std::string>) {
+        value = text;
+    } else if constexpr (std::is_same_v<T, bool>) {
+        if (text == "1" || text == "0") value = text == "1";
+    } else {
+        using Integer = std::conditional_t<std::is_enum_v<T>, int, T>;
+
+        Integer parsed{};
+        const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), parsed);
+
+        if (error == std::errc() && end == text.data() + text.size()) value = static_cast<T>(parsed);
     }
+}
 
-    template <class T>
-    void FromText(const std::string& text, T& value) {
-        if constexpr (std::is_same_v<T, std::string>) {
-            value = text;
-        } else if constexpr (std::is_same_v<T, bool>) {
-            if (text == "1" || text == "0") value = text == "1";
-        } else {
-            using Integer = std::conditional_t<std::is_enum_v<T>, int, T>;
-
-            Integer parsed{};
-            const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), parsed);
-
-            if (error == std::errc() && end == text.data() + text.size()) value = static_cast<T>(parsed);
-        }
-    }
-
-    template <class T>
-    std::string ToText(const T& value) {
-        if constexpr (std::is_same_v<T, std::string>) return value;
-        else if constexpr (std::is_same_v<T, bool>) return value ? "1" : "0";
-        else return std::to_string(static_cast<int>(value));
-    }
+template <class T>
+static std::string ToText(const T& value) {
+    if constexpr (std::is_same_v<T, std::string>) return value;
+    else if constexpr (std::is_same_v<T, bool>) return value ? "1" : "0";
+    else return std::to_string(static_cast<int>(value));
 }
 
 void Settings::Load(const std::filesystem::path& path) {
@@ -131,25 +129,23 @@ void Settings::clamp() {
 
 #pragma region Platform
 
-namespace {
-    std::uint64_t PhysicalMemoryMB() noexcept {
-    #if defined(_WIN32)
-        MEMORYSTATUSEX status{};
-        status.dwLength = sizeof(status);
-        if (GlobalMemoryStatusEx(&status)) return status.ullTotalPhys / (1024ull * 1024ull);
-    #elif defined(__APPLE__)
-        std::uint64_t bytes = 0;
-        std::size_t size = sizeof(bytes);
-        if (sysctlbyname("hw.memsize", &bytes, &size, nullptr, 0) == 0) return bytes / (1024ull * 1024ull);
-    #else
-        const long pages = sysconf(_SC_PHYS_PAGES);
-        const long pageSize = sysconf(_SC_PAGE_SIZE);
-        if (pages > 0 && pageSize > 0) {
-            return static_cast<std::uint64_t>(pages) * static_cast<std::uint64_t>(pageSize) / (1024ull * 1024ull);
-        }
-    #endif
-        return 2048;
+static uint64_t PhysicalMemoryMB() noexcept {
+#if defined(_WIN32)
+    MEMORYSTATUSEX status{};
+    status.dwLength = sizeof(status);
+    if (GlobalMemoryStatusEx(&status)) return status.ullTotalPhys / (1024ull * 1024ull);
+#elif defined(__APPLE__)
+    uint64_t bytes = 0;
+    std::size_t size = sizeof(bytes);
+    if (sysctlbyname("hw.memsize", &bytes, &size, nullptr, 0) == 0) return bytes / (1024ull * 1024ull);
+#else
+    const long pages = sysconf(_SC_PHYS_PAGES);
+    const long pageSize = sysconf(_SC_PAGE_SIZE);
+    if (pages > 0 && pageSize > 0) {
+        return static_cast<uint64_t>(pages) * static_cast<uint64_t>(pageSize) / (1024ull * 1024ull);
     }
+#endif
+    return 2048;
 }
 
 unsigned int Platform::TotalThreads() noexcept {
@@ -161,5 +157,5 @@ unsigned int Platform::DefaultThreads() noexcept {
 }
 
 unsigned int Platform::MaxHashMB() noexcept {
-    return static_cast<unsigned int>(std::clamp<std::uint64_t>(PhysicalMemoryMB() / 2, 16, Limits::HashMaxMB));
+    return static_cast<unsigned int>(std::clamp<uint64_t>(PhysicalMemoryMB() / 2, 16, Limits::HashMaxMB));
 }

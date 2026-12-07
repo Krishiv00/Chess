@@ -9,8 +9,8 @@
 #include "Chess/Chess.hpp"
 
 namespace Utils {
-    inline constexpr float Pi = std::numbers::pi_v<float>;
-    inline constexpr float TwoPi = 2.f * Pi;
+    constexpr inline const float Pi = std::numbers::pi_v<float>;
+    constexpr inline const float TwoPi = 2.f * Pi;
 
     [[nodiscard]]
     constexpr inline float Smooth(float t) noexcept {
@@ -110,25 +110,25 @@ struct SquareEffect {
 };
 
 namespace KingEffects {
-    inline constexpr sf::Color AlertColor(235, 75, 60);
-    inline constexpr float PeakAlpha = 0.7f;
+    constexpr inline sf::Color AlertColor(235, 75, 60);
+    constexpr inline const float PeakAlpha = 0.7f;
 
-    inline constexpr float PulsePeriod = 1.f;
-    inline constexpr float MatePulseIn = 0.5f;
+    constexpr inline const float PulsePeriod = 1.f;
+    constexpr inline const float MatePulseIn = 0.5f;
 
-    inline constexpr float WiggleDuration = 0.9f;
-    inline constexpr float WiggleHz = 5.f;
-    inline constexpr float WiggleAngle = 0.08f;
-    inline constexpr float Swell = 0.1f;
-    inline constexpr float SwellRise = 0.05f;
-    inline constexpr float SwellFall = 0.13f;
+    constexpr inline const float WiggleDuration = 0.9f;
+    constexpr inline const float WiggleHz = 5.f;
+    constexpr inline const float WiggleAngle = 0.08f;
+    constexpr inline const float Swell = 0.1f;
+    constexpr inline const float SwellRise = 0.05f;
+    constexpr inline const float SwellFall = 0.13f;
 
-    inline constexpr float Rear = 0.15f;
-    inline constexpr float RearAngle = 0.15f;
-    inline constexpr float Fall = 0.75f;
-    inline constexpr float Landing = 0.7f;
-    inline constexpr float Rebound = 0.25f;
-    inline constexpr float RestScale = 0.92f;
+    constexpr inline const float Rear = 0.15f;
+    constexpr inline const float RearAngle = 0.15f;
+    constexpr inline const float Fall = 0.75f;
+    constexpr inline const float Landing = 0.7f;
+    constexpr inline const float Rebound = 0.25f;
+    constexpr inline const float RestScale = 0.92f;
 
     [[nodiscard]]
     inline sf::Color Pulse(float seconds, bool mate) noexcept {

@@ -113,7 +113,7 @@ private:
     float m_Square{0.f};
     sf::VertexArray m_BoardVertices{sf::PrimitiveType::Triangles};
 
-    // Built lazily on the first render
+    // built lazily on first render
     mutable std::vector<sf::Text> m_Coordinates;
     mutable bool m_CoordinatesDirty{true};
 
@@ -123,7 +123,7 @@ private:
     bool m_Interactive{false};
     bool m_ShowCoordinates{true};
 
-    // Invariant: only valid when not equal to `Chess::NullPos`
+    // only valid when != Chess::NullPos
     uint8_t m_Selected{Chess::NullPos};
     std::vector<Chess::Move> m_LegalMoves;
 

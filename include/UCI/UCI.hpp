@@ -1,8 +1,6 @@
 #pragma once
 
-#include <iostream>
 #include <thread>
-#include <cstdint>
 
 #include "Chess/Chess.hpp"
 

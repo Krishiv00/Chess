@@ -1,8 +1,8 @@
 #include "Chess/Notation.hpp"
 
 #include <algorithm>
-#include <charconv>
 #include <cctype>
+#include <charconv>
 #include <cstdio>
 
 #include "Chess/MoveGen.hpp"
@@ -11,67 +11,65 @@ using namespace Chess;
 
 #pragma region Helpers
 
-namespace {
-    [[nodiscard]]
-    std::vector<std::string_view> Split(std::string_view text) {
-        std::vector<std::string_view> fields;
+[[nodiscard]]
+static std::vector<std::string_view> Split(std::string_view text) {
+    std::vector<std::string_view> fields;
 
-        std::size_t start = 0;
+    std::size_t start = 0;
 
-        while (start < text.size()) {
-            while (start < text.size() && std::isspace(static_cast<unsigned char>(text[start]))) ++start;
-            if (start >= text.size()) break;
+    while (start < text.size()) {
+        while (start < text.size() && std::isspace(static_cast<unsigned char>(text[start]))) ++start;
+        if (start >= text.size()) break;
 
-            std::size_t end = start;
-            while (end < text.size() && !std::isspace(static_cast<unsigned char>(text[end]))) ++end;
+        std::size_t end = start;
+        while (end < text.size() && !std::isspace(static_cast<unsigned char>(text[end]))) ++end;
 
-            fields.push_back(text.substr(start, end - start));
-            start = end;
-        }
-
-        return fields;
+        fields.push_back(text.substr(start, end - start));
+        start = end;
     }
 
-    [[nodiscard]]
-    std::optional<int> ParseNumber(std::string_view text) {
-        if (text.empty() || text.size() > 5) return std::nullopt;
+    return fields;
+}
 
-        int value = 0;
-        const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
+[[nodiscard]]
+static std::optional<int> ParseNumber(std::string_view text) {
+    if (text.empty() || text.size() > 5) return std::nullopt;
 
-        if (error != std::errc() || end != text.data() + text.size() || value < 0) return std::nullopt;
+    int value = 0;
+    const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
 
-        return value;
-    }
+    if (error != std::errc() || end != text.data() + text.size() || value < 0) return std::nullopt;
 
-    [[nodiscard]]
-    char FileChar(int sq) noexcept {
-        return static_cast<char>('a' + ToFile(sq));
-    }
+    return value;
+}
 
-    [[nodiscard]]
-    char RankChar(int sq) noexcept {
-        return static_cast<char>('1' + (Ranks - 1 - ToRank(sq)));
-    }
+[[nodiscard]]
+static char FileChar(int sq) noexcept {
+    return static_cast<char>('a' + ToFile(sq));
+}
 
-    [[nodiscard]]
-    std::optional<int> ParseSquare(char file, char rank) noexcept {
-        if (file < 'a' || file > 'h' || rank < '1' || rank > '8') return std::nullopt;
+[[nodiscard]]
+static char RankChar(int sq) noexcept {
+    return static_cast<char>('1' + (Ranks - 1 - ToRank(sq)));
+}
 
-        return To2DIndex(Ranks - 1 - (rank - '1'), file - 'a');
-    }
+[[nodiscard]]
+static std::optional<int> ParseSquare(char file, char rank) noexcept {
+    if (file < 'a' || file > 'h' || rank < '1' || rank > '8') return std::nullopt;
 
-    [[nodiscard]]
-    std::optional<PieceType> PieceFromChar(char c) noexcept {
-        switch (std::tolower(static_cast<unsigned char>(c))) {
-        case 'p': return PieceType::Pawn;
-        case 'b': return PieceType::Bishop;
-        case 'n': return PieceType::Knight;
-        case 'r': return PieceType::Rook;
-        case 'q': return PieceType::Queen;
-        case 'k': return PieceType::King;
-        default: return std::nullopt;
-        }
+    return To2DIndex(Ranks - 1 - (rank - '1'), file - 'a');
+}
+
+[[nodiscard]]
+static std::optional<PieceType> PieceFromChar(char c) noexcept {
+    switch (std::tolower(static_cast<unsigned char>(c))) {
+    case 'p': return PieceType::Pawn;
+    case 'b': return PieceType::Bishop;
+    case 'n': return PieceType::Knight;
+    case 'r': return PieceType::Rook;
+    case 'q': return PieceType::Queen;
+    case 'k': return PieceType::King;
+    default: return std::nullopt;
     }
 }
 
@@ -81,37 +79,35 @@ std::string Notation::SquareName(int sq) {
 
 #pragma region Fen
 
-namespace {
-    [[nodiscard]]
-    bool ParsePlacement(std::string_view text, Placement& placement) {
-        int rank = 0, file = 0, whiteKings = 0, blackKings = 0;
+[[nodiscard]]
+static bool ParsePlacement(std::string_view text, Placement& placement) {
+    int rank = 0, file = 0, whiteKings = 0, blackKings = 0;
 
-        for (std::size_t i = 0; i <= text.size(); ++i) {
-            const char c = i < text.size() ? text[i] : '/';
+    for (std::size_t i = 0; i <= text.size(); ++i) {
+        const char c = i < text.size() ? text[i] : '/';
 
-            if (c == '/') {
-                if (file != Files) return false;
+        if (c == '/') {
+            if (file != Files) return false;
 
-                file = 0;
-                if (++rank > Ranks) return false;
-            } else if (c >= '1' && c <= '8') {
-                file += c - '0';
-                if (file > Files) return false;
-            } else if (const std::optional<PieceType> type = PieceFromChar(c)) {
-                if (rank >= Ranks || file >= Files) return false;
+            file = 0;
+            if (++rank > Ranks) return false;
+        } else if (c >= '1' && c <= '8') {
+            file += c - '0';
+            if (file > Files) return false;
+        } else if (const std::optional<PieceType> type = PieceFromChar(c)) {
+            if (rank >= Ranks || file >= Files) return false;
 
-                const PieceColor color = std::isupper(static_cast<unsigned char>(c)) ? PieceColor::White : PieceColor::Black;
+            const PieceColor color = std::isupper(static_cast<unsigned char>(c)) ? PieceColor::White : PieceColor::Black;
 
-                if (*type == PieceType::King) ++(color == PieceColor::White ? whiteKings : blackKings);
+            if (*type == PieceType::King) ++(color == PieceColor::White ? whiteKings : blackKings);
 
-                placement.Squares[To2DIndex(rank, file++)] = Piece(*type, color);
-            } else {
-                return false;
-            }
+            placement.Squares[To2DIndex(rank, file++)] = Piece(*type, color);
+        } else {
+            return false;
         }
-
-        return rank == Ranks && whiteKings == 1 && blackKings == 1;
     }
+
+    return rank == Ranks && whiteKings == 1 && blackKings == 1;
 }
 
 std::optional<Placement> Notation::ParseFen(std::string_view text) {
@@ -173,7 +169,7 @@ bool Notation::IsPlausible(const Placement& placement) {
         return piece.Type == type && piece.Color == color;
         };
 
-    // pawns never stand on the first or last rank
+    // no pawns on rank 1 or 8
     for (int file = 0; file < Files; ++file) {
         if (placement.Squares[To2DIndex(0, file)].Type == PieceType::Pawn) return false;
         if (placement.Squares[To2DIndex(Ranks - 1, file)].Type == PieceType::Pawn) return false;
@@ -200,7 +196,7 @@ bool Notation::IsPlausible(const Placement& placement) {
         if (!IsPiece(pawn, PieceType::Pawn, whiteToMove ? PieceColor::Black : PieceColor::White)) return false;
     }
 
-    // the side that just moved can't have left its king attacked
+    // side that just moved can't leave its king attacked
     const Board board(placement);
     const PieceColor mover = InvertColor(placement.SideToMove);
 
@@ -211,9 +207,10 @@ std::string Notation::ToFen(const Placement& placement) {
     const char sep = ' ';
 
     std::string fen;
-    fen.reserve(80); // average length of a fen string
+    fen.reserve(80); // avg fen length
 
-    /* Serialize pieces */ {
+    // serialize pieces
+    {
         for (int rank = 0; rank < Ranks; ++rank) {
             int empty = 0;
 
@@ -242,7 +239,8 @@ std::string Notation::ToFen(const Placement& placement) {
     fen.push_back(sep);
     fen.push_back(placement.SideToMove == PieceColor::White ? 'w' : 'b');
 
-    /* Serialize Castling rights */ {
+    // serialize Castling rights
+    {
         fen.push_back(sep);
 
         if (!placement.CastlingRights) {
@@ -285,7 +283,7 @@ std::string Notation::ToUci(Move move) {
     uci += FileChar(move.TargetSquare);
     uci += RankChar(move.TargetSquare);
 
-    if (isPromotion(move.Flag)) {
+    if (IsPromotion(move.Flag)) {
         constexpr char Chars[] = {'p', 'b', 'n', 'r', 'q'};
         uci += Chars[static_cast<int>(PromotionPiece(move.Flag))];
     }
@@ -316,8 +314,8 @@ std::optional<Move> Notation::ParseUci(const Board& board, std::string_view text
     for (const Move move : board.GetLegalMoves(*from)) {
         if (move.TargetSquare != *to) continue;
 
-        // a promotion has to say what it promotes to
-        if (isPromotion(move.Flag) != promotion.has_value()) continue;
+        // promotion needs its piece
+        if (IsPromotion(move.Flag) != promotion.has_value()) continue;
         if (promotion && PromotionPiece(move.Flag) != *promotion) continue;
 
         return move;
@@ -329,7 +327,7 @@ std::optional<Move> Notation::ParseUci(const Board& board, std::string_view text
 std::string Notation::ToSan(const Board& board, Move move) {
     std::string san;
 
-    if (isCastle(move.Flag)) {
+    if (IsCastle(move.Flag)) {
         san = HasFlag(move.Flag, MoveFlag::CastleKingSide) ? "O-O" : "O-O-O";
     } else {
         const Piece piece = board.GetPieceAt(move.StartingSquare);
@@ -340,7 +338,7 @@ std::string Notation::ToSan(const Board& board, Move move) {
         } else {
             san += static_cast<char>(std::toupper(PieceToChar(piece)));
 
-            // another piece of the same kind that can reach the square needs telling apart
+            // other same type piece can reach it, disambiguate
             bool ambiguous = false, sameFile = false, sameRank = false;
 
             for (uint64_t others = board.GetPieceMask(PieceIndex(piece.Type, piece.Color)); others; others &= others - 1) {
@@ -368,7 +366,7 @@ std::string Notation::ToSan(const Board& board, Move move) {
 
         san += SquareName(move.TargetSquare);
 
-        if (isPromotion(move.Flag)) {
+        if (IsPromotion(move.Flag)) {
             constexpr char Chars[] = {'P', 'B', 'N', 'R', 'Q'};
             san += '=';
             san += Chars[static_cast<int>(PromotionPiece(move.Flag))];

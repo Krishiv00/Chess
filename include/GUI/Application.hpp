@@ -10,12 +10,10 @@
 
 #include "Chess/Chess.hpp"
 
+#include "GUI/BoardView.hpp"
 #include "GUI/Game/EngineRunner.hpp"
 #include "GUI/Game/Game.hpp"
-
 #include "GUI/Net/Session.hpp"
-
-#include "GUI/BoardView.hpp"
 #include "GUI/Settings.hpp"
 #include "GUI/SoundSystem.hpp"
 #include "GUI/Themes.hpp"
@@ -71,7 +69,7 @@ private:
     [[nodiscard]]
     bool humanCanMove() const noexcept;
 
-    // Game flow
+    // game flow
     bool startNewGame(GameMode mode, bool playAsBlack, const std::string& fen, bool playSound = true);
     void applyMove(Chess::Move move, bool animate);
     void afterPositionChanged();
@@ -96,7 +94,7 @@ private:
     std::string buildPgn() const;
     void notify(std::string text, float seconds = 3.f);
 
-    // Online
+    // online
     [[nodiscard]]
     inline bool online() const noexcept {
         return m_Mode == GameMode::Online;
@@ -122,7 +120,7 @@ private:
     void forfeitOpponent(const std::string& reason);
     void kickOpponent(const std::string& reason);
 
-    // Settings
+    // settings
     void applyEngineConfig();
     void scheduleEngineConfig();
     void applySound();
@@ -147,7 +145,7 @@ private:
     Game m_Game;
     EngineRunner m_Engine;
 
-    // separate analyser engine to not currupt search state
+    // separate analyser engine so the game search state stays clean
     Chess::Engine m_Analysis{32};
 
     GameMode m_Mode{GameMode::Local};
@@ -158,7 +156,7 @@ private:
     bool m_ConfigDirty{false};
     float m_ConfigTimer{0.f};
 
-    // Resources
+    // resources
     sf::Font m_UIFont;
     sf::Font m_DisplayFont;
     sf::Texture m_IconTexture;
@@ -166,13 +164,13 @@ private:
     PieceSets m_PieceSets;
     SfxPlayer m_Sfx;
 
-    // Look
+    // look
     std::size_t m_ThemeIdx{0};
     std::size_t m_PieceIdx{0};
     std::unique_ptr<Themes::Theme> m_Theme;
     UI::Context m_Ctx;
 
-    // Layout and widgets
+    // layout and widgets
     sf::Vector2u m_WindowSize;
     sf::FloatRect m_EvalBarRect;
     sf::FloatRect m_PanelRect;
@@ -203,7 +201,7 @@ private:
     std::string m_StartFen;
     bool m_FirstRun{false};
 
-    // what the new game dialog shows, lives as long as the app does
+    // new game dialog state, lives as long as the app
     GameMode m_NewGameMode{GameMode::Local};
     bool m_NewGameBlack{false};
     bool m_NewGameJoin{false};
@@ -211,7 +209,7 @@ private:
     bool m_NewGameAssist{false};
     std::string m_NewGameFen;
 
-    // Online
+    // online
     Net::Session m_Net;
     bool m_NetHost{false};
     bool m_NetHostBlack{false};
@@ -220,7 +218,9 @@ private:
     bool m_NetAssist{false};
     std::string m_NetFen;
 
-    enum class Rematch : uint8_t { None, Sent, Received };
+    enum class Rematch : uint8_t {
+        None, Sent, Received
+    };
     Rematch m_Rematch{Rematch::None};
     float m_RematchTimer{0.f};
     UI::Button* m_RematchButton{nullptr};

@@ -8,26 +8,24 @@
 
 using namespace Chess;
 
-namespace {
-    constexpr double HardLimitFactor = 3.0;
-    constexpr float TargetCalibration = 1.2f;
-    constexpr double IncrementShare = 0.9;
+static constexpr inline const double HardLimitFactor = 3.0;
+static constexpr inline const float TargetCalibration = 1.2f;
+static constexpr inline const double IncrementShare = 0.9;
 
-    [[nodiscard]]
-    double PhaseFactor(const Board& board) noexcept {
-        const double material = 1.0 - Eval::EndgameWeight(board);
-        return 0.85 + 0.45 * 4.0 * material * (1.0 - material);
-    }
+[[nodiscard]]
+static double PhaseFactor(const Board& board) noexcept {
+    const double material = 1.0 - Eval::EndgameWeight(board);
+    return 0.85 + 0.45 * 4.0 * material * (1.0 - material);
+}
 
-    [[nodiscard]]
-    TimeBudget Finalize(double idealMs, int ceiling, int floorMs) noexcept {
-        const double cap = static_cast<double>(ceiling);
+[[nodiscard]]
+static TimeBudget Finalize(double idealMs, int ceiling, int floorMs) noexcept {
+    const double cap = static_cast<double>(ceiling);
 
-        const int soft = std::clamp(static_cast<int>(std::min(idealMs, cap)), std::max(1, floorMs), ceiling);
-        const int hard = std::clamp(static_cast<int>(std::min(idealMs * HardLimitFactor, cap)), soft, ceiling);
+    const int soft = std::clamp(static_cast<int>(std::min(idealMs, cap)), std::max(1, floorMs), ceiling);
+    const int hard = std::clamp(static_cast<int>(std::min(idealMs * HardLimitFactor, cap)), soft, ceiling);
 
-        return {soft, hard};
-    }
+    return {soft, hard};
 }
 
 bool SoftLimit::ShouldStop(const IterationResult& result) noexcept {

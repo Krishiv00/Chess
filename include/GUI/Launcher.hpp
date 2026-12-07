@@ -9,14 +9,6 @@
 #include "GUI/Application.hpp"
 
 class Launcher final {
-public:
-    struct Config {
-        unsigned int WindowSize; // default window height, the width follows from it
-        unsigned int Fps;
-        const char* WindowTitle;
-        unsigned int WindowStyle;
-    };
-
 private:
     void onResized(sf::Vector2u size);
     void commitWindowState();
@@ -36,6 +28,13 @@ private:
     float m_StateTimer{0.f};
 
 public:
+    struct Config {
+        unsigned int WindowSize; // default window height, width follows
+        unsigned int Fps;
+        const char* WindowTitle;
+        unsigned int WindowStyle;
+    };
+
     Launcher(const Config& config);
 
     [[nodiscard]]

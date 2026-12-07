@@ -10,16 +10,16 @@
 
 namespace Chess {
     struct SearchInfo {
-        int Depth;
-        int SelDepth;
-
-        // centipawns from the point of view of the side to move
-        int Score;
-        // moves until checkmate from the point of view of the side to move
-        std::optional<int> Mate;
-
         uint64_t Nodes;
         int64_t TimeMs;
+
+        // moves to mate, side to move pov
+        std::optional<int> Mate;
+
+        int Depth;
+        int SelDepth;
+        // cp, side to move pov
+        int Score;
 
         Move BestMove;
     };
@@ -74,22 +74,22 @@ namespace Chess {
 
         void SetInfoCallback(std::function<void(const SearchInfo&)> callback);
 
-        // searches for exactly this long, or until stopped
+        // fixed time, or until stopped
         [[nodiscard]]
-        Move FindBestMoveByTime(const Game& game, int thinkTimeMs, bool useOpeningBook = true, std::stop_token stop = {});
+        Move FindBestMoveByFixedTime(const Game& game, int thinkTimeMs, bool useOpeningBook = true, std::stop_token stop = {});
 
-        // plays against a clock, the engine decides how much of it to use
+        // engine picks how much clock to use
         [[nodiscard]]
         Move FindBestMoveByClock(const Game& game, const TimeControl& timeControl, bool useOpeningBook = true, std::stop_token stop = {});
 
-        // there is no clock, the engine thinks around the base time and takes less or more depending on the position
+        // no clock, thinks around base time, more or less by position
         [[nodiscard]]
-        Move FindBestMoveByThinkTime(const Game& game, int baseTimeMs, bool useOpeningBook = true, std::stop_token stop = {});
+        Move FindBestMoveByBaseTime(const Game& game, int baseTimeMs, bool useOpeningBook = true, std::stop_token stop = {});
 
         [[nodiscard]]
         Move FindBestMoveByDepth(const Game& game, int depth, bool useOpeningBook = true, std::stop_token stop = {});
 
-        // how well White is doing, from 0 (lost) to 1 (won)
+        // white's chances, 0 lost to 1 won
         [[nodiscard]]
         float GetConfidence(const Game& game, int thinkTimeMs, std::stop_token stop = {});
     };

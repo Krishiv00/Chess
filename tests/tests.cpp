@@ -1,10 +1,10 @@
-#include <iostream>
-#include <vector>
-#include <functional>
 #include <chrono>
+#include <functional>
+#include <iostream>
 #include <limits>
 #include <thread>
 #include <tuple>
+#include <vector>
 
 #include "Chess/Chess.hpp"
 #include "Chess/MoveGen.hpp"
@@ -170,7 +170,7 @@ static void RegisterTest(const std::string& name, std::function<bool()> fn) {
 }
 
 static void RegisterPerftTest(const std::string& name, const std::string& fen, const std::vector<uint64_t>& nodes) {
-    for (int i = 0; i < nodes.size(); ++i) {
+    for (int i = 0; i < static_cast<int>(nodes.size()); ++i) {
         const int depth = i + 1;
         const uint64_t expected = nodes[i];
 
@@ -184,65 +184,49 @@ static void RegisterPerftTest(const std::string& name, const std::string& fen, c
 }
 
 static void RegisterTests() {
-    // -----------------------------------------------------------------------
-    // Position 1: Starting position
-    // -----------------------------------------------------------------------
+    // position 1: starting position
     RegisterPerftTest(
         "Position 1", Chess::DefaultFEN,
         {20, 400, 8902, 197281, 4865609}
     );
 
-    // -----------------------------------------------------------------------
-    // Position 2: Kiwipete - stress tests castling, en-passant, promotions
-    // -----------------------------------------------------------------------
+    // position 2: kiwipete - stress tests castling, en-passant, promotions
     RegisterPerftTest(
         "Position 2", "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
         {48, 2039, 97862, 4085603}
     );
 
-    // -----------------------------------------------------------------------
-    // Position 3: Many promotions and en-passant
-    // -----------------------------------------------------------------------
+    // position 3: many promotions and en-passant
     RegisterPerftTest(
         "Position 3", "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
         {14, 191, 2812, 43238, 674624}
     );
 
-    // -----------------------------------------------------------------------
-    // Position 4: Castling rights edge cases
-    // -----------------------------------------------------------------------
+    // position 4: castling rights edge cases
     RegisterPerftTest(
         "Position 4", "r3k2r/Pppp1ppp/1b6/8/8/1B6/pPPP1PPP/R3K2R b KQkq - 0 1",
         {27, 725, 19209, 515398}
     );
 
-    // -----------------------------------------------------------------------
-    // Position 5: Pins and checks
-    // -----------------------------------------------------------------------
+    // position 5: pins and checks
     RegisterPerftTest(
         "Position 5", "rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8",
         {44, 1486, 62379, 2103487}
     );
 
-    // -----------------------------------------------------------------------
-    // Position 6: Complex middle game
-    // -----------------------------------------------------------------------
+    // position 6: complex middle game
     RegisterPerftTest(
         "Position 6", "r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 10",
         {46, 2079, 89890, 3894594}
     );
 
-    // -----------------------------------------------------------------------
-    // Position 7: Pins and check blocks
-    // -----------------------------------------------------------------------
+    // position 7: pins and check blocks
     RegisterPerftTest(
         "Position 7", "r3k3/1p3p2/p2q2p1/bn3P2/1N2PQP1/PB6/3K1R1r/3R4 w - - 0 1",
         {7, 317, 12363, 501910}
     );
 
-    // -----------------------------------------------------------------------
-    // Other tricky positions:
-    // -----------------------------------------------------------------------
+    // other tricky positions:
     RegisterPerftTest(
         "Position 8", "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 1 1",
         {14, 191, 2812, 43238}
@@ -298,16 +282,13 @@ static void RegisterTests() {
         {10, 25, 268, 926, 10857, 43261}
     );
 
-    // -----------------------------------------------------------------------
-    // Knight direct check
-    // White knight e5 -> f7 gives check to king on h8 (diagonal hop)
-    // -----------------------------------------------------------------------
+    // knight direct check
     RegisterTest("CheckFlag: Knight direct check", []() {
         Chess::Game b; load(b, "7k/8/8/4N3/8/8/8/4K3 w - - 0 1");
         // N e5 -> f7
         return findMove(b, Chess::PieceColor::White,
-            Chess::To2DIndex(3, 4),  // e5
-            Chess::To2DIndex(1, 5),  // f7
+            Chess::To2DIndex(3, 4), // e5
+            Chess::To2DIndex(1, 5), // f7
             true
         );
     });
@@ -316,114 +297,102 @@ static void RegisterTests() {
         Chess::Game b; load(b, "7k/8/8/4N3/8/8/8/4K3 w - - 0 1");
         // N e5 -> d3 is not check
         return findMove(b, Chess::PieceColor::White,
-            Chess::To2DIndex(3, 4),  // e5
-            Chess::To2DIndex(5, 3),  // d3
+            Chess::To2DIndex(3, 4), // e5
+            Chess::To2DIndex(5, 3), // d3
             false
         );
     });
 
-    // -----------------------------------------------------------------------
-    // Pawn direct check - push that lands and attacks the king diagonally
-    // Pawn e5 -> e6 attacks d7; king placed on d7 so the push is a check.
-    // -----------------------------------------------------------------------
+    // pawn direct check, push that attacks the king diagonally
     RegisterTest("CheckFlag: White pawn direct check", []() {
         Chess::Game b; load(b, "8/3k4/8/4P3/8/8/8/4K3 w - - 0 1");
         // e5 -> e6 attacks d7 where black king is
         return findMove(b, Chess::PieceColor::White,
-            Chess::To2DIndex(3, 4),  // e5
-            Chess::To2DIndex(2, 4),  // e6
+            Chess::To2DIndex(3, 4), // e5
+            Chess::To2DIndex(2, 4), // e6
             true
         );
     });
 
     RegisterTest("CheckFlag: White pawn push no check", []() {
         Chess::Game b; load(b, "8/8/3k4/4P3/8/8/8/4K3 w - - 0 1");
-        // Here king on d6; e5->e6 does not check d6
+        // here king on d6; e5->e6 does not check d6
         return findMove(b, Chess::PieceColor::White,
-            Chess::To2DIndex(3, 4),  // e5
-            Chess::To2DIndex(2, 4),  // e6
+            Chess::To2DIndex(3, 4), // e5
+            Chess::To2DIndex(2, 4), // e6
             false
         );
     });
 
-    // -----------------------------------------------------------------------
-    // Black pawn direct check (single clear scenario)
-    // Black pawn d4 -> d3 attacks c2; white king placed on c2.
-    // -----------------------------------------------------------------------
+    // black pawn direct check
     RegisterTest("CheckFlag: Black pawn direct check", []() {
         Chess::Game b; load(b, "8/8/8/3p4/8/2K5/8/3k4 b - - 0 1");
-        // d4 -> d3 should attack c2 and give check to white king on c2
+        // d4 -> d3 attacks c2, checks the white king there
         return findMove(b, Chess::PieceColor::Black,
-            Chess::To2DIndex(3, 3),  // d4
-            Chess::To2DIndex(4, 3),  // d3
+            Chess::To2DIndex(3, 3), // d4
+            Chess::To2DIndex(4, 3), // d3
             true
         );
     });
 
-    // -----------------------------------------------------------------------
-    // Bishop direct check
-    // -----------------------------------------------------------------------
+    // bishop direct check
     RegisterTest("CheckFlag: Bishop direct check", []() {
         Chess::Game b; load(b, "7k/8/8/8/8/8/8/B3K3 w - - 0 1");
-        // Ba1 -> b2, diagonal b2..h8 checks black king on h8
+        // ba1 -> b2, diagonal b2..h8 checks black king on h8
         return findMove(b, Chess::PieceColor::White,
-            Chess::To2DIndex(7, 0),  // a1
-            Chess::To2DIndex(6, 1),  // b2
+            Chess::To2DIndex(7, 0), // a1
+            Chess::To2DIndex(6, 1), // b2
             true
         );
     });
 
     RegisterTest("CheckFlag: Bishop blocked no check", []() {
         Chess::Game b; load(b, "7k/6P1/8/8/8/8/8/B3K3 w - - 0 1");
-        // Pawn on g7 blocks the a1-h8 diagonal so Ba1->b2 must NOT be check
+        // g7 pawn blocks the diagonal, Ba1->b2 is no check
         return findMove(b, Chess::PieceColor::White,
-            Chess::To2DIndex(7, 0),  // a1
-            Chess::To2DIndex(6, 1),  // b2
+            Chess::To2DIndex(7, 0), // a1
+            Chess::To2DIndex(6, 1), // b2
             false
         );
     });
 
-    // -----------------------------------------------------------------------
-    // Rook direct check (rank and file) and blocked case
-    // -----------------------------------------------------------------------
+    // rook direct check (rank and file) and blocked case
     RegisterTest("CheckFlag: Rook direct check rank", []() {
         Chess::Game b; load(b, "7k/8/8/8/8/8/8/R3K3 w - - 0 1");
-        // Ra1 -> a8 (a8 has empty path along file), black king on h8; Ra8 attacks rank 8 -> check
+        // Ra1 -> a8 along an empty file, attacks rank 8 -> checks king on h8
         return findMove(b, Chess::PieceColor::White,
-            Chess::To2DIndex(7, 0),  // a1
-            Chess::To2DIndex(0, 0),  // a8
+            Chess::To2DIndex(7, 0), // a1
+            Chess::To2DIndex(0, 0), // a8
             true
         );
     });
 
     RegisterTest("CheckFlag: Rook direct check file", []() {
         Chess::Game b; load(b, "k7/8/8/8/8/8/8/K6R w - - 0 1");
-        // Rh1 -> h8, rook on h8 attacks a8 along rank 8, checking king on a8
+        // Rh1 -> h8 attacks along rank 8, checks king on a8
         return findMove(b, Chess::PieceColor::White,
-            Chess::To2DIndex(7, 7),  // h1
-            Chess::To2DIndex(0, 7),  // h8
+            Chess::To2DIndex(7, 7), // h1
+            Chess::To2DIndex(0, 7), // h8
             true
         );
     });
 
     RegisterTest("CheckFlag: Rook blocked no check", []() {
         Chess::Game b; load(b, "2N4k/8/8/8/8/8/8/R3K3 w - - 0 1");
-        // Pawn on c8 blocks rank 8 path from a8 to h8 - Ra1->a8 should NOT be check on h8
+        // c8 pawn blocks rank 8, Ra1->a8 is no check
         return findMove(b, Chess::PieceColor::White,
-            Chess::To2DIndex(7, 0),  // a1
-            Chess::To2DIndex(0, 0),  // a8
+            Chess::To2DIndex(7, 0), // a1
+            Chess::To2DIndex(0, 0), // a8
             false
         );
     });
 
-    // -----------------------------------------------------------------------
-    // Queen direct checks (diagonal and orthogonal)
-    // -----------------------------------------------------------------------
+    // queen direct checks (diagonal and orthogonal)
     RegisterTest("CheckFlag: Queen diagonal check", []() {
         Chess::Game b; load(b, "7k/8/8/8/8/8/8/Q3K3 w - - 0 1");
         return findMove(b, Chess::PieceColor::White,
-            Chess::To2DIndex(7, 0),  // a1
-            Chess::To2DIndex(6, 1),  // b2
+            Chess::To2DIndex(7, 0), // a1
+            Chess::To2DIndex(6, 1), // b2
             true
         );
     });
@@ -431,86 +400,77 @@ static void RegisterTests() {
     RegisterTest("CheckFlag: Queen orthogonal check", []() {
         Chess::Game b; load(b, "7k/8/8/8/8/8/8/Q3K3 w - - 0 1");
         return findMove(b, Chess::PieceColor::White,
-            Chess::To2DIndex(7, 0),  // a1
-            Chess::To2DIndex(0, 0),  // a8
+            Chess::To2DIndex(7, 0), // a1
+            Chess::To2DIndex(0, 0), // a8
             true
         );
     });
 
-    // -----------------------------------------------------------------------
-    // Discovered check (bishop reveals rook, rook reveals bishop)
-    // -----------------------------------------------------------------------
+    // discovered check (bishop reveals rook, rook reveals bishop)
     RegisterTest("CheckFlag: Discovered check by rook", []() {
-        // Rook e2 behind bishop e5; bishop moves off file -> discovered check to king on e8
+        // rook e2 behind bishop e5, bishop leaves the file -> discovered check on e8
         Chess::Game b; load(b, "4k3/8/8/4B3/8/8/4R3/4K3 w - - 0 1");
         return findMove(b, Chess::PieceColor::White,
-            Chess::To2DIndex(3, 4),  // e5
-            Chess::To2DIndex(4, 3),  // d4
+            Chess::To2DIndex(3, 4), // e5
+            Chess::To2DIndex(4, 3), // d4
             true
         );
     });
 
     RegisterTest("CheckFlag: Discovered check by bishop", []() {
-        // Bishop on a1 behind a knight on d4; moving knight off diagonal reveals bishop to h8
+        // bishop a1 behind knight d4, knight leaves the diagonal -> discovers on h8
         Chess::Game b; load(b, "7k/8/8/8/3N4/8/8/B3K3 w - - 0 1");
         return findMove(b, Chess::PieceColor::White,
-            Chess::To2DIndex(4, 3),  // d4
-            Chess::To2DIndex(2, 2),  // c6
+            Chess::To2DIndex(4, 3), // d4
+            Chess::To2DIndex(2, 2), // c6
             true
         );
     });
 
     RegisterTest("CheckFlag: Double check (direct + discovered)", []() {
-        // Knight on e5 (on diagonal a1-h8) -> f7 gives direct knight check and discovers bishop a1->h8.
+        // knight e5 -> f7: direct check + discovers bishop a1->h8
         Chess::Game b; load(b, "7k/8/8/4N3/8/8/8/B3K3 w - - 0 1");
         return findMove(b, Chess::PieceColor::White,
-            Chess::To2DIndex(3, 4),  // e5
-            Chess::To2DIndex(1, 5),  // f7
+            Chess::To2DIndex(3, 4), // e5
+            Chess::To2DIndex(1, 5), // f7
             true
         );
     });
 
-    // -----------------------------------------------------------------------
-    // En-passant discovered check
-    // A specific, clear case: white pawn b5 capturing c6 ep exposes rook on a5 to check king on h5.
-    // -----------------------------------------------------------------------
+    // en-passant discovered check
+    // b5xc6 ep exposes the rook on a5 to the king on h5
     RegisterTest("CheckFlag: En-passant discovered check", []() {
         Chess::Game b; load(b, "8/8/8/RPp4k/8/8/8/4K3 w - c6 0 1");
-        // b5xc6 ep should be a capturing move flagged EnPassant and Check (discovered)
+        // b5xc6 ep is a capture flagged EnPassant and Check (discovered)
         return findMove(b, Chess::PieceColor::White,
-            Chess::To2DIndex(3, 1),  // b5
-            Chess::To2DIndex(2, 2),  // c6 (ep)
+            Chess::To2DIndex(3, 1), // b5
+            Chess::To2DIndex(2, 2), // c6 (ep)
             true
         );
     });
 
-    // -----------------------------------------------------------------------
-    // Castling check cases
-    // -----------------------------------------------------------------------
+    // castling check cases
     RegisterTest("CheckFlag: Kingside castle gives check", []() {
-        // After O-O rook lands on f1 and gives check to king on f8.
+        // O-O: rook lands on f1, checks king on f8
         Chess::Game b; load(b, "5k2/8/8/8/8/8/8/4K2R w K - 0 1");
         return findMove(b, Chess::PieceColor::White,
-            Chess::To2DIndex(7, 4),  // e1
-            Chess::To2DIndex(7, 6),  // g1 (king move for O-O)
+            Chess::To2DIndex(7, 4), // e1
+            Chess::To2DIndex(7, 6), // g1 (king move for O-O)
             true
         );
     });
 
     RegisterTest("CheckFlag: Queenside castle no check", []() {
         Chess::Game b; load(b, "4k3/8/8/8/8/8/8/R3K3 w Q - 0 1");
-        // O-O-O should not produce a check in this setup
+        // O-O-O gives no check here
         return findMove(b, Chess::PieceColor::White,
-            Chess::To2DIndex(7, 4),  // e1
-            Chess::To2DIndex(7, 2),  // c1 (king move for O-O-O)
+            Chess::To2DIndex(7, 4), // e1
+            Chess::To2DIndex(7, 2), // c1 (king move for O-O-O)
             false
         );
     });
 
-    // -----------------------------------------------------------------------
-    // Promotion checks
-    // For promotions we iterate the move list and test appropriate flags.
-    // -----------------------------------------------------------------------
+    // promotion checks
     RegisterTest("CheckFlag: Promotion to queen check", []() {
         Chess::Game b; load(b, "7k/4P3/8/8/8/8/8/4K3 w - - 0 1");
         Chess::Move moves[Chess::MaxLegalMoves];
@@ -550,8 +510,8 @@ static void RegisterTests() {
         n = legalMoves(b.GetBoard(), Chess::PieceColor::White, moves);
 
         for (unsigned int i = 0; i < n; ++i) {
-            if (moves[i].StartingSquare == Chess::To2DIndex(1, 1) &&  // b7
-                moves[i].TargetSquare == Chess::To2DIndex(0, 1) &&  // b8
+            if (moves[i].StartingSquare == Chess::To2DIndex(1, 1) && // b7
+                moves[i].TargetSquare == Chess::To2DIndex(0, 1) && // b8
                 Chess::HasFlag(moves[i].Flag, Chess::MoveFlag::PromoteToBishop)) {
                 return Chess::HasFlag(moves[i].Flag, Chess::MoveFlag::Check);
             }
@@ -560,15 +520,15 @@ static void RegisterTests() {
     });
 
     RegisterTest("CheckFlag: Promotion to knight check", []() {
-        // Promotion to knight that delivers a check (constructed scenario)
+        // knight promotion that checks
         Chess::Game b; load(b, "8/4k1P1/8/8/8/8/8/4K3 w - - 0 1");
         Chess::Move moves[Chess::MaxLegalMoves];
         unsigned int n = 0;
         n = legalMoves(b.GetBoard(), Chess::PieceColor::White, moves);
 
         for (unsigned int i = 0; i < n; ++i) {
-            if (moves[i].StartingSquare == Chess::To2DIndex(1, 6) &&  // g7
-                moves[i].TargetSquare == Chess::To2DIndex(0, 6) &&  // g8
+            if (moves[i].StartingSquare == Chess::To2DIndex(1, 6) && // g7
+                moves[i].TargetSquare == Chess::To2DIndex(0, 6) && // g8
                 Chess::HasFlag(moves[i].Flag, Chess::MoveFlag::PromoteToKnight)) {
                 return Chess::HasFlag(moves[i].Flag, Chess::MoveFlag::Check);
             }
@@ -576,17 +536,17 @@ static void RegisterTests() {
         return false;
     });
 
-    // Promotion that captures and gives check (promotion-capture)
+    // promotion capture that checks
     RegisterTest("CheckFlag: Promotion capture to queen gives check", []() {
-        // White pawn on b7 capturing a8 and promoting to queen that checks king on c8
+        // b7xa8=Q checks the king on c8
         Chess::Game b; load(b, "r1k5/1P6/p7/8/8/8/8/4K3 w - - 0 1");
         Chess::Move moves[Chess::MaxLegalMoves];
         unsigned int n = 0;
         n = legalMoves(b.GetBoard(), Chess::PieceColor::White, moves);
 
         for (unsigned int i = 0; i < n; ++i) {
-            if (moves[i].StartingSquare == Chess::To2DIndex(1, 1) &&  // b7
-                moves[i].TargetSquare == Chess::To2DIndex(0, 0) &&  // a8
+            if (moves[i].StartingSquare == Chess::To2DIndex(1, 1) && // b7
+                moves[i].TargetSquare == Chess::To2DIndex(0, 0) && // a8
                 Chess::HasFlag(moves[i].Flag, Chess::MoveFlag::PromoteToQueen)) {
                 return Chess::HasFlag(moves[i].Flag, Chess::MoveFlag::Check);
             }
@@ -594,9 +554,7 @@ static void RegisterTests() {
         return false;
     });
 
-    // -----------------------------------------------------------------------
-    // Check count correctness - total checks in a position must match
-    // -----------------------------------------------------------------------
+    // check count in a position must match the total
     RegisterTest("CheckCount: Starting position has 0 check moves", []() {
         Chess::Game b; auto s = load(b, "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1");
         return countCheckMoves(b, s) == 0;
@@ -609,29 +567,25 @@ static void RegisterTests() {
         return checks <= countMoves(b, s); // can't have more checks than moves
     });
 
-    // -----------------------------------------------------------------------
-    // In check - legal moves only
-    // -----------------------------------------------------------------------
+    // in check - legal moves only
     RegisterTest("InCheck: Only legal moves generated when in check", []() {
         Chess::Game b; auto s = load(b, "4R3/8/8/8/8/8/8/k3K3 b - - 0 1");
         unsigned int n = countMoves(b, s);
-        // Expect a small number but at least 1 legal reply (escape/capture)
+        // small number, at least 1 legal reply
         return n >= 1 && n <= 5;
     });
 
     RegisterTest("InCheck: Double check only king moves (robustness)", []() {
-        // This test merely ensures engine doesn't crash on double-check-like setups.
+        // just checks it doesn't crash on double-check-ish setups
         Chess::Game b; load(b, "6k1/8/8/8/2B5/8/8/4K1R1 w - - 0 1");
         auto s = Chess::PieceColor::Black;
-        unsigned int n = countMoves(b, s);
-        return n >= 0;
+        countMoves(b, s);
+        return true;
     });
 
-    // -----------------------------------------------------------------------
-    // Pins - pinned piece cannot move if it would expose king to check
-    // -----------------------------------------------------------------------
+    // pins: a pinned piece can't expose the king
     RegisterTest("Pin: Pinned piece moves are legal only along pin", []() {
-        // Bishop pinned along rank 1 by rook a1. Only moves along rank are legal.
+        // bishop pinned along rank 1 by Ra1, only moves along the rank
         Chess::Game b; load(b, "4k3/8/8/8/8/8/8/r3BK2 w - - 0 1");
         unsigned int n = countMoves(b, Chess::PieceColor::White);
         return n >= 1;
@@ -639,7 +593,7 @@ static void RegisterTests() {
 
     RegisterTest("Edge: Stalemate returns 0 moves", []() {
         Chess::Game b; auto s = load(b, "k7/8/1Q6/8/8/8/8/7K b - - 0 1");
-        // Black to move, stalemated (no legal moves).
+        // black to move, stalemate
         return countMoves(b, s) == 0;
     });
 
@@ -660,7 +614,7 @@ static void RegisterTests() {
     });
 
     RegisterTest("Edge: Castling not allowed through attacked square", []() {
-        // Black rook on f8 attacks f1 - white cannot castle kingside (through f1)
+        // Rf8 attacks f1, no kingside castle through it
         Chess::Game b; load(b, "4k3/5r2/8/8/8/8/8/4K2R w K - 0 1");
         Chess::Move moves[Chess::MaxLegalMoves];
         unsigned int n = 0;
@@ -674,7 +628,7 @@ static void RegisterTests() {
 
     RegisterTest("Edge: Castling not allowed while in check", []() {
         Chess::Game b; load(b, "3kr3/8/8/8/8/8/8/4K2R w K - 0 1");
-        // White king on e1 is currently in check from rook on e8 (so castling must be disallowed)
+        // king in check from Re8, no castling
         Chess::Move moves[Chess::MaxLegalMoves];
         unsigned int n = 0;
         n = legalMoves(b.GetBoard(), Chess::PieceColor::White, moves);
@@ -686,9 +640,8 @@ static void RegisterTests() {
     });
 
     RegisterTest("Edge: EP pin detection (horizontal) - illegal if exposes king", []() {
-        // If en-passant capture would expose the king horizontally to a rook, it must be illegal.
-        // White king on e5, white pawn on d5, black pawn on c5 (en-passant target c6).
-        // If exd6 ep were allowed, the file would open and rook on a5 would give check; that move must be illegal.
+        // ep capture exposing the king to a rook horizontally must be illegal
+        // king e5, white pawn d5, black pawn c5 (ep target c6)
         Chess::Game b; load(b, "8/8/8/rPpK4/8/8/8/4k3 w - c6 0 1");
         Chess::Move moves[Chess::MaxLegalMoves];
         unsigned int n = 0;
@@ -707,68 +660,62 @@ static void RegisterTests() {
     });
 
     RegisterTest("Edge: Move count never exceeds MaxLegalMoves", []() {
-        // Stress position with many possible moves; ensure we cap at MaxLegalMoves
+        // many moves, must cap at MaxLegalMoves
         Chess::Game b; auto s = load(b,
             "R6R/3Q4/1Q4Q1/4Q3/2Q4Q/Q4Q2/pp1Q4/kBNN1KB1 w - - 0 1");
         unsigned int n = countMoves(b, s);
         return n <= Chess::MaxLegalMoves;
     });
 
-    // =======================================================================
-    // Draw detection tests
-    // =======================================================================
+#pragma region Draw detection tests
 
-    // -----------------------------------------------------------------------
     // FiftyMoveRule
-    // The half-move clock is the 5th field in FEN. The rule triggers at >= 100.
-    // -----------------------------------------------------------------------
+    // triggers at clock >= 100
 
-    // Clock at exactly 100 - must be draw.
+    // clock 100: draw
     RegisterTest("Draw: FiftyMove clock=100 is draw", []() {
         Chess::Game b;
         load(b, "8/8/4k3/8/8/4K3/8/8 w - - 100 1");
         return b.GetBoard().FiftyMoveRule();
     });
 
-    // Clock at 99 - must NOT be draw yet.
+    // clock 99: not yet
     RegisterTest("Draw: FiftyMove clock=99 is not draw", []() {
         Chess::Game b;
         load(b, "8/8/4k3/8/8/4K3/8/8 w - - 99 1");
         return !b.GetBoard().FiftyMoveRule();
     });
 
-    // Clock at 101 - also a draw (>= 100).
+    // clock 101: draw
     RegisterTest("Draw: FiftyMove clock=101 is draw", []() {
         Chess::Game b;
         load(b, "8/8/4k3/8/8/4K3/8/8 w - - 101 1");
         return b.GetBoard().FiftyMoveRule();
     });
 
-    // A pawn move resets the clock, so immediately after loading clock=0, not a draw.
+    // pawn move resets the clock, not a draw
     RegisterTest("Draw: FiftyMove clock=0 is not draw", []() {
         Chess::Game b;
         load(b, Chess::DefaultFEN);
         return !b.GetBoard().FiftyMoveRule();
     });
 
-    // -----------------------------------------------------------------------
-    // Threefold repetition
-    // -----------------------------------------------------------------------
+    // threefold repetition
 
     RegisterTest("Draw: Threefold repetition detected after 3rd occurrence", []() {
         Chess::Game b;
-        Chess::PieceColor side = load(b, "4k3/8/8/8/8/8/8/4K3 w - - 0 1");
-        // side == White. GameHistory has 1 entry (hash of initial position).
+        load(b, "4k3/8/8/8/8/8/8/4K3 w - - 0 1");
+        // white to move, history has 1 entry (the start hash)
 
-        // Round trip 1: white Ke1->d1, black Ke8->d8, white Kd1->e1, black Kd8->e8
-        // After this, the initial position hash appears a 2nd time - not yet a draw.
+        // round trip 1: white Ke1->d1, black Ke8->d8, white Kd1->e1, black Kd8->e8
+        // start hash seen twice, not a draw yet
         if (!doMove(b, Chess::PieceColor::White, "e1d1")) return false;
         if (!doMove(b, Chess::PieceColor::Black, "e8d8")) return false;
         if (!doMove(b, Chess::PieceColor::White, "d1e1")) return false;
         if (!doMove(b, Chess::PieceColor::Black, "d8e8")) return false;
         if (b.IsThreefoldRepetition()) return false; // 2 occurrences, not yet
 
-        // Round trip 2: same moves again -> 3rd occurrence
+        // round trip 2: 3rd occurrence
         if (!doMove(b, Chess::PieceColor::White, "e1d1")) return false;
         if (!doMove(b, Chess::PieceColor::Black, "e8d8")) return false;
         if (!doMove(b, Chess::PieceColor::White, "d1e1")) return false;
@@ -777,12 +724,12 @@ static void RegisterTests() {
         return b.IsThreefoldRepetition(); // 3rd occurrence: must be draw
     });
 
-    // Two occurrences is not yet a draw.
+    // 2 occurrences is no draw
     RegisterTest("Draw: Threefold not triggered after only 2 occurrences", []() {
         Chess::Game b;
         load(b, "4k3/8/8/8/8/8/8/4K3 w - - 0 1");
 
-        // One round trip -> 2nd occurrence.
+        // one round trip: 2nd occurrence
         if (!doMove(b, Chess::PieceColor::White, "e1d1")) return false;
         if (!doMove(b, Chess::PieceColor::Black, "e8d8")) return false;
         if (!doMove(b, Chess::PieceColor::White, "d1e1")) return false;
@@ -791,16 +738,14 @@ static void RegisterTests() {
         return !b.IsThreefoldRepetition(); // must NOT be a draw yet
     });
 
-    // A fresh board (single occurrence) is never a repetition draw.
+    // fresh board is never a repetition draw
     RegisterTest("Draw: Threefold not triggered on fresh load", []() {
         Chess::Game b;
         load(b, "4k3/8/8/8/8/8/8/4K3 w - - 0 1");
         return !b.IsThreefoldRepetition();
     });
 
-    // -----------------------------------------------------------------------
-    // Insufficient material
-    // -----------------------------------------------------------------------
+    // insufficient material
 
     // K vs K
     RegisterTest("Draw: Insufficient K vs K", []() {
@@ -809,73 +754,71 @@ static void RegisterTests() {
         return b.GetBoard().HasInsufficientMaterial();
     });
 
-    // K+B vs K - bishop alone cannot force mate
+    // K+B vs K, can't mate
     RegisterTest("Draw: Insufficient K+B vs K", []() {
         Chess::Game b;
         load(b, "8/8/4k3/8/8/4K3/8/5B2 w - - 0 1");
         return b.GetBoard().HasInsufficientMaterial();
     });
 
-    // K+N vs K - knight alone cannot force mate
+    // K+N vs K, can't mate
     RegisterTest("Draw: Insufficient K+N vs K", []() {
         Chess::Game b;
         load(b, "8/8/4k3/8/8/4K3/8/5N2 w - - 0 1");
         return b.GetBoard().HasInsufficientMaterial();
     });
 
-    // K+N+N vs K - two knights cannot force mate (the engine treats this as draw)
+    // K+N+N vs K, engine calls it a draw
     RegisterTest("Draw: Insufficient K+N+N vs K", []() {
         Chess::Game b;
         load(b, "8/8/4k3/8/8/4K3/8/4NN2 w - - 0 1");
         return b.GetBoard().HasInsufficientMaterial();
     });
 
-    // K+N vs K+N - neither side has mating material
+    // K+N vs K+N, no mating material
     RegisterTest("Draw: Insufficient K+N vs K+N", []() {
         Chess::Game b;
         load(b, "8/8/4k3/5n2/8/4K3/8/5N2 w - - 0 1");
         return b.GetBoard().HasInsufficientMaterial();
     });
 
-    // K+B vs K+B same color - bishops on same color squares, both light
+    // K+B vs K+B, both bishops light
     RegisterTest("Draw: Insufficient K+B vs K+B same color squares", []() {
         Chess::Game b;
         load(b, "2b1k3/8/8/8/8/8/8/4KB2 w - - 0 1");
         return b.GetBoard().HasInsufficientMaterial();
     });
 
-    // K+B vs K+B different color squares - one light, one dark -> NOT a draw.
-    // White bishop on f1 (light), black bishop on d8 (dark: rank 0, file 3 -> (0+3)%2=1 -> dark).
+    // K+B vs K+B on opposite colors: NOT a draw
+    // f1 is light, d8 is dark
     RegisterTest("Draw: Sufficient K+B vs K+B different color squares", []() {
         Chess::Game b;
         load(b, "3bk3/8/8/8/8/8/8/4KB2 w - - 0 1");
         return !b.GetBoard().HasInsufficientMaterial();
     });
 
-    // K+Q vs K - queen is mating material
+    // K+Q vs K, mating material
     RegisterTest("Draw: Sufficient K+Q vs K is not draw", []() {
         Chess::Game b;
         load(b, "8/8/4k3/8/8/4K3/8/5Q2 w - - 0 1");
         return !b.GetBoard().HasInsufficientMaterial();
     });
 
-    // K+R vs K - rook is mating material
+    // K+R vs K, mating material
     RegisterTest("Draw: Sufficient K+R vs K is not draw", []() {
         Chess::Game b;
         load(b, "8/8/4k3/8/8/4K3/8/5R2 w - - 0 1");
         return !b.GetBoard().HasInsufficientMaterial();
     });
 
-    // K+P vs K - pawn can promote, so it's not insufficient
+    // K+P vs K, pawn can promote
     RegisterTest("Draw: Sufficient K+P vs K is not draw", []() {
         Chess::Game b;
         load(b, "8/8/4k3/8/8/4K3/5P2/8 w - - 0 1");
         return !b.GetBoard().HasInsufficientMaterial();
     });
 
-    // =======================================================================
-    // Capture generator
-    // =======================================================================
+#pragma region Capture generator
 
     RegisterTest("CaptureGen: matches legal gen at startpos", []() {
         Chess::Game b; auto s = load(b, Chess::DefaultFEN);
@@ -887,7 +830,7 @@ static void RegisterTests() {
         return captureGenMatchesLegalGen(b, s);
     });
 
-    // The en-passant landing square can itself block a check ray
+    // ep landing square can block a check ray
     RegisterTest("CaptureGen: EP capture whose landing square blocks a check ray", []() {
         Chess::Game b; load(b, "2r3k1/8/8/2pP4/8/8/8/2K5 w - c6 0 1");
         Chess::Move caps[Chess::MaxLegalMoves];
@@ -900,8 +843,7 @@ static void RegisterTests() {
         return false;
     });
 
-    // Same horizontal-pin EP position as the "Edge: EP pin detection" test above,
-    // but checked through the capture generator specifically.
+    // same horizontal pin ep position as "Edge: EP pin detection", through the capture generator
     RegisterTest("CaptureGen: EP pin detection (horizontal) excludes the capture", []() {
         Chess::Game b; load(b, "8/8/8/rPpK4/8/8/8/4k3 w - c6 0 1");
         Chess::Move caps[Chess::MaxLegalMoves];
@@ -914,8 +856,7 @@ static void RegisterTests() {
         return true;
     });
 
-    // Full-tree consistency check (every capture move generated or missed, depth 3,
-    // from a position dense with en-passant and promotion opportunities).
+    // full tree check, every capture generated or missed, depth 3, position dense with ep and promotions
     RegisterTest("CaptureGen: full consistency vs legal gen, pos4 d3", []() {
         Chess::Game b; auto s = load(b, "r3k2r/Pppp1ppp/1b6/8/8/1B6/pPPP1PPP/R3K2R b KQkq - 0 1");
         return captureGenConsistentAtDepth(b, s, 3);
@@ -926,17 +867,12 @@ static void RegisterTests() {
         return captureGenConsistentAtDepth(b, s, 3);
     });
 
-    // =======================================================================
-    // En-passant
-    // =======================================================================
+#pragma region En-passant
 
-    // The a7 pawn's only legal reply is en-passant (exd6 is the sole way to
-    // meet the discovered-check threat); its normal single/double pushes must
-    // still be generated and legal too, since they aren't forced here - this
-    // guards against a continue that skips a pawn's pushes while rejecting its EP move.
+    // a7's only legal reply is exd6 ep, its normal pushes must still be generated (guards a continue that skips pushes)
     RegisterTest("EnPassant: normal pushes survive alongside a legal EP capture", []() {
         Chess::Game b; load(b, "8/8/8/2pP4/8/8/8/k3K3 w - c6 0 1");
-        // d5 should still have a one-square push to d6 available (not consumed by the EP branch)
+        // d5 still has its push to d6, the ep branch must not eat it
         return findMove(b, Chess::PieceColor::White,
             Chess::To2DIndex(3, 3), // d5
             Chess::To2DIndex(2, 3), // d6
@@ -944,8 +880,7 @@ static void RegisterTests() {
         );
     });
 
-    // Pawns not on their home rank must never attempt a double push, and must
-    // not crash/UB when checked for one.
+    // pawns off their home rank must never try a double push, no UB
     RegisterTest("EnPassant: no double push offered off the home rank", []() {
         Chess::Game b; load(b, "4k3/8/8/4P3/8/8/8/4K3 w - - 0 1");
         Chess::Move moves[Chess::MaxLegalMoves];
@@ -961,24 +896,19 @@ static void RegisterTests() {
         return true;
     });
 
-    // HasAnyLegalMoves must agree with getAllLegalMoves's count in a position
-    // where en-passant is among the legal replies (the original double-push
-    // bug could desync HasAnyLegalMoves specifically, since it recomputes moves independently).
+    // HasAnyLegalMoves must agree with the legal move count when ep is a reply
     RegisterTest("EnPassant: HasAnyLegalMoves agrees when EP is available", []() {
         Chess::Game b; auto s = load(b, "8/8/8/2pP4/8/8/8/k3K3 w - c6 0 1");
         return b.GetBoard().HasAnyLegalMoves() == (countMoves(b, s) > 0);
     });
 
-    // Perft on a position built specifically to have overlapping en-passant,
-    // pin, and discovered-check interactions on the same rank.
+    // perft on a position mixing ep, pins and discovered checks on one rank
     RegisterPerftTest(
         "Position 19 (EP/pin stress)", "8/8/8/r2pP2k/8/8/4K3/8 w - d6 0 1",
         {10, 152, 1056, 18682, 125111}
     );
 
-    // =======================================================================
-    // Incremental state (material / PST / phase / color occupancy) sanity.
-    // =======================================================================
+#pragma region Incremental state (material / PST / phase / color occupancy) sanity
 
     RegisterTest("Incremental: survives a normal move + undo-by-copy", []() {
         Chess::Game b; auto s = load(b, Chess::DefaultFEN);
@@ -1001,11 +931,9 @@ static void RegisterTests() {
         return doMove(b, s, "c7b8q");
     });
 
-    // =======================================================================
-    // En passant that opens a diagonal to the king (found while refactoring)
-    // =======================================================================
+#pragma region En passant that opens a diagonal to the king (found while refactoring)
 
-    // d5 is the pawn that just moved, taking it en passant would leave the king on h1 facing the bishop on a8
+    // d5 just moved, taking it ep leaves the king on h1 facing the bishop on a8
     RegisterTest("Edge: EP capture that exposes the king on a diagonal is illegal", []() {
         Chess::Game b; auto s = load(b, "b3k3/8/8/3pP3/8/8/8/7K w - d6 0 1");
         return countMoves(b, s) == 4 && !doMove(b, s, "e5d6");
@@ -1022,11 +950,9 @@ static void RegisterTests() {
         return doMove(b, s, "e5d6");
     });
 
-    // =======================================================================
-    // Invariants over random games
-    // =======================================================================
+#pragma region Invariants over random games
 
-    // every legal move keeps the own king safe, and the incremental state matches a board rebuilt from scratch
+    // legal moves keep the own king safe, incremental state matches a rebuilt board
     RegisterTest("Invariant: random playouts keep hash, eval state and king safety consistent", []() {
         const char* fens[] = {
             Chess::DefaultFEN,
@@ -1054,7 +980,7 @@ static void RegisterTests() {
                         Chess::Board after = b;
                         after.DoMove(moves[i]);
 
-                        // the side that just moved must not be in check
+                        // mover must not be in check
                         Chess::Board flipped = after;
                         flipped.FlipSideToMove();
                         if (flipped.IsUnderCheck()) return false;
@@ -1078,9 +1004,7 @@ static void RegisterTests() {
         return true;
     });
 
-    // =======================================================================
-    // Board state
-    // =======================================================================
+#pragma region Board state
 
     RegisterTest("Board: full move number goes up after every black move", []() {
         Chess::Game b; auto s = load(b, Chess::DefaultFEN);
@@ -1113,7 +1037,7 @@ static void RegisterTests() {
         if (b.GetSideToMove() != Chess::PieceColor::Black || b.GetEnPassantSquare() != Chess::NullPos) return false;
         if (b.GetHash() == before) return false;
 
-        // a null move of the same position without an en passant square gives the same hash
+        // null move without an ep square gives the same hash
         Chess::Game other; load(other, "4k3/8/8/2pP4/8/8/8/4K3 w - - 0 1");
         Chess::Board c = other.GetBoard();
         c.DoNullMove();
@@ -1121,9 +1045,7 @@ static void RegisterTests() {
         return c.GetHash() == b.GetHash();
     });
 
-    // =======================================================================
-    // Game: outcomes and repetition history
-    // =======================================================================
+#pragma region Game: outcomes and repetition history
 
     RegisterTest("Game: checkmate", []() {
         Chess::Game g; auto s = load(g, Chess::DefaultFEN);
@@ -1153,7 +1075,7 @@ static void RegisterTests() {
         return g.GetOutcome() == Chess::Outcome::ThreefoldRepetition;
     });
 
-    // a copy of a game keeps its own history, searching or playing on a copy never touches the original
+    // copy keeps its own history, original never touched
     RegisterTest("Game: copies don't share history", []() {
         Chess::Game g; auto s = load(g, Chess::DefaultFEN);
         Chess::Game copy = g;
@@ -1162,9 +1084,7 @@ static void RegisterTests() {
         return g.GetHistory().size() == 1 && copy.GetHistory().size() == 2 && g.GetBoard().GetHash() != copy.GetBoard().GetHash();
     });
 
-    // =======================================================================
-    // Notation
-    // =======================================================================
+#pragma region Notation
 
     RegisterTest("Notation: FEN round trip", []() {
         for (const char* fen : {
@@ -1206,16 +1126,16 @@ static void RegisterTests() {
         return (
             Plausible(Chess::DefaultFEN) &&
             Plausible("rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq e6 0 2") &&
-            !Plausible("4k3/8/8/8/8/8/8/4K3 w K - 0 1") &&                                // castling without a rook
-            !Plausible("4k3/8/8/8/8/8/8/R3K3 w k - 0 1") &&                               // castling for a side that has no king and rook at home
-            !Plausible("rnbqkbnr/pppp1ppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR w KQkq e6 0 2") &&  // nothing moved to e5
-            !Plausible("4k3/8/8/8/8/8/4P3/P3K3 w - - 0 1")                                // pawn on the first rank
+            !Plausible("4k3/8/8/8/8/8/8/4K3 w K - 0 1") && // castling without a rook
+            !Plausible("4k3/8/8/8/8/8/8/R3K3 w k - 0 1") && // castling for a side that has no king and rook at home
+            !Plausible("rnbqkbnr/pppp1ppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR w KQkq e6 0 2") && // nothing moved to e5
+            !Plausible("4k3/8/8/8/8/8/4P3/P3K3 w - - 0 1") // pawn on the first rank
         );
     });
 
     RegisterTest("Notation: the side that just moved can't be left in check", []() {
-        const auto p = Chess::Notation::ParseFen("4k3/8/8/8/8/8/8/4RK2 w - - 0 1");   // black king attacked, white to move
-        const auto q = Chess::Notation::ParseFen("4k3/8/8/8/8/8/8/4RK2 b - - 0 1");   // black to move and in check, fine
+        const auto p = Chess::Notation::ParseFen("4k3/8/8/8/8/8/8/4RK2 w - - 0 1"); // black king attacked, white to move
+        const auto q = Chess::Notation::ParseFen("4k3/8/8/8/8/8/8/4RK2 b - - 0 1"); // black to move and in check, fine
         return p && q && !Chess::Notation::IsPlausible(*p) && Chess::Notation::IsPlausible(*q);
     });
 
@@ -1228,12 +1148,12 @@ static void RegisterTests() {
         const auto under = Chess::Notation::ParseUci(b, "b7b8n");
 
         return (
-            castle && Chess::isCastle(castle->Flag) &&
+            castle && Chess::IsCastle(castle->Flag) &&
             promo && Chess::PromotionPiece(promo->Flag) == Chess::PieceType::Queen && Chess::HasFlag(promo->Flag, Chess::MoveFlag::Capture) &&
             under && Chess::PromotionPiece(under->Flag) == Chess::PieceType::Knight &&
-            !Chess::Notation::ParseUci(b, "b7b8") &&         // promotion without a piece
-            !Chess::Notation::ParseUci(b, "e1e3") &&         // not a legal move
-            !Chess::Notation::ParseUci(b, "e8e7") &&         // not that side's turn
+            !Chess::Notation::ParseUci(b, "b7b8") && // promotion without a piece
+            !Chess::Notation::ParseUci(b, "e1e3") && // not a legal move
+            !Chess::Notation::ParseUci(b, "e8e7") && // not that side's turn
             !Chess::Notation::ParseUci(b, "e1") &&
             !Chess::Notation::ParseUci(b, "z1z2") &&
             Chess::Notation::ToUci(*promo) == "b7a8q" && Chess::Notation::ToUci(Chess::Move()) == "0000"
@@ -1289,9 +1209,7 @@ static void RegisterTests() {
         return pgn.find("[SetUp \"1\"]") != std::string::npos && pgn.find("7... Kd8 8. Kd2 Ke8 *") != std::string::npos;
     });
 
-    // =======================================================================
-    // Engine
-    // =======================================================================
+#pragma region Engine
 
     RegisterTest("Engine: finds mate in one", []() {
         Chess::Engine engine(8);
@@ -1310,7 +1228,7 @@ static void RegisterTests() {
         return mate && *mate == 1;
     });
 
-    // two fresh engines, or one engine after NewGame, search exactly the same tree
+    // fresh engines / after NewGame search the same tree
     RegisterTest("Engine: single threaded search is deterministic and NewGame resets everything", []() {
         Chess::Game g; load(g, "r1bqkb1r/pppp1ppp/2n2n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4");
 
@@ -1337,7 +1255,7 @@ static void RegisterTests() {
 
         Chess::Move best;
         std::jthread worker([&](std::stop_token stop) {
-            best = engine.FindBestMoveByTime(g, std::numeric_limits<int>::max(), false, stop);
+            best = engine.FindBestMoveByFixedTime(g, std::numeric_limits<int>::max(), false, stop);
         });
 
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
@@ -1347,7 +1265,7 @@ static void RegisterTests() {
         return best && !g.GetBoard().GetLegalMoves(best.StartingSquare).empty();
     });
 
-    // a stop requested before the search even started must not be lost
+    // early stop must not be lost
     RegisterTest("Engine: a stop requested before the search starts is honored", []() {
         Chess::Engine engine(16);
         Chess::Game g; load(g, Chess::DefaultFEN);
@@ -1356,7 +1274,7 @@ static void RegisterTests() {
         source.request_stop();
 
         const auto start = std::chrono::steady_clock::now();
-        const Chess::Move best = engine.FindBestMoveByTime(g, 60000, false, source.get_token());
+        const Chess::Move best = engine.FindBestMoveByFixedTime(g, 60000, false, source.get_token());
         const auto elapsed = std::chrono::steady_clock::now() - start;
 
         return best && elapsed < std::chrono::seconds(2);
@@ -1367,13 +1285,13 @@ static void RegisterTests() {
         Chess::Game g; load(g, "r1bqkb1r/pppp1ppp/2n2n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4");
 
         const auto start = std::chrono::steady_clock::now();
-        const Chess::Move best = engine.FindBestMoveByTime(g, 200, false);
+        const Chess::Move best = engine.FindBestMoveByFixedTime(g, 200, false);
         const auto elapsed = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
 
         return best && elapsed > 150 && elapsed < 600;
     });
 
-    // two engines share nothing, so they can think at the same time (the game's engine and the eval bar)
+    // engines share nothing, can think at the same time (game + eval bar)
     RegisterTest("Engine: separate engines can search at the same time", []() {
         Chess::Game g; load(g, "r1bqkb1r/pppp1ppp/2n2n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4");
 
@@ -1381,7 +1299,7 @@ static void RegisterTests() {
         player.SetThreads(2);
 
         Chess::Move best; float confidence = -1.f;
-        std::jthread a([&](std::stop_token stop) { best = player.FindBestMoveByTime(g, 300, false, stop); });
+        std::jthread a([&](std::stop_token stop) { best = player.FindBestMoveByFixedTime(g, 300, false, stop); });
         std::jthread b([&](std::stop_token stop) { confidence = analysis.GetConfidence(g, 200, stop); });
         a.join(); b.join();
 
@@ -1398,7 +1316,7 @@ static void RegisterTests() {
         return best && !g.GetBoard().GetLegalMoves(best.StartingSquare).empty();
     });
 
-    // the opening book only ever gives legal moves
+    // book only gives legal moves
     RegisterTest("Engine: opening book move is legal", []() {
         Chess::Engine engine(8);
         Chess::Game g; load(g, Chess::DefaultFEN);
@@ -1407,7 +1325,7 @@ static void RegisterTests() {
         return m && Chess::Notation::ParseUci(g.GetBoard(), Chess::Notation::ToUci(m)).has_value();
     });
 
-    // the promotion piece is part of a move, a move without one stands for any promotion on those squares
+    // promotion piece is part of a move, none = any promotion on those squares
     RegisterTest("Move: equality respects the promotion piece", []() {
         const Chess::Move bare(8, 0);
         const Chess::Move queen(8, 0, Chess::MoveFlag::PromoteToQueen);
@@ -1449,10 +1367,10 @@ static void RegisterTests() {
 
         const Chess::Move best = engine.FindBestMoveByDepth(g, 6, false);
 
-        return best && Chess::isPromotion(best.Flag) && Chess::PromotionPiece(best.Flag) == Chess::PieceType::Queen;
+        return best && Chess::IsPromotion(best.Flag) && Chess::PromotionPiece(best.Flag) == Chess::PieceType::Queen;
     });
 
-    // a mate that is already proven ends the search, only an infinite search keeps going
+    // proven mate ends the search, only infinite keeps going
     RegisterTest("Engine: a proven mate ends the search at once", []() {
         Chess::Engine engine(8);
         Chess::Game g; load(g, "6k1/5ppp/8/8/8/8/8/R5K1 w - - 0 1");
@@ -1461,7 +1379,7 @@ static void RegisterTests() {
         engine.SetInfoCallback([&](const Chess::SearchInfo& info) { depth = info.Depth; });
 
         const auto start = std::chrono::steady_clock::now();
-        const Chess::Move best = engine.FindBestMoveByTime(g, 5000, false);
+        const Chess::Move best = engine.FindBestMoveByFixedTime(g, 5000, false);
         const auto elapsed = std::chrono::steady_clock::now() - start;
 
         return Chess::Notation::ToUci(best) == "a1a8" && depth == 1 && elapsed < std::chrono::seconds(1);
@@ -1502,7 +1420,7 @@ static void RegisterTests() {
         return Chess::Notation::ToUci(best) == "a8b8" && reports == 1;
     });
 
-    // checkmate and stalemate positions have no move to give
+    // mate / stalemate give no move
     RegisterTest("Engine: no legal moves gives no move", []() {
         Chess::Engine engine(8);
         Chess::Game mated, stalemate;
@@ -1512,19 +1430,19 @@ static void RegisterTests() {
         return !engine.FindBestMoveByDepth(mated, 4, false) && !engine.FindBestMoveByDepth(stalemate, 4, false);
     });
 
-    // a repetition that the game history already holds is seen by the search
+    // search sees repetitions held in the game history
     RegisterTest("Engine: sees repetitions from the game history", []() {
         Chess::Game g; auto s = load(g, "4k3/8/8/8/8/8/8/R3K3 w - - 0 1");
         const char* trip[] = {"e1d1", "e8d8", "d1e1", "d8e8"};
 
-        // the position has now occurred twice, repeating it once more is a draw
+        // seen twice, once more is a draw
         for (const char* m : trip) if (!doMove(g, s, m)) return false;
         if (!doMove(g, s, "e1d1") || !doMove(g, s, "e8d8")) return false;
 
         Chess::Engine engine(8);
         const Chess::Move best = engine.FindBestMoveByDepth(g, 8, false);
 
-        // d1e1 would make the third occurrence of the position and the engine is a rook up
+        // d1e1 = 3rd occurrence, engine is a rook up
         return best && Chess::Notation::ToUci(best) != "d1e1";
     });
 }

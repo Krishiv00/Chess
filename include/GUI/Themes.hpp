@@ -118,12 +118,12 @@ namespace Themes {
     public:
         Chesscom();
 
-        virtual void RenderMarker(sf::RenderTarget& target, sf::Vector2f position, float squareSize) const override;
+        void RenderMarker(sf::RenderTarget& target, sf::Vector2f position, float squareSize) const override;
 
-        virtual void RenderCaptureOverlay(sf::RenderTarget& target, sf::Vector2f position, float squareSize, float grow) const override;
+        void RenderCaptureOverlay(sf::RenderTarget& target, sf::Vector2f position, float squareSize, float grow) const override;
 
         [[nodiscard]]
-        virtual sf::Color GetSelectedPiece() const override;
+        sf::Color GetSelectedPiece() const override;
     };
 
     class ChesscomGlass final : public Chesscom {
@@ -210,12 +210,12 @@ namespace Themes {
     public:
         Lichess();
 
-        virtual void RenderMarker(sf::RenderTarget& target, sf::Vector2f position, float squareSize) const override;
+        void RenderMarker(sf::RenderTarget& target, sf::Vector2f position, float squareSize) const override;
 
-        virtual void RenderCaptureOverlay(sf::RenderTarget& target, sf::Vector2f position, float squareSize, float grow) const override;
+        void RenderCaptureOverlay(sf::RenderTarget& target, sf::Vector2f position, float squareSize, float grow) const override;
 
         [[nodiscard]]
-        virtual sf::Color GetSelectedPiece() const override;
+        sf::Color GetSelectedPiece() const override;
     };
 
     class LichessBlue final : public Lichess {
@@ -245,7 +245,7 @@ namespace Themes {
         return std::make_unique<T>();
     }
 
-    inline constexpr const Factory Factories[] = {
+    constexpr inline const Factory Factories[] = {
         Make<Chesscom>,
         Make<Lichess>,
         Make<ChesscomGlass>,

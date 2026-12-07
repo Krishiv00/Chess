@@ -10,87 +10,85 @@
 #include <random>
 #include <thread>
 
-namespace {
-    // no I, L, O, 0 or 1
-    constexpr std::string_view Alphabet = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+// no I, L, O, 0 or 1
+static constexpr inline const std::string_view Alphabet = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 
-    // anything bigger than this didn't come from this app
-    constexpr std::size_t MaxLine = 256;
-    constexpr std::size_t MaxBuffered = 1024;
-    constexpr std::size_t MaxQueuedOutput = 8192;
-    constexpr std::size_t ReadBudget = 4096; // per frame
-    constexpr int LineBudget = 32;
+// bigger than this = not from this app
+static constexpr inline const std::size_t MaxLine = 256;
+static constexpr inline const std::size_t MaxBuffered = 1024;
+static constexpr inline const std::size_t MaxQueuedOutput = 8192;
+static constexpr inline const std::size_t ReadBudget = 4096; // per frame
+static constexpr inline const int LineBudget = 32;
 
-    constexpr std::size_t MaxPending = 8;
-    constexpr float PendingTimeout = 5.f;
+static constexpr inline const std::size_t MaxPending = 8;
+static constexpr inline const float PendingTimeout = 5.f;
 
-    constexpr float PingInterval = 4.f;
-    constexpr float SilenceLimit = 12.f;
-    constexpr float ResumeWindow = 60.f;
-    constexpr float ResumeHandshake = 5.f;
+static constexpr inline const float PingInterval = 4.f;
+static constexpr inline const float SilenceLimit = 12.f;
+static constexpr inline const float ResumeWindow = 60.f;
+static constexpr inline const float ResumeHandshake = 5.f;
 
-    constexpr float RelayDelay = 1.5f; // prefer local play till this timer
-    constexpr float LanOnlyJoinTime = 6.f;
-    constexpr float RelayJoinTime = 60.f;
-    constexpr float RelayRetryDelay = 3.f;
-    constexpr int RelayPollSeconds = 15;
-    constexpr int RelayHttpTimeout = 25;
-    constexpr float RelayDeadAfter = 20.f;
-    constexpr std::size_t MaxRelayLines = 256;
+static constexpr inline const float RelayDelay = 1.5f; // prefer local play till this timer
+static constexpr inline const float LanOnlyJoinTime = 6.f;
+static constexpr inline const float RelayJoinTime = 60.f;
+static constexpr inline const float RelayRetryDelay = 3.f;
+static constexpr inline const int RelayPollSeconds = 15;
+static constexpr inline const int RelayHttpTimeout = 25;
+static constexpr inline const float RelayDeadAfter = 20.f;
+static constexpr inline const std::size_t MaxRelayLines = 256;
 
-    constexpr unsigned MaxNameLength = 20;
+static constexpr inline const unsigned MaxNameLength = 20;
 
-    std::string RandomText(std::size_t length) {
-        std::random_device device;
-        std::seed_seq seed{device(), device(), device(), static_cast<unsigned>(std::chrono::steady_clock::now().time_since_epoch().count())};
-        std::mt19937_64 generator(seed);
-        std::uniform_int_distribution<std::size_t> pick(0, Alphabet.size() - 1);
+static std::string RandomText(std::size_t length) {
+    std::random_device device;
+    std::seed_seq seed{device(), device(), device(), static_cast<unsigned>(std::chrono::steady_clock::now().time_since_epoch().count())};
+    std::mt19937_64 generator(seed);
+    std::uniform_int_distribution<std::size_t> pick(0, Alphabet.size() - 1);
 
-        std::string text;
-        for (std::size_t i = 0; i < length; ++i) text += Alphabet[pick(generator)];
+    std::string text;
+    for (std::size_t i = 0; i < length; ++i) text += Alphabet[pick(generator)];
 
-        return text;
+    return text;
+}
+
+static bool IsToken(const std::string& text) {
+    return text.size() == 16 && std::all_of(text.begin(), text.end(), [](char c) { return Alphabet.find(c) != std::string_view::npos; });
+}
+
+static bool IsLocalAddress(sf::IpAddress address) {
+    const uint32_t v = address.toInteger();
+    const unsigned a = v >> 24, b = (v >> 16) & 0xFF;
+
+    return a == 10 || a == 127 || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168) || (a == 169 && b == 254);
+}
+
+static std::string CleanName(const std::string& name) {
+    std::string clean;
+
+    for (const char c : name) {
+        if (c >= 32 && c <= 126 && clean.size() < MaxNameLength) clean += c;
     }
 
-    bool IsToken(const std::string& text) {
-        return text.size() == 16 && std::all_of(text.begin(), text.end(), [](char c) { return Alphabet.find(c) != std::string_view::npos; });
-    }
+    const std::size_t first = clean.find_first_not_of(' ');
+    const std::size_t last = clean.find_last_not_of(' ');
 
-    bool IsLocalAddress(sf::IpAddress address) {
-        const std::uint32_t v = address.toInteger();
-        const unsigned a = v >> 24, b = (v >> 16) & 0xFF;
+    return first == std::string::npos ? "Player" : clean.substr(first, last - first + 1);
+}
 
-        return a == 10 || a == 127 || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168) || (a == 169 && b == 254);
-    }
+static bool IsFenText(const std::string& text) {
+    return !text.empty() && text.size() <= 120 && std::all_of(text.begin(), text.end(), [](unsigned char c) {
+        return std::isalnum(c) || c == '/' || c == ' ' || c == '-';
+    });
+}
 
-    std::string CleanName(const std::string& name) {
-        std::string clean;
+static bool IsMoveToken(const std::string& text) {
+    const auto file = [](char c) { return c >= 'a' && c <= 'h'; };
+    const auto rank = [](char c) { return c >= '1' && c <= '8'; };
 
-        for (const char c : name) {
-            if (c >= 32 && c <= 126 && clean.size() < MaxNameLength) clean += c;
-        }
+    if (text.size() != 4 && text.size() != 5) return false;
+    if (!file(text[0]) || !rank(text[1]) || !file(text[2]) || !rank(text[3])) return false;
 
-        const std::size_t first = clean.find_first_not_of(' ');
-        const std::size_t last = clean.find_last_not_of(' ');
-
-        return first == std::string::npos ? "Player" : clean.substr(first, last - first + 1);
-    }
-
-    bool IsFenText(const std::string& text) {
-        return !text.empty() && text.size() <= 120 && std::all_of(text.begin(), text.end(), [](unsigned char c) {
-            return std::isalnum(c) || c == '/' || c == ' ' || c == '-';
-        });
-    }
-
-    bool IsMoveToken(const std::string& text) {
-        const auto file = [](char c) { return c >= 'a' && c <= 'h'; };
-        const auto rank = [](char c) { return c >= '1' && c <= '8'; };
-
-        if (text.size() != 4 && text.size() != 5) return false;
-        if (!file(text[0]) || !rank(text[1]) || !file(text[2]) || !rank(text[3])) return false;
-
-        return text.size() == 4 || std::string_view("qrbn").find(text[4]) != std::string_view::npos;
-    }
+    return text.size() == 4 || std::string_view("qrbn").find(text[4]) != std::string_view::npos;
 }
 
 #pragma region Codes

@@ -48,7 +48,7 @@ private:
     std::optional<Snapshot> m_Inspection;
 
 public:
-    // if the position can be player. No-op if not
+    // plays it if the position allows, else no-op
     [[nodiscard]]
     bool Reset(const std::string& fen = Chess::DefaultFEN);
 

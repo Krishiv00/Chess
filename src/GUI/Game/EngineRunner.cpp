@@ -20,11 +20,11 @@ void EngineRunner::Search(const Chess::Game& game, const SearchLimit& limit, boo
 
     m_Thinking = true;
 
-    // the thread works on its own copy of the game
+    // thread uses its own copy of the game
     m_Thread = std::jthread([this, game, limit, suggestion](std::stop_token stop) {
         const Chess::Move best = limit.ByDepth
             ? m_Engine.FindBestMoveByDepth(game, limit.Depth, limit.UseBook, stop)
-            : m_Engine.FindBestMoveByThinkTime(game, limit.TimeMs, limit.UseBook, stop);
+            : m_Engine.FindBestMoveByBaseTime(game, limit.TimeMs, limit.UseBook, stop);
 
         std::lock_guard lock(m_Mutex);
         m_Thinking = false;
@@ -46,7 +46,7 @@ void EngineRunner::Ponder(Chess::Game game) {
     if (!game.GetBoard().HasAnyLegalMoves()) return;
 
     m_Thread = std::jthread([this, game = std::move(game)](std::stop_token stop) {
-        (void)m_Engine.FindBestMoveByTime(game, std::numeric_limits<int>::max(), false, stop);
+        (void)m_Engine.FindBestMoveByFixedTime(game, std::numeric_limits<int>::max(), false, stop);
     });
 }
 

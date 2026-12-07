@@ -175,7 +175,6 @@ namespace UI {
         };
     };
 
-
     constexpr inline const sf::Vector2f NoMouse{-1e6f, -1e6f};
 
     enum class CursorKind : uint8_t {
@@ -210,16 +209,24 @@ namespace UI {
         virtual void Update(float deltaTime, sf::Vector2f mouse) {}
         virtual void Render(const Painter& painter) const = 0;
 
-        virtual bool OnPressed(sf::Vector2f position) { return false; }
+        virtual bool OnPressed(sf::Vector2f position) {
+            return false;
+        }
         virtual void OnReleased(sf::Vector2f position) {}
 
-        virtual bool OnScroll(sf::Vector2f position, float delta) { return false; }
+        virtual bool OnScroll(sf::Vector2f position, float delta) {
+            return false;
+        }
 
         virtual void OnText(char32_t unicode) {}
-        virtual bool OnKey(sf::Keyboard::Scancode key, bool control) { return false; }
+        virtual bool OnKey(sf::Keyboard::Scancode key, bool control) {
+            return false;
+        }
 
         [[nodiscard]]
-        virtual CursorKind CursorAt(sf::Vector2f position) const { return CursorKind::Arrow; }
+        virtual CursorKind CursorAt(sf::Vector2f position) const {
+            return CursorKind::Arrow;
+        }
 
         inline Widget& ShowIf(std::function<bool()> predicate) {
             m_ShowIf = std::move(predicate);
@@ -333,7 +340,9 @@ namespace UI {
     public:
         Spacer(const Context& context, float height = 0.f) : Widget(context), m_Height(height) {}
 
-        float PreferredHeight(float) const override { return m_Ctx.Px(m_Height); }
+        float PreferredHeight(float) const override {
+            return m_Ctx.Px(m_Height);
+        }
         void Render(const Painter&) const override {}
     };
 
@@ -359,12 +368,18 @@ namespace UI {
         Label(const Context& context, std::string text, float size = 13.f, Tone tone = Tone::Dim, bool bold = false) :
             Widget(context), m_Text(std::move(text)), m_Size(size), m_Tone(tone), m_Bold(bold) {}
 
-        inline Label& Display() noexcept { m_Display = true; return *this; }
+        inline Label& Display() noexcept {
+            m_Display = true; return *this;
+        }
 
-        inline Label& Middle() noexcept { m_Middle = true; return *this; }
+        inline Label& Middle() noexcept {
+            m_Middle = true; return *this;
+        }
 
         void SetText(std::string text);
-        void SetTone(Tone tone) noexcept { m_Tone = tone; }
+        void SetTone(Tone tone) noexcept {
+            m_Tone = tone;
+        }
 
         float PreferredHeight(float width) const override;
         void Render(const Painter& painter) const override;
@@ -395,12 +410,24 @@ namespace UI {
             std::optional<UI::Icon> icon = std::nullopt, std::function<void()> onClick = {}
         ) : Widget(context), m_Label(std::move(label)), m_Kind(kind), m_Icon(icon), m_OnClick(std::move(onClick)) {}
 
-        inline Button& Width(float designUnits) noexcept { m_Width = designUnits; return *this; }
-        inline void SetLabel(std::string label) { m_Label = std::move(label); }
-        inline void SetIcon(UI::Icon icon) noexcept { m_Icon = icon; }
-        inline void SetEnabled(bool enabled) noexcept { m_Enabled = enabled; }
-        inline void SetActive(bool active) noexcept { m_Active = active; }
-        inline void SetOnClick(std::function<void()> onClick) { m_OnClick = std::move(onClick); }
+        inline Button& Width(float designUnits) noexcept {
+            m_Width = designUnits; return *this;
+        }
+        inline void SetLabel(std::string label) {
+            m_Label = std::move(label);
+        }
+        inline void SetIcon(UI::Icon icon) noexcept {
+            m_Icon = icon;
+        }
+        inline void SetEnabled(bool enabled) noexcept {
+            m_Enabled = enabled;
+        }
+        inline void SetActive(bool active) noexcept {
+            m_Active = active;
+        }
+        inline void SetOnClick(std::function<void()> onClick) {
+            m_OnClick = std::move(onClick);
+        }
 
         float PreferredHeight(float) const override;
         float PreferredWidth() const override;
@@ -423,13 +450,19 @@ namespace UI {
         Toggle(const Context& context, bool& value, std::function<void()> onChange = {}) :
             Widget(context), m_Value(value), m_OnChange(std::move(onChange)), m_Slide(value ? 1.f : 0.f) {}
 
-        float PreferredHeight(float) const override { return m_Ctx.Px(44.f); }
-        float PreferredWidth() const override { return m_Ctx.Px(44.f); }
+        float PreferredHeight(float) const override {
+            return m_Ctx.Px(44.f);
+        }
+        float PreferredWidth() const override {
+            return m_Ctx.Px(44.f);
+        }
         void Update(float deltaTime, sf::Vector2f mouse) override;
         void Render(const Painter& painter) const override;
         bool OnPressed(sf::Vector2f position) override;
         void OnReleased(sf::Vector2f position) override;
-        CursorKind CursorAt(sf::Vector2f position) const override { return m_Rect.contains(position) ? CursorKind::Hand : CursorKind::Arrow; }
+        CursorKind CursorAt(sf::Vector2f position) const override {
+            return m_Rect.contains(position) ? CursorKind::Hand : CursorKind::Arrow;
+        }
     };
 
     class Stepper final : public Widget {
@@ -453,8 +486,12 @@ namespace UI {
             std::function<void(bool)> step, std::function<bool(bool)> canStep
         ) : Widget(context), m_Text(std::move(text)), m_Step(std::move(step)), m_CanStep(std::move(canStep)) {}
 
-        float PreferredHeight(float) const override { return m_Ctx.Px(44.f); }
-        float PreferredWidth() const override { return m_Ctx.Px(176.f); }
+        float PreferredHeight(float) const override {
+            return m_Ctx.Px(44.f);
+        }
+        float PreferredWidth() const override {
+            return m_Ctx.Px(176.f);
+        }
         void Update(float deltaTime, sf::Vector2f mouse) override;
         void Render(const Painter& painter) const override;
         bool OnPressed(sf::Vector2f position) override;
@@ -499,8 +536,12 @@ namespace UI {
             std::function<int()> get, std::function<void(int)> set, float width = 0.f
         );
 
-        float PreferredHeight(float) const override { return m_Ctx.Px(m_Cards ? 84.f : 44.f); }
-        float PreferredWidth() const override { return m_Ctx.Px(m_Width); }
+        float PreferredHeight(float) const override {
+            return m_Ctx.Px(m_Cards ? 84.f : 44.f);
+        }
+        float PreferredWidth() const override {
+            return m_Ctx.Px(m_Width);
+        }
         void Update(float deltaTime, sf::Vector2f mouse) override;
         void Render(const Painter& painter) const override;
         bool OnPressed(sf::Vector2f position) override;
@@ -524,19 +565,39 @@ namespace UI {
             Widget(context), m_Placeholder(std::move(placeholder)), m_OnChange(std::move(onChange)) {}
 
         [[nodiscard]]
-        inline const std::string& Value() const noexcept { return m_Value; }
+        inline const std::string& Value() const noexcept {
+            return m_Value;
+        }
         void Paste();
-        void Focus() noexcept { m_Focused = true; }
-        void SetValue(std::string value) { m_Value = std::move(value); }
-        void SetOnChange(std::function<void()> onChange) { m_OnChange = std::move(onChange); }
-        void SetOnSubmit(std::function<void()> onSubmit) { m_OnSubmit = std::move(onSubmit); }
+        void Focus() noexcept {
+            m_Focused = true;
+        }
+        void SetValue(std::string value) {
+            m_Value = std::move(value);
+        }
+        void SetOnChange(std::function<void()> onChange) {
+            m_OnChange = std::move(onChange);
+        }
+        void SetOnSubmit(std::function<void()> onSubmit) {
+            m_OnSubmit = std::move(onSubmit);
+        }
 
-        TextField& Width(float designUnits) noexcept { m_Width = designUnits; return *this; }
-        TextField& MaxLength(std::size_t length) noexcept { m_MaxLength = length; return *this; }
+        TextField& Width(float designUnits) noexcept {
+            m_Width = designUnits; return *this;
+        }
+        TextField& MaxLength(std::size_t length) noexcept {
+            m_MaxLength = length; return *this;
+        }
 
-        float PreferredWidth() const override { return m_Ctx.Px(m_Width); }
-        float PreferredHeight(float) const override { return m_Ctx.Px(44.f); }
-        void Update(float deltaTime, sf::Vector2f mouse) override { m_Time += deltaTime; }
+        float PreferredWidth() const override {
+            return m_Ctx.Px(m_Width);
+        }
+        float PreferredHeight(float) const override {
+            return m_Ctx.Px(44.f);
+        }
+        void Update(float deltaTime, sf::Vector2f mouse) override {
+            m_Time += deltaTime;
+        }
         void Render(const Painter& painter) const override;
         bool OnPressed(sf::Vector2f position) override;
         void OnText(char32_t unicode) override;
@@ -579,7 +640,9 @@ namespace UI {
         void Render(const Painter& painter) const override;
         bool OnPressed(sf::Vector2f position) override;
         void OnReleased(sf::Vector2f position) override;
-        CursorKind CursorAt(sf::Vector2f position) const override { return indexAt(position) >= 0 ? CursorKind::Hand : CursorKind::Arrow; }
+        CursorKind CursorAt(sf::Vector2f position) const override {
+            return indexAt(position) >= 0 ? CursorKind::Hand : CursorKind::Arrow;
+        }
     };
 
     class ScrollView final : public Widget {
@@ -600,7 +663,9 @@ namespace UI {
         ScrollView(const Context& context, std::unique_ptr<Widget> content, float maxHeight = 0.f) :
             Widget(context), m_Content(std::move(content)), m_MaxHeight(maxHeight) {}
 
-        void ScrollToEnd() noexcept { m_StickToEnd = true; }
+        void ScrollToEnd() noexcept {
+            m_StickToEnd = true;
+        }
 
         float PreferredHeight(float width) const override;
         void SetRect(sf::FloatRect rect) override;
@@ -621,7 +686,9 @@ namespace UI {
     public:
         Countdown(const Context& context, std::function<float()> left) : Widget(context), m_Left(std::move(left)) {}
 
-        float PreferredHeight(float) const override { return m_Ctx.Px(4.f); }
+        float PreferredHeight(float) const override {
+            return m_Ctx.Px(4.f);
+        }
         void Render(const Painter& painter) const override;
     };
 
@@ -656,23 +723,33 @@ namespace UI {
             Widget(context), m_Title(std::move(title)),
             m_Close(context, "", ButtonKind::IconOnly, UI::Icon::Close, std::move(onClose)) {}
 
-        void SetTitle(std::string title) { m_Title = std::move(title); }
+        void SetTitle(std::string title) {
+            m_Title = std::move(title);
+        }
 
         void SetDot(std::optional<sf::Color> color, bool pulse = false) noexcept {
             m_Dot = color;
             m_DotPulse = pulse;
         }
 
-        float PreferredHeight(float) const override { return m_Ctx.Px(44.f); }
+        float PreferredHeight(float) const override {
+            return m_Ctx.Px(44.f);
+        }
         void SetRect(sf::FloatRect rect) override;
         void Update(float deltaTime, sf::Vector2f mouse) override {
             m_Time += deltaTime;
             m_Close.Update(deltaTime, mouse);
         }
         void Render(const Painter& painter) const override;
-        bool OnPressed(sf::Vector2f position) override { return m_Close.OnPressed(position); }
-        void OnReleased(sf::Vector2f position) override { m_Close.OnReleased(position); }
-        CursorKind CursorAt(sf::Vector2f position) const override { return m_Close.CursorAt(position); }
+        bool OnPressed(sf::Vector2f position) override {
+            return m_Close.OnPressed(position);
+        }
+        void OnReleased(sf::Vector2f position) override {
+            m_Close.OnReleased(position);
+        }
+        CursorKind CursorAt(sf::Vector2f position) const override {
+            return m_Close.CursorAt(position);
+        }
     };
 
     class FormRow final : public Widget {
@@ -696,14 +773,24 @@ namespace UI {
 
         float PreferredHeight(float width) const override;
         void SetRect(sf::FloatRect rect) override;
-        void Update(float deltaTime, sf::Vector2f mouse) override { m_Control->Update(deltaTime, mouse); }
+        void Update(float deltaTime, sf::Vector2f mouse) override {
+            m_Control->Update(deltaTime, mouse);
+        }
         void Render(const Painter& painter) const override;
         bool OnPressed(sf::Vector2f position) override;
         void OnReleased(sf::Vector2f position) override;
-        bool OnScroll(sf::Vector2f, float) override { return false; }
-        void OnText(char32_t unicode) override { m_Control->OnText(unicode); }
-        bool OnKey(sf::Keyboard::Scancode key, bool control) override { return m_Control->OnKey(key, control); }
-        CursorKind CursorAt(sf::Vector2f position) const override { return m_Control->CursorAt(position); }
+        bool OnScroll(sf::Vector2f, float) override {
+            return false;
+        }
+        void OnText(char32_t unicode) override {
+            m_Control->OnText(unicode);
+        }
+        bool OnKey(sf::Keyboard::Scancode key, bool control) override {
+            return m_Control->OnKey(key, control);
+        }
+        CursorKind CursorAt(sf::Vector2f position) const override {
+            return m_Control->CursorAt(position);
+        }
     };
 
     class TabView final : public Widget {
@@ -730,7 +817,9 @@ namespace UI {
 
         void AddPage(std::string name, std::unique_ptr<Widget> content);
 
-        float PreferredHeight(float) const override { return 0.f; }
+        float PreferredHeight(float) const override {
+            return 0.f;
+        }
         void SetRect(sf::FloatRect rect) override;
         void Update(float deltaTime, sf::Vector2f mouse) override;
         void Render(const Painter& painter) const override;
@@ -771,9 +860,13 @@ namespace UI {
         [[nodiscard]]
         CursorKind CursorAt(sf::Vector2f position) const;
 
-        inline void Close() noexcept { m_Closed = true; }
+        inline void Close() noexcept {
+            m_Closed = true;
+        }
 
         [[nodiscard]]
-        inline bool Closed() const noexcept { return m_Closed; }
+        inline bool Closed() const noexcept {
+            return m_Closed;
+        }
     };
 }

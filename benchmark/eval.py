@@ -269,7 +269,12 @@ def compute_group(evs: list, confidence: float, iters: int) -> GroupResult:
             agree=float(np.mean(_category(ref) == _category(x))),
         )
 
-    return GroupResult(n, metrics(a, err["a"]), metrics(b, err["b"]), _paired_bootstrap(err["a"], err["b"], confidence, iters))
+    return GroupResult(
+        n,
+        metrics(a, err["a"]),
+        metrics(b, err["b"]),
+        _paired_bootstrap(err["a"], err["b"], confidence, iters),
+    )
 
 
 def compute_report(evals: list, confidence: float, iters: int) -> dict:
@@ -332,7 +337,9 @@ def start_engine(path: str) -> chess.engine.SimpleEngine:
     return engine
 
 
-def eval_cp(engine: chess.engine.SimpleEngine, board: chess.Board, limit: chess.engine.Limit, game_id: int) -> Optional[int]:
+def eval_cp(
+    engine: chess.engine.SimpleEngine, board: chess.Board, limit: chess.engine.Limit, game_id: int
+) -> Optional[int]:
     info = engine.analyse(board, limit, game=game_id)
     score = info.get("score")
     if score is None:
@@ -400,7 +407,10 @@ def verdict_line(r: GroupResult, name_a: str, name_b: str) -> Text:
         return Text("waiting for first result...", style="dim")
     leader, conf = verdict(r, name_a, name_b)
     if leader is None:
-        return Text(f"Overall: too close to call yet ({CONFIDENCE * 100:.0f}% CI includes 0) - needs more positions", style="bold yellow")
+        return Text(
+            f"Overall: too close to call yet ({CONFIDENCE * 100:.0f}% CI includes 0) - needs more positions",
+            style="bold yellow",
+        )
     color = "green" if leader == name_a else "red"
     t = Text("Overall: ", style="bold")
     t.append(f"{leader} is closer to {STOCKFISH_NAME}", style=f"bold {color}")
@@ -475,7 +485,10 @@ def progress_panel(processed: int, total: int, reasons: dict, elapsed: float) ->
     txt.append("░" * (width - filled), style="dim")
     txt.append(f"  {processed}/{total} ({pct * 100:.0f}%)  {rate:.1f} pos/s  eta {eta:.0f}s", style="dim")
     if reasons:
-        txt.append(f"   skipped {sum(reasons.values())} ({describe_skips(reasons, ENGINE_A_NAME, ENGINE_B_NAME)})", style="yellow")
+        txt.append(
+            f"   skipped {sum(reasons.values())} ({describe_skips(reasons, ENGINE_A_NAME, ENGINE_B_NAME)})",
+            style="yellow",
+        )
     return Panel(txt, border_style="blue")
 
 
@@ -684,7 +697,8 @@ def main() -> None:
     reasons = stats.skip_summary()
     if reasons:
         console.print(
-            f"[yellow]Skipped {sum(reasons.values())} position(s) ({describe_skips(reasons, ENGINE_A_NAME, ENGINE_B_NAME)}) "
+            f"[yellow]Skipped {sum(reasons.values())} position(s) "
+            f"({describe_skips(reasons, ENGINE_A_NAME, ENGINE_B_NAME)}) "
             "- dropped for all engines so the comparison stays paired.[/yellow]"
         )
 

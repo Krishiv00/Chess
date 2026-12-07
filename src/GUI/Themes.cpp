@@ -176,7 +176,6 @@ Themes::Chesscom8Bit::Chesscom8Bit() {
         sf::Color(255, 255, 200),
         sf::Color(65, 110, 35)
     };
-
 }
 
 Themes::ChesscomPurple::ChesscomPurple() {
@@ -336,7 +335,6 @@ Themes::ChesscomOrange::ChesscomOrange() {
         sf::Color(255, 245, 190),
         sf::Color(155, 95, 10)
     };
-
 }
 
 Themes::ChesscomRed::ChesscomRed() {
@@ -381,7 +379,6 @@ Themes::ChesscomTan::ChesscomTan() {
         sf::Color(255, 230, 185),
         sf::Color(165, 115, 65)
     };
-
 }
 
 Themes::ChesscomBlue::ChesscomBlue() {

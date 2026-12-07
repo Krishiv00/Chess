@@ -1,12 +1,13 @@
+#include "UCI/UCI.hpp"
+
 #include <charconv>
+#include <iostream>
 #include <limits>
 #include <vector>
 
-#include "UCI/UCI.hpp"
-
 #include "Chess/MoveGen.hpp"
 
-// --------- Utils ---------
+#pragma region Utils
 
 namespace Utils {
     [[nodiscard]]
@@ -46,7 +47,7 @@ namespace Utils {
     }
 }
 
-// --------- Commands ---------
+#pragma region Commands
 
 void UciHandler::command_stop() {
     stopCurrentSearch();
@@ -57,10 +58,10 @@ void UciHandler::command_uci() const {
     Options::OwnBook = true;
 
     std::cout
-        // Bio
+        // id
         << "id name " << Chess::EngineName << std::endl
         << "id author Krishiv" << std::endl
-        // Expose options
+        // options
         << "option name Move Overhead type spin default " << m_Engine.GetMoveOverhead() << " min 0 max 500" << std::endl
         << "option name Threads type spin default " << m_Engine.GetThreads() << " min 1 max 4" << std::endl
         << "option name Hash type spin default " << m_Engine.GetHashSize() << " min 1 max 1024" << std::endl
@@ -71,7 +72,7 @@ void UciHandler::command_uci() const {
         << "option name Ponder type check default " << (Options::Ponder ? "true" : "false") << std::endl
         << "option name OwnBook type check default " << (Options::OwnBook ? "true" : "false") << std::endl
         << "option name CatchAll type check default " << (m_Engine.GetCatchAll() ? "true" : "false") << std::endl
-        // Complete Handshake
+        // handshake
         << "uciok" << std::endl;
 }
 
@@ -93,7 +94,7 @@ void UciHandler::command_position(const std::string& command) {
 
     const std::vector<std::string> tokens = Utils::Tokenize(command);
 
-    // start after the "position" token
+    // skip the "position" token
     unsigned int currentToken = 1u;
 
     const auto HasToken = [&]() -> bool { return currentToken < tokens.size(); };
@@ -129,7 +130,7 @@ void UciHandler::command_position(const std::string& command) {
         m_Game.Reset(Chess::Board());
     }
 
-    // do all moves (if any)
+    // play the moves if any
     if (HasToken() && ConsumeToken() == "moves") {
         while (HasToken()) doUciMove(ConsumeToken());
     }
@@ -161,7 +162,7 @@ void UciHandler::command_go(const std::string& command) {
         Chess::Move bestMove;
 
         if (params.Infinite) {
-            bestMove = m_Engine.FindBestMoveByTime(game, std::numeric_limits<int>::max(), false, stop);
+            bestMove = m_Engine.FindBestMoveByFixedTime(game, std::numeric_limits<int>::max(), false, stop);
         } else if (params.Depth > 0) {
             bestMove = m_Engine.FindBestMoveByDepth(game, params.Depth, ownBook, stop);
         } else {
@@ -171,11 +172,11 @@ void UciHandler::command_go(const std::string& command) {
         std::cout << "bestmove " << Chess::Notation::ToUci(bestMove) << std::endl;
 
         if (ponder) {
-            // keep thinking about the reply until the next command stops it
+            // ponder until the next command stops it
             Chess::Game ponderGame = game;
             if (bestMove) ponderGame.DoMove(bestMove);
 
-            (void)m_Engine.FindBestMoveByTime(ponderGame, std::numeric_limits<int>::max(), false, stop);
+            (void)m_Engine.FindBestMoveByFixedTime(ponderGame, std::numeric_limits<int>::max(), false, stop);
         }
     });
 }
@@ -263,7 +264,7 @@ void UciHandler::command_debug() const {
     std::cout << Chess::Notation::Describe(m_Game.GetBoard()) << std::flush;
 }
 
-// --------- Methods ---------
+#pragma region Methods
 
 UciHandler::UciHandler() {
     m_Engine.SetInfoCallback([](const Chess::SearchInfo& info) {
@@ -274,8 +275,7 @@ UciHandler::UciHandler() {
 
         const uint64_t nps = info.Nodes * 1000ull / static_cast<uint64_t>(info.TimeMs);
 
-        std::cout << " nodes " << info.Nodes << " nps " << nps << " time " << info.TimeMs
-            << " pv " << Chess::Notation::ToUci(info.BestMove) << std::endl;
+        std::cout << " nodes " << info.Nodes << " nps " << nps << " time " << info.TimeMs << " pv " << Chess::Notation::ToUci(info.BestMove) << std::endl;
     });
 }
 
@@ -343,7 +343,7 @@ void UciHandler::doUciMove(const std::string& uci) {
 UciHandler::GoParams UciHandler::parseGoParams(const std::string& command) const {
     const std::vector<std::string> tokens = Utils::Tokenize(command);
 
-    // start after the "go" token
+    // skip the "go" token
     unsigned int currentToken = 1u;
 
     static const std::string Missing;

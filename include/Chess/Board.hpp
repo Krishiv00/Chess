@@ -33,29 +33,29 @@ namespace Chess {
 
     class Board {
     private:
-        // masks for 6 piece types for 2 colors
-        uint64_t m_PieceMask[6 * 2]{};
-        Piece m_Mailbox[Ranks * Files];
-
-        // efficiency
+        // hot in movegen: occupancy, masks, side, rights, ep
+        // derived from the masks, kept for speed
         uint64_t m_ColorOcc[2]{};
-
-        // pieces, side to move, castling rights and the en passant file
-        uint64_t m_Hash{0};
-        uint64_t m_PawnAndKingHash{0};
-
-        // material and piece square sums, kept up to date by every move
-        int m_IncMg{0};
-        int m_IncEg{0};
-        int m_Phase{0};
-
-        uint16_t m_FullMoveNumber{1};
-
+        // 6 types x 2 colors, white first
+        uint64_t m_PieceMask[6 * 2]{};
+        PieceColor m_SideToMove{PieceColor::White};
         uint8_t m_CastlingRights{0};
         uint8_t m_EnPassantSquare{NullPos};
         uint8_t m_HalfMoveClock{0};
 
-        PieceColor m_SideToMove{PieceColor::White};
+        // zobrist: pieces, side, castling, ep file
+        uint64_t m_Hash{0};
+        // pawns and kings only
+        uint64_t m_PawnAndKingHash{0};
+
+        // material + pst sums and phase, updated by every move
+        int m_IncMg{0};
+        int m_IncEg{0};
+        int m_Phase{0};
+
+        Piece m_Mailbox[Ranks * Files];
+
+        uint16_t m_FullMoveNumber{1};
 
         void refreshDerivedState();
 
@@ -66,14 +66,16 @@ namespace Chess {
         // call once before any board is made
         static void Init();
 
-        // zobrist components, used for detecting upcoming repetitions
-        [[nodiscard]] static uint64_t ZobristPieceKey(int pieceIdx, int sq) noexcept;
-        [[nodiscard]] static uint64_t ZobristSideKey() noexcept;
+        // zobrist keys, for upcoming repetition checks
+        [[nodiscard]]
+        static uint64_t ZobristPieceKey(int pieceIdx, int sq) noexcept;
+        [[nodiscard]]
+        static uint64_t ZobristSideKey() noexcept;
 
         // starting position
         Board();
 
-        // the placement has to be a plausible position, see Notation::IsPlausible
+        // placement must be plausible, see Notation::IsPlausible
         explicit Board(const Placement& placement);
 
         [[nodiscard]]
@@ -81,10 +83,10 @@ namespace Chess {
 
         void DoMove(Move move);
 
-        // passes the turn, only meant for the search
+        // null move, search only: clears ep and flips the side
         void DoNullMove();
 
-        // flips the side to move without playing anything, hash included
+        // only flips side + hash, ep stays
         void FlipSideToMove();
 
         [[nodiscard]]
@@ -100,7 +102,7 @@ namespace Chess {
 
         [[nodiscard]]
         inline bool HasInsufficientMaterial() const noexcept {
-            // any pawns, rooks or queens = mating material always possible
+            // pawn, rook or queen (masks 0/6, 3/9, 4/10) = can always mate
             if (
                 m_PieceMask[0] || m_PieceMask[6] ||
                 m_PieceMask[3] || m_PieceMask[9] ||
@@ -112,18 +114,18 @@ namespace Chess {
             return hasInsufficientMinors();
         }
 
-        // history holds the hash of every position played so far with the current one last
+        // history = hashes of all played positions, current last
         [[nodiscard]]
         bool IsThreefoldRepetition(std::span<const uint64_t> history) const noexcept;
 
         [[nodiscard]]
         std::vector<Move> GetLegalMoves() const;
 
-        // legal moves of the piece standing on idx, whoever it belongs to
+        // legal moves of the piece on idx, any color
         [[nodiscard]]
         std::vector<Move> GetLegalMoves(int idx) const;
 
-        // material of a side in pawns, kings not counted
+        // side's material in pawns, no king
         [[nodiscard]]
         int GetMaterial(PieceColor color) const noexcept;
 
@@ -177,17 +179,19 @@ namespace Chess {
             return m_Mailbox[position];
         }
 
+        // one color
         [[nodiscard]]
         inline uint64_t GetOccupancyMap(PieceColor color) const noexcept {
             return m_ColorOcc[static_cast<int>(color)];
         }
 
+        // both colors
         [[nodiscard]]
         inline uint64_t GetOccupancyMap() const noexcept {
             return m_ColorOcc[0] | m_ColorOcc[1];
         }
 
-        // incremental evaluation state: material + piece square sums and the game phase
+        // incremental eval state
         [[nodiscard]]
         inline int GetIncrementalMg() const noexcept {
             return m_IncMg;
@@ -234,7 +238,7 @@ namespace Chess {
         }
     };
 
-    // where the rook goes when the king makes this castling move
+    // rook target square for this castle
     [[nodiscard]]
     constexpr inline Move CastleRookMove(Move king) noexcept {
         const bool kingSide = HasFlag(king.Flag, MoveFlag::CastleKingSide);
@@ -245,7 +249,7 @@ namespace Chess {
         );
     }
 
-    // the square of the pawn an en passant capture removes
+    // square of the pawn an ep capture removes
     [[nodiscard]]
     constexpr inline int EnPassantVictim(Move move) noexcept {
         return move.TargetSquare > move.StartingSquare ? move.TargetSquare - Files : move.TargetSquare + Files;

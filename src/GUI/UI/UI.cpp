@@ -7,37 +7,34 @@
 
 #pragma region Context
 
+static float Linear(uint8_t channel) {
+    const float c = channel / 255.f;
+    return c <= 0.03928f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
+}
 
-namespace {
-    float Linear(uint8_t channel) {
-        const float c = channel / 255.f;
-        return c <= 0.03928f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
-    }
+static float Luminance(sf::Color c) {
+    return 0.2126f * Linear(c.r) + 0.7152f * Linear(c.g) + 0.0722f * Linear(c.b);
+}
 
-    float Luminance(sf::Color c) {
-        return 0.2126f * Linear(c.r) + 0.7152f * Linear(c.g) + 0.0722f * Linear(c.b);
-    }
+static float Contrast(sf::Color a, sf::Color b) {
+    const float la = Luminance(a), lb = Luminance(b);
+    return (std::max(la, lb) + 0.05f) / (std::min(la, lb) + 0.05f);
+}
 
-    float Contrast(sf::Color a, sf::Color b) {
-        const float la = Luminance(a), lb = Luminance(b);
-        return (std::max(la, lb) + 0.05f) / (std::min(la, lb) + 0.05f);
-    }
+static sf::Color Lighten(sf::Color c, float amount) {
+    const auto mix = [amount](uint8_t v) { return static_cast<uint8_t>(v + (255 - v) * amount); };
+    return sf::Color(mix(c.r), mix(c.g), mix(c.b), c.a);
+}
 
-    sf::Color Lighten(sf::Color c, float amount) {
-        const auto mix = [amount](uint8_t v) { return static_cast<uint8_t>(v + (255 - v) * amount); };
-        return sf::Color(mix(c.r), mix(c.g), mix(c.b), c.a);
-    }
+static constexpr inline const float DisplayTracking = 1.6f;
 
-    constexpr float DisplayTracking = 1.6f;
+static sf::Text MakeText(const sf::Font& font, const std::string& text, unsigned int size, bool bold, bool display = false) {
+    sf::Text result(font, text, size);
 
-    sf::Text MakeText(const sf::Font& font, const std::string& text, unsigned int size, bool bold, bool display = false) {
-        sf::Text result(font, text, size);
+    if (bold) result.setStyle(sf::Text::Style::Bold);
+    if (display) result.setLetterSpacing(DisplayTracking);
 
-        if (bold) result.setStyle(sf::Text::Style::Bold);
-        if (display) result.setLetterSpacing(DisplayTracking);
-
-        return result;
-    }
+    return result;
 }
 
 UI::Palette UI::Palette::FromAccent(sf::Color base) {
@@ -146,15 +143,11 @@ std::string UI::Context::Fit(const std::string& text, unsigned int size, float m
 
 #pragma region Painter
 
-
-
-namespace {
-    sf::Vector2f Pos(sf::FloatRect r) {
-        return r.position;
-    }
-    sf::Vector2f Size(sf::FloatRect r) {
-        return r.size;
-    }
+static sf::Vector2f Pos(sf::FloatRect r) {
+    return r.position;
+}
+static sf::Vector2f Size(sf::FloatRect r) {
+    return r.size;
 }
 
 UI::Painter::Painter(sf::RenderTarget& target, const Context& context) :
@@ -223,7 +216,6 @@ void UI::Painter::Icon(UI::Icon icon, sf::FloatRect box, sf::Color color) const 
 
 UI::Painter::Clip::Clip(const Painter& painter, sf::FloatRect rect) :
     m_Painter(painter), m_PreviousView(painter.Target.getView()), m_PreviousClip(painter.m_Clip) {
-
     const float left = std::floor(rect.position.x), top = std::floor(rect.position.y);
     const float right = std::ceil(rect.position.x + rect.size.x), bottom = std::ceil(rect.position.y + rect.size.y);
 
@@ -255,20 +247,18 @@ UI::Painter::Clip::~Clip() {
 
 #pragma region Widgets
 
-namespace {
-    using namespace UI;
+using namespace UI;
 
-    sf::Color Fade(sf::Color color, float factor) {
-        return Utils::ConvertAlpha(color, factor);
-    }
+static sf::Color Fade(sf::Color color, float factor) {
+    return Utils::ConvertAlpha(color, factor);
+}
 
-    sf::FloatRect Box(float x, float y, float w, float h) {
-        return sf::FloatRect({x, y}, {w, h});
-    }
+static sf::FloatRect Box(float x, float y, float w, float h) {
+    return sf::FloatRect({x, y}, {w, h});
+}
 
-    float Snap(float v) {
-        return std::round(v);
-    }
+static float Snap(float v) {
+    return std::round(v);
 }
 
 #pragma region Containers
@@ -399,28 +389,26 @@ void Column::Render(const Painter& painter) const {
     Container::Render(painter);
 }
 
-namespace {
-    std::vector<float> RowWidths(const std::vector<const Widget*>& items, float total, float gap) {
-        float fixed = 0.f;
-        int shared = 0;
+static std::vector<float> RowWidths(const std::vector<const Widget*>& items, float total, float gap) {
+    float fixed = 0.f;
+    int shared = 0;
 
-        for (const Widget* item : items) {
-            if (item->PreferredWidth() > 0.f) fixed += item->PreferredWidth();
-            else ++shared;
-        }
-
-        fixed += std::max(0, static_cast<int>(items.size()) - 1) * gap;
-
-        const float share = shared ? std::max(0.f, (total - fixed) / static_cast<float>(shared)) : 0.f;
-
-        std::vector<float> widths;
-
-        for (const Widget* item : items) {
-            widths.push_back(item->PreferredWidth() > 0.f ? item->PreferredWidth() : share);
-        }
-
-        return widths;
+    for (const Widget* item : items) {
+        if (item->PreferredWidth() > 0.f) fixed += item->PreferredWidth();
+        else ++shared;
     }
+
+    fixed += std::max(0, static_cast<int>(items.size()) - 1) * gap;
+
+    const float share = shared ? std::max(0.f, (total - fixed) / static_cast<float>(shared)) : 0.f;
+
+    std::vector<float> widths;
+
+    for (const Widget* item : items) {
+        widths.push_back(item->PreferredWidth() > 0.f ? item->PreferredWidth() : share);
+    }
+
+    return widths;
 }
 
 float Row::PreferredHeight(float width) const {
@@ -1173,7 +1161,7 @@ void Header::Render(const Painter& painter) const {
     const float offset = m_Dot ? dot + m_Ctx.Px(12.f) : 0.f;
 
     if (m_Dot) {
-        // a slow fade in and out while the state is still pending
+        // slow fade while pending
         const float fade = m_DotPulse ? 0.3f + 0.7f * (0.5f + 0.5f * std::cos(m_Time * 4.f)) : 1.f;
 
         painter.Round(Box(Snap(m_Rect.position.x), Snap(m_Rect.position.y + (m_Rect.size.y - dot) * 0.5f), dot, dot), Fade(*m_Dot, fade), dot * 0.5f);

@@ -1,3 +1,5 @@
+#include <iostream>
+
 #include "UCI/UCI.hpp"
 
 int main() {

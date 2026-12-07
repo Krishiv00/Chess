@@ -4,7 +4,6 @@
 #include <filesystem>
 #include <string>
 
-
 namespace Platform {
     [[nodiscard]]
     unsigned int TotalThreads() noexcept;
@@ -16,7 +15,7 @@ namespace Platform {
     unsigned int MaxHashMB() noexcept;
 }
 
-inline constexpr const char* SettingsFile = "Settings.cfg";
+constexpr inline const char* SettingsFile = "Settings.cfg";
 
 enum class GameMode : uint8_t {
     Engine,
@@ -40,7 +39,7 @@ namespace Limits {
 }
 
 struct Settings {
-    // Engine
+    // engine
     bool LimitByDepth{false};
     int ThinkTimeMs{250};
     int SearchDepth{12};
@@ -51,21 +50,21 @@ struct Settings {
     int HashMB{128};
     int Threads{static_cast<int>(Platform::DefaultThreads())};
 
-    // Display
+    // display
     std::string Theme;
     std::string PieceSet{"neo"};
     bool ShowEvalBar{true};
     bool ShowMoveList{true};
     bool ShowCoordinates{true};
 
-    // Sound
+    // sound
     bool SoundEnabled{true};
     int Volume{100};
 
-    // Online
+    // online
     std::string PlayerName;
 
-    // Window
+    // window
     int WindowWidth{0};
     int WindowHeight{0};
     bool WindowMaximized{true};

@@ -4,98 +4,96 @@
 #include <cmath>
 #include <iterator>
 
-namespace {
-    using Utils::EaseOut;
-    using Utils::Pop;
-    using Utils::Smooth;
-    using Utils::Smoother;
-    using Utils::TwoPi;
+using Utils::EaseOut;
+using Utils::Pop;
+using Utils::Smooth;
+using Utils::Smoother;
+using Utils::TwoPi;
 
-    constexpr float AnimationDuration = 0.16f;
-    constexpr float GameOverFadeIn = 0.45f;
-    constexpr std::size_t GameOverParticles = 150;
+static constexpr inline const float AnimationDuration = 0.16f;
+static constexpr inline const float GameOverFadeIn = 0.45f;
+static constexpr inline const std::size_t GameOverParticles = 150;
 
-    constexpr float FillDuration = 0.17f;
+static constexpr inline const float FillDuration = 0.17f;
 
-    // picking piece
-    constexpr float SelectPopDuration = 0.2f;
-    constexpr float SelectPopAmount = 0.12f;
-    constexpr float HintGrowSpeed = 22.f;
+// picking piece
+static constexpr inline const float SelectPopDuration = 0.2f;
+static constexpr inline const float SelectPopAmount = 0.12f;
+static constexpr inline const float HintGrowSpeed = 22.f;
 
-    // dragged piece shadow
-    constexpr int ShadowLayers = 4;
-    constexpr float ShadowSpread = 0.025f;
-    constexpr uint8_t ShadowAlpha = 24;
-    constexpr float ShadowOffsetX = 0.02f;
-    constexpr float ShadowOffsetY = 0.035f;
+// dragged piece shadow
+static constexpr inline const int ShadowLayers = 4;
+static constexpr inline const float ShadowSpread = 0.025f;
+static constexpr inline const uint8_t ShadowAlpha = 24;
+static constexpr inline const float ShadowOffsetX = 0.02f;
+static constexpr inline const float ShadowOffsetY = 0.035f;
 
-    // illegal move
-    constexpr float IllegalFlashDuration = 0.25f;
-    constexpr float IllegalCircleStart = 0.29f;
-    constexpr float IllegalCircleGrowth = 0.21f;
-    const sf::Color IllegalCircleColor(0, 0, 0, 40);
+// illegal move
+static constexpr inline const float IllegalFlashDuration = 0.25f;
+static constexpr inline const float IllegalCircleStart = 0.29f;
+static constexpr inline const float IllegalCircleGrowth = 0.21f;
+static const sf::Color IllegalCircleColor(0, 0, 0, 40);
 
-    // captured ghost
-    constexpr float GhostDuration = 0.3f;
-    constexpr float GhostRise = 0.3f;
-    constexpr float GhostGrowth = 0.35f;
-    constexpr uint8_t GhostAlpha = 180;
+// captured ghost
+static constexpr inline const float GhostDuration = 0.3f;
+static constexpr inline const float GhostRise = 0.3f;
+static constexpr inline const float GhostGrowth = 0.35f;
+static constexpr inline const uint8_t GhostAlpha = 180;
 
-    // promotion
-    constexpr int PromotionSlots = 4;
-    constexpr float PromotionDuration = 0.18f;
-    constexpr float PromotionPopDuration = 0.3f;
-    constexpr float PromotionPopAmount = 0.3f;
+// promotion
+static constexpr inline const int PromotionSlots = 4;
+static constexpr inline const float PromotionDuration = 0.18f;
+static constexpr inline const float PromotionPopDuration = 0.3f;
+static constexpr inline const float PromotionPopAmount = 0.3f;
 
-    constexpr float VersusIn = 0.70f;
-    constexpr float VersusHold = 1.60f;
-    constexpr float VersusOut = 0.70f;
-    constexpr float VersusTotal = VersusIn + VersusHold + VersusOut;
+static constexpr inline const float VersusIn = 0.70f;
+static constexpr inline const float VersusHold = 1.60f;
+static constexpr inline const float VersusOut = 0.70f;
+static constexpr inline const float VersusTotal = VersusIn + VersusHold + VersusOut;
 
-    sf::Color ToneColor(const UI::Context& ctx, BannerTone tone) {
-        switch (tone) {
-        case BannerTone::Win: return ctx.Pal.Accent;
-        case BannerTone::Loss: return ctx.Pal.StatusError;
-        case BannerTone::Draw: return sf::Color(148, 163, 184);
-        default: return ctx.Pal.Accent;
-        }
+static sf::Color ToneColor(const UI::Context& ctx, BannerTone tone) {
+    switch (tone) {
+    case BannerTone::Win: return ctx.Pal.Accent;
+    case BannerTone::Loss: return ctx.Pal.StatusError;
+    case BannerTone::Draw: return sf::Color(148, 163, 184);
+    default: return ctx.Pal.Accent;
+    }
+}
+
+static void RenderCircleFill(sf::RenderTarget& target, sf::Color color, sf::Vector2f position, float size, float t) {
+    if (t >= 1.f) {
+        Utils::RenderQuad(target, color, position, {size, size});
+        return;
     }
 
-    void RenderCircleFill(sf::RenderTarget& target, sf::Color color, sf::Vector2f position, float size, float t) {
-        if (t >= 1.f) {
-            Utils::RenderQuad(target, color, position, {size, size});
-            return;
-        }
+    constexpr int Segments = 48;
 
-        constexpr int Segments = 48;
+    const sf::Vector2f center = position + sf::Vector2f(size, size) * 0.5f;
+    const float radius = size * 0.7072f * t;
 
-        const sf::Vector2f center = position + sf::Vector2f(size, size) * 0.5f;
-        const float radius = size * 0.7072f * t;
+    sf::Vertex fan[Segments + 2];
+    fan[0] = sf::Vertex(center, color);
 
-        sf::Vertex fan[Segments + 2];
-        fan[0] = sf::Vertex(center, color);
+    for (int i = 0; i <= Segments; ++i) {
+        const float angle = TwoPi * static_cast<float>(i) / Segments;
 
-        for (int i = 0; i <= Segments; ++i) {
-            const float angle = TwoPi * static_cast<float>(i) / Segments;
+        const sf::Vector2f point(
+            std::clamp(center.x + std::cos(angle) * radius, position.x, position.x + size),
+            std::clamp(center.y + std::sin(angle) * radius, position.y, position.y + size)
+        );
 
-            const sf::Vector2f point(
-                std::clamp(center.x + std::cos(angle) * radius, position.x, position.x + size),
-                std::clamp(center.y + std::sin(angle) * radius, position.y, position.y + size)
-            );
-
-            fan[i + 1] = sf::Vertex(point, color);
-        }
-
-        target.draw(fan, Segments + 2, sf::PrimitiveType::TriangleFan);
+        fan[i + 1] = sf::Vertex(point, color);
     }
 
-    sf::Vector2f Normalized(sf::Vector2f v, float length) {
-        return sf::Vector2f(v.x / length, v.y / length);
-    }
+    target.draw(fan, Segments + 2, sf::PrimitiveType::TriangleFan);
+}
 
-    float Length(sf::Vector2f v) {
-        return std::sqrt(v.x * v.x + v.y * v.y);
-    }
+static sf::Vector2f Normalized(sf::Vector2f v, float length) {
+    return sf::Vector2f(v.x / length, v.y / length);
+}
+
+static float Length(sf::Vector2f v) {
+    return std::sqrt(v.x * v.x + v.y * v.y);
 }
 
 #pragma region Geometry and state
@@ -233,11 +231,11 @@ void BoardView::spawnCaptureGhost(Chess::Move move) {
 void BoardView::AnimateMove(Chess::Move move, bool animate) {
     spawnCaptureGhost(move);
 
-    if (Chess::isPromotion(move.Flag)) m_PromotionPop.Start(move.TargetSquare);
+    if (Chess::IsPromotion(move.Flag)) m_PromotionPop.Start(move.TargetSquare);
 
     m_TargetFill.Start(move.TargetSquare);
 
-    if (Chess::isCastle(move.Flag)) {
+    if (Chess::IsCastle(move.Flag)) {
         const Chess::Move rook = Chess::CastleRookMove(move);
 
         m_Animations.emplace_back(rook.StartingSquare, rook.TargetSquare);
@@ -339,7 +337,7 @@ void BoardView::select(int idx) {
 
     m_Hints.clear();
     std::copy_if(m_LegalMoves.begin(), m_LegalMoves.end(), std::back_inserter(m_Hints), [](const Chess::Move& move) {
-        return !Chess::isPromotion(move.Flag) || Chess::HasFlag(move.Flag, Chess::MoveFlag::PromoteToQueen);
+        return !Chess::IsPromotion(move.Flag) || Chess::HasFlag(move.Flag, Chess::MoveFlag::PromoteToQueen);
     });
 
     m_HintGrow = 0.f;
@@ -399,8 +397,8 @@ void BoardView::drop(int idx, bool animate, bool reportIllegal) {
     const auto it = std::find(m_LegalMoves.begin(), m_LegalMoves.end(), Chess::Move(m_Selected, static_cast<uint8_t>(idx)));
 
     if (it != m_LegalMoves.end()) {
-        if (Chess::isPromotion(it->Flag)) {
-            // the piece stays selected until a promotion piece is chosen
+        if (Chess::IsPromotion(it->Flag)) {
+            // stays selected until a promotion piece is picked
             m_PromotionActive = true;
             m_PromotionAnimate = animate;
             m_PromotionTarget = static_cast<uint8_t>(idx);
@@ -486,7 +484,7 @@ bool BoardView::isSliding(int idx) const noexcept {
 
 void BoardView::HandlePressed(sf::Mouse::Button button, sf::Vector2i position) {
     if (button == sf::Mouse::Button::Left) {
-        // the side to move clicking removes the banner instantly
+        // click by the side to move removes the banner instantly
         if (m_Interactive) m_VersusTimer = 0.f;
 
         if (m_PromotionActive) {
@@ -502,7 +500,7 @@ void BoardView::HandlePressed(sf::Mouse::Button button, sf::Vector2i position) {
 
         if (const std::optional<int> idx = squareAt(position)) signal(*idx, false);
 
-        // the game over card goes away with a click once it has faded in and the confetti has settled
+        // game over card closes on click after fade in and confetti settle
         if (m_GameOverTimer > GameOverFadeIn && m_Particles.GetParticles().empty()) m_GameOverTimer = 0.f;
     } else if (button == sf::Mouse::Button::Right) {
         m_DrawingArrow = Arrow();
@@ -707,7 +705,7 @@ void BoardView::renderDraggedPiece(sf::RenderTarget& target, sf::Vector2i mouse)
 void BoardView::renderPieces(const UI::Painter& painter, bool mouseHeld) const {
     const Chess::Board& board = m_Game.Board();
 
-    // the dragged piece is drawn at the mouse instead
+    // dragged piece is drawn at the mouse
     const int dragged = mouseHeld ? m_Selected : Chess::NullPos;
 
     std::vector<sf::Vertex>& batch = m_PieceBatch;
@@ -719,7 +717,7 @@ void BoardView::renderPieces(const UI::Painter& painter, bool mouseHeld) const {
 
         if (isSliding(idx)) continue;
 
-        // the promoted piece stays behind the menu until it is gone
+        // promoted piece stays behind the menu until it's gone
         if (m_PromotionPop.Square == idx && m_PromotionOpen > 0.f) continue;
 
         appendPiece(batch, board.GetPieceAt(idx), squarePosition(idx), pieceTransform(idx));

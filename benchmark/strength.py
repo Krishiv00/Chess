@@ -659,7 +659,13 @@ def save_pgn(board: chess.Board, result: str, white: str, black: str, game_index
             print(game, file=f, end="\n\n")
 
 
-def run_worker(worker_id: int, work_q: "queue.Queue", stats: MatchStats, search_stats: SearchStats, dashboard: Dashboard):
+def run_worker(
+    worker_id: int,
+    work_q: "queue.Queue",
+    stats: MatchStats,
+    search_stats: SearchStats,
+    dashboard: Dashboard,
+):
     engine_a = start_engine(ENGINE_A_PATH)
     engine_b = start_engine(ENGINE_B_PATH)
     limit = make_limit()
@@ -728,7 +734,10 @@ def main() -> None:
         rt.start()
         try:
             with ThreadPoolExecutor(max_workers=workers) as pool:
-                futures = [pool.submit(run_worker, wid, work_q, stats, search_stats, dashboard) for wid in range(workers)]
+                futures = [
+                    pool.submit(run_worker, wid, work_q, stats, search_stats, dashboard)
+                    for wid in range(workers)
+                ]
                 try:
                     pending = set(futures)
                     while pending:
@@ -769,7 +778,8 @@ def main() -> None:
         console.print(
             f"[bold]Depth:[/bold] {search_est.depth_diff:+.2f} ±{search_est.depth_margin:.2f} "
             f"({search_est.depth_conf*100:.0f}%)   "
-            f"[bold]Time:[/bold] {ENGINE_A_NAME} {search_est.time_a:.2f} ms vs {ENGINE_B_NAME} {search_est.time_b:.2f} ms "
+            f"[bold]Time:[/bold] {ENGINE_A_NAME} {search_est.time_a:.2f} ms "
+            f"vs {ENGINE_B_NAME} {search_est.time_b:.2f} ms "
             f"({search_est.time_pct_diff:+.1f}%)   "
             f"[bold]EBF:[/bold] {ENGINE_A_NAME} {search_est.ebf_a:.2f} vs {ENGINE_B_NAME} {search_est.ebf_b:.2f} "
             f"({search_est.ebf_pct_diff:+.1f}% ±{search_est.ebf_pct_margin:.1f}%, {search_est.ebf_conf*100:.0f}%)   "

@@ -5,21 +5,19 @@
 
 using namespace Chess;
 
-namespace {
-    struct Entry {
-        uint64_t Hash;
-        uint8_t StartSquare;
-        uint8_t TargetSquare;
-        uint16_t Flag;
-    };
+struct Entry {
+    uint64_t Hash;
+    uint8_t StartSquare;
+    uint8_t TargetSquare;
+    uint16_t Flag;
+};
 
-    // sorted by hash
-    constexpr Entry Table[] = {
-    #include "Chess/BookData.inc"
-    };
+// sorted by hash
+static constexpr inline const Entry Table[] = {
+#include "Chess/BookData.inc"
+};
 
-    constexpr std::size_t TableSize = sizeof(Table) / sizeof(Table[0]);
-}
+static constexpr inline const std::size_t TableSize = sizeof(Table) / sizeof(Table[0]);
 
 bool Book::Probe(const Board& board, Move& move) {
     const uint64_t hash = board.GetHash();
@@ -34,7 +32,7 @@ bool Book::Probe(const Board& board, Move& move) {
     std::size_t count = 1;
     while (first + count < Table + TableSize && first[count].Hash == hash) ++count;
 
-    // randomly select one of the moves for this position
+    // random pick
     static thread_local std::mt19937 rng(std::random_device{}());
     std::uniform_int_distribution<std::size_t> dist(0, count - 1);
 
@@ -42,11 +40,11 @@ bool Book::Probe(const Board& board, Move& move) {
 
     const MoveFlag stored = static_cast<MoveFlag>(selected.Flag);
 
-    // a hash collision or an outdated book must never give us an illegal move, the flags come from the generator
+    // collision / stale book must never give an illegal move
     for (const Move legal : board.GetLegalMoves(selected.StartSquare)) {
         if (legal.TargetSquare != selected.TargetSquare) continue;
 
-        if (isPromotion(legal.Flag) && (!isPromotion(stored) || PromotionPiece(legal.Flag) != PromotionPiece(stored))) continue;
+        if (IsPromotion(legal.Flag) && (!IsPromotion(stored) || PromotionPiece(legal.Flag) != PromotionPiece(stored))) continue;
 
         move = legal;
         return true;

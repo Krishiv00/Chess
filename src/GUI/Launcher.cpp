@@ -2,184 +2,182 @@
 
 #include <algorithm>
 #include <cmath>
-#include <vector>
 #include <cstdint>
+#include <vector>
 
 #include "GUI/Settings.hpp"
 
 #if defined(_WIN32)
-    #define WIN32_LEAN_AND_MEAN
-    #include <windows.h>
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
 #elif defined(__linux__) && __has_include(<X11/Xlib.h>)
-    #include <dlfcn.h>
-    #include <X11/Xatom.h>
-    #include <X11/Xlib.h>
-    #define CHESS_X11_WINDOWS
+#include <dlfcn.h>
+#include <X11/Xatom.h>
+#include <X11/Xlib.h>
+#define CHESS_X11_WINDOWS
 #endif
 
-namespace {
-    constexpr float MinAspect = 1.39f;
-    constexpr unsigned int MinHeight = 480;
-    constexpr float StateDelay = 0.15f;
+static constexpr inline const float MinAspect = 1.39f;
+static constexpr inline const unsigned int MinHeight = 480;
+static constexpr inline const float StateDelay = 0.15f;
 
-    [[nodiscard]]
-    std::optional<sf::Cursor> CursorFromSheet(const sf::Image& sheet, unsigned int column) {
-        const unsigned int width = sheet.getSize().x / 2, height = sheet.getSize().y;
+[[nodiscard]]
+static std::optional<sf::Cursor> CursorFromSheet(const sf::Image& sheet, unsigned int column) {
+    const unsigned int width = sheet.getSize().x / 2, height = sheet.getSize().y;
 
-        std::vector<std::uint8_t> pixels;
-        pixels.reserve(static_cast<std::size_t>(width) * height * 4);
+    std::vector<uint8_t> pixels;
+    pixels.reserve(static_cast<std::size_t>(width) * height * 4);
 
-        for (unsigned int y = 0; y < height; ++y) {
-            for (unsigned int x = 0; x < width; ++x) {
-                const sf::Color color = sheet.getPixel({column * width + x, y});
+    for (unsigned int y = 0; y < height; ++y) {
+        for (unsigned int x = 0; x < width; ++x) {
+            const sf::Color color = sheet.getPixel({column * width + x, y});
 
-                pixels.insert(pixels.end(), {color.r, color.g, color.b, color.a});
-            }
-        }
-
-        return sf::Cursor::createFromPixels(pixels.data(), {width, height}, {width / 2, height / 2});
-    }
-
-    [[nodiscard]]
-    std::optional<sf::Cursor> MakeCursor(UI::CursorKind kind) {
-        switch (kind) {
-            case UI::CursorKind::Grab:
-            case UI::CursorKind::Grabbing:
-            case UI::CursorKind::Hand: return sf::Cursor::createFromSystem(sf::Cursor::Type::Hand);
-            case UI::CursorKind::Text: return sf::Cursor::createFromSystem(sf::Cursor::Type::Text);
-            case UI::CursorKind::NotAllowed: return sf::Cursor::createFromSystem(sf::Cursor::Type::NotAllowed);
-            default: return sf::Cursor::createFromSystem(sf::Cursor::Type::Arrow);
+            pixels.insert(pixels.end(), {color.r, color.g, color.b, color.a});
         }
     }
 
-    [[nodiscard]]
-    sf::Vector2u ClampSize(sf::Vector2u size) {
-        const sf::Vector2u desktop = sf::VideoMode::getDesktopMode().size;
+    return sf::Cursor::createFromPixels(pixels.data(), {width, height}, {width / 2, height / 2});
+}
 
-        unsigned int height = std::clamp(size.y, MinHeight, std::max(MinHeight, desktop.y));
-        unsigned int width = std::max(size.x, static_cast<unsigned int>(std::ceil(MinAspect * static_cast<float>(height))));
-
-        if (width > desktop.x) {
-            width = desktop.x;
-            height = std::min(height, static_cast<unsigned int>(static_cast<float>(width) / MinAspect));
-        }
-
-        return sf::Vector2u(width, std::max(1u, height));
+[[nodiscard]]
+static std::optional<sf::Cursor> MakeCursor(UI::CursorKind kind) {
+    switch (kind) {
+    case UI::CursorKind::Grab:
+    case UI::CursorKind::Grabbing:
+    case UI::CursorKind::Hand: return sf::Cursor::createFromSystem(sf::Cursor::Type::Hand);
+    case UI::CursorKind::Text: return sf::Cursor::createFromSystem(sf::Cursor::Type::Text);
+    case UI::CursorKind::NotAllowed: return sf::Cursor::createFromSystem(sf::Cursor::Type::NotAllowed);
+    default: return sf::Cursor::createFromSystem(sf::Cursor::Type::Arrow);
     }
+}
+
+[[nodiscard]]
+static sf::Vector2u ClampSize(sf::Vector2u size) {
+    const sf::Vector2u desktop = sf::VideoMode::getDesktopMode().size;
+
+    unsigned int height = std::clamp(size.y, MinHeight, std::max(MinHeight, desktop.y));
+    unsigned int width = std::max(size.x, static_cast<unsigned int>(std::ceil(MinAspect * static_cast<float>(height))));
+
+    if (width > desktop.x) {
+        width = desktop.x;
+        height = std::min(height, static_cast<unsigned int>(static_cast<float>(width) / MinAspect));
+    }
+
+    return sf::Vector2u(width, std::max(1u, height));
+}
 
 #if defined(_WIN32)
-    bool IsMaximized(sf::WindowHandle handle) {
-        return IsZoomed(static_cast<HWND>(handle)) != 0;
-    }
-
-    void Maximize(sf::WindowHandle handle) {
-        ShowWindow(static_cast<HWND>(handle), SW_MAXIMIZE);
-    }
-#elif defined(CHESS_X11_WINDOWS)
-    class X11 final {
-    private:
-        using OpenDisplayFn = Display* (*)(const char*);
-        using InternAtomFn = Atom (*)(Display*, const char*, Bool);
-        using GetPropertyFn = int (*)(Display*, Window, Atom, long, long, Bool, Atom, Atom*, int*, unsigned long*, unsigned long*, unsigned char**);
-        using SendEventFn = Status (*)(Display*, Window, Bool, long, XEvent*);
-        using RootWindowFn = Window (*)(Display*);
-        using FlushFn = int (*)(Display*);
-        using FreeFn = int (*)(void*);
-
-        Display* m_Display{nullptr};
-        InternAtomFn m_InternAtom{nullptr};
-        GetPropertyFn m_GetProperty{nullptr};
-        SendEventFn m_SendEvent{nullptr};
-        RootWindowFn m_RootWindow{nullptr};
-        FlushFn m_Flush{nullptr};
-        FreeFn m_Free{nullptr};
-
-        X11() {
-            void* lib = dlopen("libX11.so.6", RTLD_LAZY);
-
-            if (!lib) return;
-
-            const auto open = reinterpret_cast<OpenDisplayFn>(dlsym(lib, "XOpenDisplay"));
-            m_InternAtom = reinterpret_cast<InternAtomFn>(dlsym(lib, "XInternAtom"));
-            m_GetProperty = reinterpret_cast<GetPropertyFn>(dlsym(lib, "XGetWindowProperty"));
-            m_SendEvent = reinterpret_cast<SendEventFn>(dlsym(lib, "XSendEvent"));
-            m_RootWindow = reinterpret_cast<RootWindowFn>(dlsym(lib, "XDefaultRootWindow"));
-            m_Flush = reinterpret_cast<FlushFn>(dlsym(lib, "XFlush"));
-            m_Free = reinterpret_cast<FreeFn>(dlsym(lib, "XFree"));
-
-            if (open && m_InternAtom && m_GetProperty && m_SendEvent && m_RootWindow && m_Flush && m_Free) {
-                m_Display = open(nullptr);
-            }
-        }
-
-    public:
-        static X11& Get() {
-            static X11 instance;
-            return instance;
-        }
-
-        bool IsMaximized(Window window) const {
-            if (!m_Display) return false;
-
-            const Atom state = m_InternAtom(m_Display, "_NET_WM_STATE", False);
-            const Atom horizontal = m_InternAtom(m_Display, "_NET_WM_STATE_MAXIMIZED_HORZ", False);
-            const Atom vertical = m_InternAtom(m_Display, "_NET_WM_STATE_MAXIMIZED_VERT", False);
-
-            Atom type;
-            int format;
-            unsigned long count = 0, remaining = 0;
-            unsigned char* data = nullptr;
-
-            if (m_GetProperty(m_Display, window, state, 0, 1024, False, XA_ATOM, &type, &format, &count, &remaining, &data) != Success || !data) {
-                return false;
-            }
-
-            bool horz = false, vert = false;
-            const Atom* atoms = reinterpret_cast<const Atom*>(data);
-
-            for (unsigned long i = 0; i < count; ++i) {
-                horz |= atoms[i] == horizontal;
-                vert |= atoms[i] == vertical;
-            }
-
-            m_Free(data);
-
-            return horz && vert;
-        }
-
-        void Maximize(Window window) const {
-            if (!m_Display) return;
-
-            XEvent event{};
-            event.xclient.type = ClientMessage;
-            event.xclient.window = window;
-            event.xclient.message_type = m_InternAtom(m_Display, "_NET_WM_STATE", False);
-            event.xclient.format = 32;
-            event.xclient.data.l[0] = 1;
-            event.xclient.data.l[1] = static_cast<long>(m_InternAtom(m_Display, "_NET_WM_STATE_MAXIMIZED_HORZ", False));
-            event.xclient.data.l[2] = static_cast<long>(m_InternAtom(m_Display, "_NET_WM_STATE_MAXIMIZED_VERT", False));
-            event.xclient.data.l[3] = 1;
-
-            m_SendEvent(m_Display, m_RootWindow(m_Display), False, SubstructureNotifyMask | SubstructureRedirectMask, &event);
-            m_Flush(m_Display);
-        }
-    };
-
-    bool IsMaximized(sf::WindowHandle handle) {
-        return X11::Get().IsMaximized(static_cast<Window>(handle));
-    }
-
-    void Maximize(sf::WindowHandle handle) {
-        X11::Get().Maximize(static_cast<Window>(handle));
-    }
-#else
-    bool IsMaximized(sf::WindowHandle) {
-        return false;
-    }
-
-    void Maximize(sf::WindowHandle) {}
-#endif
+static bool IsMaximized(sf::WindowHandle handle) {
+    return IsZoomed(static_cast<HWND>(handle)) != 0;
 }
+
+static void Maximize(sf::WindowHandle handle) {
+    ShowWindow(static_cast<HWND>(handle), SW_MAXIMIZE);
+}
+#elif defined(CHESS_X11_WINDOWS)
+class X11 final {
+private:
+    using OpenDisplayFn = Display * (*)(const char*);
+    using InternAtomFn = Atom(*)(Display*, const char*, Bool);
+    using GetPropertyFn = int (*)(Display*, Window, Atom, long, long, Bool, Atom, Atom*, int*, unsigned long*, unsigned long*, unsigned char**);
+    using SendEventFn = Status(*)(Display*, Window, Bool, long, XEvent*);
+    using RootWindowFn = Window(*)(Display*);
+    using FlushFn = int (*)(Display*);
+    using FreeFn = int (*)(void*);
+
+    Display* m_Display{nullptr};
+    InternAtomFn m_InternAtom{nullptr};
+    GetPropertyFn m_GetProperty{nullptr};
+    SendEventFn m_SendEvent{nullptr};
+    RootWindowFn m_RootWindow{nullptr};
+    FlushFn m_Flush{nullptr};
+    FreeFn m_Free{nullptr};
+
+    X11() {
+        void* lib = dlopen("libX11.so.6", RTLD_LAZY);
+
+        if (!lib) return;
+
+        const auto open = reinterpret_cast<OpenDisplayFn>(dlsym(lib, "XOpenDisplay"));
+        m_InternAtom = reinterpret_cast<InternAtomFn>(dlsym(lib, "XInternAtom"));
+        m_GetProperty = reinterpret_cast<GetPropertyFn>(dlsym(lib, "XGetWindowProperty"));
+        m_SendEvent = reinterpret_cast<SendEventFn>(dlsym(lib, "XSendEvent"));
+        m_RootWindow = reinterpret_cast<RootWindowFn>(dlsym(lib, "XDefaultRootWindow"));
+        m_Flush = reinterpret_cast<FlushFn>(dlsym(lib, "XFlush"));
+        m_Free = reinterpret_cast<FreeFn>(dlsym(lib, "XFree"));
+
+        if (open && m_InternAtom && m_GetProperty && m_SendEvent && m_RootWindow && m_Flush && m_Free) {
+            m_Display = open(nullptr);
+        }
+    }
+
+public:
+    static X11& Get() {
+        static X11 instance;
+        return instance;
+    }
+
+    bool IsMaximized(Window window) const {
+        if (!m_Display) return false;
+
+        const Atom state = m_InternAtom(m_Display, "_NET_WM_STATE", False);
+        const Atom horizontal = m_InternAtom(m_Display, "_NET_WM_STATE_MAXIMIZED_HORZ", False);
+        const Atom vertical = m_InternAtom(m_Display, "_NET_WM_STATE_MAXIMIZED_VERT", False);
+
+        Atom type;
+        int format;
+        unsigned long count = 0, remaining = 0;
+        unsigned char* data = nullptr;
+
+        if (m_GetProperty(m_Display, window, state, 0, 1024, False, XA_ATOM, &type, &format, &count, &remaining, &data) != Success || !data) {
+            return false;
+        }
+
+        bool horz = false, vert = false;
+        const Atom* atoms = reinterpret_cast<const Atom*>(data);
+
+        for (unsigned long i = 0; i < count; ++i) {
+            horz |= atoms[i] == horizontal;
+            vert |= atoms[i] == vertical;
+        }
+
+        m_Free(data);
+
+        return horz && vert;
+    }
+
+    void Maximize(Window window) const {
+        if (!m_Display) return;
+
+        XEvent event{};
+        event.xclient.type = ClientMessage;
+        event.xclient.window = window;
+        event.xclient.message_type = m_InternAtom(m_Display, "_NET_WM_STATE", False);
+        event.xclient.format = 32;
+        event.xclient.data.l[0] = 1;
+        event.xclient.data.l[1] = static_cast<long>(m_InternAtom(m_Display, "_NET_WM_STATE_MAXIMIZED_HORZ", False));
+        event.xclient.data.l[2] = static_cast<long>(m_InternAtom(m_Display, "_NET_WM_STATE_MAXIMIZED_VERT", False));
+        event.xclient.data.l[3] = 1;
+
+        m_SendEvent(m_Display, m_RootWindow(m_Display), False, SubstructureNotifyMask | SubstructureRedirectMask, &event);
+        m_Flush(m_Display);
+    }
+};
+
+static bool IsMaximized(sf::WindowHandle handle) {
+    return X11::Get().IsMaximized(static_cast<Window>(handle));
+}
+
+static void Maximize(sf::WindowHandle handle) {
+    X11::Get().Maximize(static_cast<Window>(handle));
+}
+#else
+static bool IsMaximized(sf::WindowHandle) {
+    return false;
+}
+
+static void Maximize(sf::WindowHandle) {}
+#endif
 
 Launcher::Launcher(const Config& config) {
     Settings saved;
@@ -316,7 +314,7 @@ void Launcher::onEvent(const sf::Event& event) {
     }
 
     else if (const auto* key = event.getIf<sf::Event::KeyPressed>()) {
-        // Escape closes the window unless it had something to dismiss
+        // esc closes the window unless it dismissed something
         if (!m_Application.HandleKeyPressed(key->scancode, key->control)) {
             m_Window.close();
         }
@@ -330,12 +328,12 @@ void Launcher::onEvent(const sf::Event& event) {
         m_Application.HandleMouseWheel(wheel->position, wheel->delta);
     }
 
-    else if (const auto* button = event.getIf<sf::Event::MouseButtonPressed>()) {
-        m_Application.HandleMouseButtonPressed(button->button, button->position);
+    else if (const auto* pressed = event.getIf<sf::Event::MouseButtonPressed>()) {
+        m_Application.HandleMouseButtonPressed(pressed->button, pressed->position);
     }
 
-    else if (const auto* button = event.getIf<sf::Event::MouseButtonReleased>()) {
-        m_Application.HandleMouseButtonReleased(button->button, button->position);
+    else if (const auto* released = event.getIf<sf::Event::MouseButtonReleased>()) {
+        m_Application.HandleMouseButtonReleased(released->button, released->position);
     }
 
     else if (const auto* move = event.getIf<sf::Event::MouseMoved>()) {

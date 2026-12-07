@@ -47,16 +47,29 @@ def new_key():
 
 
 def new_room(owner):
-    return {"owner": owner, "host_key": new_key(), "guest_key": None, "queue": {"host": [], "guest": []}, "bytes": {"host": 0, "guest": 0},
-            "seen": now(), "born": now()}
+    return {
+        "owner": owner,
+        "host_key": new_key(),
+        "guest_key": None,
+        "queue": {"host": [], "guest": []},
+        "bytes": {"host": 0, "guest": 0},
+        "seen": now(),
+        "born": now(),
+    }
 
 
 def cleanup():
     while True:
         time.sleep(10)
         with lock:
-            for code in [c for c, r in rooms.items() if now() - r["seen"] > IDLE_TIMEOUT or now() - r["born"] > GAME_MAX_SECONDS]:
+            expired = [
+                code for code, room in rooms.items()
+                if now() - room["seen"] > IDLE_TIMEOUT or now() - room["born"] > GAME_MAX_SECONDS
+            ]
+
+            for code in expired:
                 del rooms[code]
+
             lock.notify_all()
 
 
@@ -201,7 +214,7 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path == "/poll" and len(parts) == 3 and parts[2].isdigit():
                 status, body = do_poll(parts[0], parts[1], int(parts[2]))
             elif self.path == "/send" and len(parts) == 2:
-                status, body = do_send(parts[0], parts[1], [l.rstrip("\r") for l in rest.split("\n") if l])
+                status, body = do_send(parts[0], parts[1], [line.rstrip("\r") for line in rest.split("\n") if line])
             else:
                 status, body = 400, ""
         finally:

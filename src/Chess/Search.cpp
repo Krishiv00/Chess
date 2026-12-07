@@ -20,397 +20,393 @@ using namespace Chess::Tables::Search;
 
 #pragma region Transposition Table
 
-namespace {
-    class TranspositionTable {
-    public:
-        enum class Flag : uint8_t {
-            Exact,
-            LowerBound,
-            UpperBound
-        };
-
-        struct Entry {
-            int32_t Score{0};
-            int32_t Eval{NoEval};
-            int8_t Depth{-1};
-            Flag NodeFlag{Flag::Exact};
-            bool Pv{false};
-            uint8_t Age{0};
-            Move BestMove;
-        };
-
-    private:
-        // the key is stored xored with the data, so a half written slot from another thread never matches
-        struct alignas(16) Slot {
-            std::atomic<uint64_t> Check{0};
-            std::atomic<uint64_t> Data{0};
-        };
-
-        // slots per bucket, a position is looked for in all of them
-        static constexpr std::size_t Ways = 4;
-
-        std::unique_ptr<Slot[]> m_Slots;
-        std::size_t m_Count{0};
-        uint8_t m_Age{0};
-
-        // 6 bits per square and 3 for the promotion piece, no move is stored as from == to
-        [[nodiscard]]
-        static constexpr uint64_t PackMove(Move move) noexcept {
-            if (!move) return 0ull;
-
-            const uint64_t promotion = isPromotion(move.Flag) ? (static_cast<uint64_t>(move.Flag) >> 4) & 7u : 0ull;
-            return (move.StartingSquare & 63u) | (static_cast<uint64_t>(move.TargetSquare & 63u) << 6) | (promotion << 12);
-        }
-
-        [[nodiscard]]
-        static constexpr Move UnpackMove(uint64_t bits) noexcept {
-            const uint8_t from = static_cast<uint8_t>(bits & 63u);
-            const uint8_t to = static_cast<uint8_t>((bits >> 6) & 63u);
-
-            if (from == to) return Move();
-
-            return Move(from, to, static_cast<MoveFlag>(((bits >> 12) & 7u) << 4));
-        }
-
-        static constexpr int MateBase = 32000;
-        static constexpr int ScoreLimit = 31400;
-
-        [[nodiscard]]
-        static constexpr uint64_t PackScore(int score) noexcept {
-            int v;
-            if (score > MateThreshold) v = MateBase - (Inf - score);
-            else if (score < -MateThreshold) v = -(MateBase - (Inf + score));
-            else v = std::clamp(score, -ScoreLimit, ScoreLimit);
-
-            return static_cast<uint16_t>(static_cast<int16_t>(v));
-        }
-
-        [[nodiscard]]
-        static constexpr int UnpackScore(uint64_t bits) noexcept {
-            const int v = static_cast<int16_t>(static_cast<uint16_t>(bits));
-
-            if (v > ScoreLimit) return Inf - (MateBase - v);
-            if (v < -ScoreLimit) return -Inf + (MateBase + v);
-            return v;
-        }
-
-        [[nodiscard]]
-        static constexpr uint64_t PackEval(int eval) noexcept {
-            return static_cast<uint16_t>(eval == NoEval ? int16_t(-32768) : static_cast<int16_t>(std::clamp(eval, -30000, 30000)));
-        }
-
-        [[nodiscard]]
-        static constexpr int UnpackEval(uint64_t bits) noexcept {
-            const int16_t v = static_cast<int16_t>(static_cast<uint16_t>(bits));
-            return v == -32768 ? NoEval : v;
-        }
-
-        [[nodiscard]]
-        static constexpr uint64_t Pack(const Entry& e) noexcept {
-            return PackScore(e.Score) |
-                (PackEval(e.Eval) << 16) |
-                (PackMove(e.BestMove) << 32) |
-                (static_cast<uint64_t>(static_cast<uint8_t>(e.Depth)) << 48) |
-                (static_cast<uint64_t>(static_cast<uint8_t>(e.NodeFlag) & 3u) << 56) |
-                (static_cast<uint64_t>(e.Pv ? 1u : 0u) << 58) |
-                (static_cast<uint64_t>(e.Age & 31u) << 59);
-        }
-
-        [[nodiscard]]
-        static constexpr Entry Unpack(uint64_t d) noexcept {
-            Entry e;
-            e.Score = UnpackScore(d);
-            e.Eval = UnpackEval(d >> 16);
-            e.BestMove = UnpackMove((d >> 32) & 0x7FFFull);
-            e.Depth = static_cast<int8_t>((d >> 48) & 0xFF);
-            e.NodeFlag = static_cast<Flag>((d >> 56) & 3u);
-            e.Pv = ((d >> 58) & 1u) != 0u;
-            e.Age = static_cast<uint8_t>((d >> 59) & 31u);
-            return e;
-        }
-
-    public:
-        void Clear() {
-            for (std::size_t i = 0; i < m_Count; ++i) {
-                m_Slots[i].Check.store(0, std::memory_order_relaxed);
-                m_Slots[i].Data.store(0, std::memory_order_relaxed);
-            }
-        }
-
-        // called once per new search so that entries from earlier searches can be replaced
-        void NewSearch() noexcept {
-            m_Age = static_cast<uint8_t>((m_Age + 1) & 31u);
-        }
-
-        inline void Prefetch(uint64_t key) const noexcept {
-            if (!m_Count) return;
-            PrefetchAddress(&m_Slots[bucketStart(key)]);
-        }
-
-        [[nodiscard]]
-        inline std::size_t bucketStart(uint64_t key) const noexcept {
-            return FastRange(key, m_Count / Ways) * Ways;
-        }
-
-        bool Peek(uint64_t key, Entry& out) const noexcept {
-            if (!m_Count) return false;
-
-            const std::size_t start = bucketStart(key);
-
-            for (std::size_t w = 0; w < Ways; ++w) {
-                const Slot& slot = m_Slots[start + w];
-                const uint64_t data = slot.Data.load(std::memory_order_relaxed);
-                const uint64_t check = slot.Check.load(std::memory_order_relaxed);
-
-                if ((check ^ data) != key) continue;
-
-                out = Unpack(data);
-                return true;
-            }
-
-            return false;
-        }
-
-        void Store(uint64_t key, int depth, int score, Flag flag, Move bestMove, int eval, bool pv) {
-            if (!m_Count) return;
-
-            const std::size_t start = bucketStart(key);
-
-            Slot* target = nullptr;
-            Entry targetEntry;
-            bool samePosition = false;
-            int worst = 1 << 30;
-
-            for (std::size_t w = 0; w < Ways; ++w) {
-                Slot& slot = m_Slots[start + w];
-                const uint64_t data = slot.Data.load(std::memory_order_relaxed);
-                const uint64_t check = slot.Check.load(std::memory_order_relaxed);
-                const Entry e = Unpack(data);
-
-                if ((check ^ data) == key) {
-                    // same position: keep a deeper result from this search unless the new one is exact or close in depth
-                    if (flag != Flag::Exact && depth < e.Depth - 3 && e.Age == m_Age) return;
-
-                    target = &slot;
-                    targetEntry = e;
-                    samePosition = true;
-                    break;
-                }
-
-                // otherwise replace the shallowest and oldest entry; empty slots go first
-                const int age = (m_Age - e.Age) & 31;
-                const int value = data == 0 ? -1000 : e.Depth - 4 * age;
-
-                if (value < worst) {
-                    worst = value;
-                    target = &slot;
-                }
-            }
-
-            Entry e;
-            e.Score = score;
-            e.Depth = static_cast<int8_t>(depth);
-            e.NodeFlag = flag;
-            e.Age = m_Age;
-            e.Eval = eval;
-            e.Pv = pv;
-            if (eval == NoEval && samePosition) e.Eval = targetEntry.Eval;
-            e.BestMove = (!bestMove && samePosition) ? targetEntry.BestMove : bestMove;
-
-            const uint64_t data = Pack(e);
-            target->Data.store(data, std::memory_order_relaxed);
-            target->Check.store(key ^ data, std::memory_order_relaxed);
-        }
-
-        void SetSize(unsigned int sizeMb) {
-            m_Count = std::max<std::size_t>(Ways, (static_cast<std::size_t>(sizeMb) * 1024 * 1024) / sizeof(Slot) / Ways * Ways);
-            m_Slots.reset(new Slot[m_Count]);
-        }
+class TranspositionTable {
+public:
+    enum class Flag : uint8_t {
+        Exact,
+        LowerBound,
+        UpperBound
     };
-}
+
+    struct Entry {
+        int32_t Score{0};
+        int32_t Eval{NoEval};
+        int8_t Depth{-1};
+        Flag NodeFlag{Flag::Exact};
+        bool Pv{false};
+        uint8_t Age{0};
+        Move BestMove;
+    };
+
+private:
+    // key is xored with data so torn writes never match
+    struct alignas(16) Slot {
+        std::atomic<uint64_t> Check{0};
+        std::atomic<uint64_t> Data{0};
+    };
+
+    // slots per bucket, all probed
+    static constexpr inline const std::size_t Ways = 4;
+
+    std::unique_ptr<Slot[]> m_Slots;
+    std::size_t m_Count{0};
+    uint8_t m_Age{0};
+
+    // 6 bits per square + 3 for promotion, no move = from == to
+    [[nodiscard]]
+    static constexpr uint64_t PackMove(Move move) noexcept {
+        if (!move) return 0ull;
+
+        const uint64_t promotion = IsPromotion(move.Flag) ? (static_cast<uint64_t>(move.Flag) >> 4) & 7u : 0ull;
+        return (move.StartingSquare & 63u) | (static_cast<uint64_t>(move.TargetSquare & 63u) << 6) | (promotion << 12);
+    }
+
+    [[nodiscard]]
+    static constexpr Move UnpackMove(uint64_t bits) noexcept {
+        const uint8_t from = static_cast<uint8_t>(bits & 63u);
+        const uint8_t to = static_cast<uint8_t>((bits >> 6) & 63u);
+
+        if (from == to) return Move();
+
+        return Move(from, to, static_cast<MoveFlag>(((bits >> 12) & 7u) << 4));
+    }
+
+    static constexpr inline const int MateBase = 32000;
+    static constexpr inline const int ScoreLimit = 31400;
+
+    [[nodiscard]]
+    static constexpr uint64_t PackScore(int score) noexcept {
+        int v;
+        if (score > MateThreshold) v = MateBase - (Inf - score);
+        else if (score < -MateThreshold) v = -(MateBase - (Inf + score));
+        else v = std::clamp(score, -ScoreLimit, ScoreLimit);
+
+        return static_cast<uint16_t>(static_cast<int16_t>(v));
+    }
+
+    [[nodiscard]]
+    static constexpr int UnpackScore(uint64_t bits) noexcept {
+        const int v = static_cast<int16_t>(static_cast<uint16_t>(bits));
+
+        if (v > ScoreLimit) return Inf - (MateBase - v);
+        if (v < -ScoreLimit) return -Inf + (MateBase + v);
+        return v;
+    }
+
+    [[nodiscard]]
+    static constexpr uint64_t PackEval(int eval) noexcept {
+        return static_cast<uint16_t>(eval == NoEval ? int16_t(-32768) : static_cast<int16_t>(std::clamp(eval, -30000, 30000)));
+    }
+
+    [[nodiscard]]
+    static constexpr int UnpackEval(uint64_t bits) noexcept {
+        const int16_t v = static_cast<int16_t>(static_cast<uint16_t>(bits));
+        return v == -32768 ? NoEval : v;
+    }
+
+    [[nodiscard]]
+    static constexpr uint64_t Pack(const Entry& e) noexcept {
+        return PackScore(e.Score) |
+            (PackEval(e.Eval) << 16) |
+            (PackMove(e.BestMove) << 32) |
+            (static_cast<uint64_t>(static_cast<uint8_t>(e.Depth)) << 48) |
+            (static_cast<uint64_t>(static_cast<uint8_t>(e.NodeFlag) & 3u) << 56) |
+            (static_cast<uint64_t>(e.Pv ? 1u : 0u) << 58) |
+            (static_cast<uint64_t>(e.Age & 31u) << 59);
+    }
+
+    [[nodiscard]]
+    static constexpr Entry Unpack(uint64_t d) noexcept {
+        Entry e;
+        e.Score = UnpackScore(d);
+        e.Eval = UnpackEval(d >> 16);
+        e.BestMove = UnpackMove((d >> 32) & 0x7FFFull);
+        e.Depth = static_cast<int8_t>((d >> 48) & 0xFF);
+        e.NodeFlag = static_cast<Flag>((d >> 56) & 3u);
+        e.Pv = ((d >> 58) & 1u) != 0u;
+        e.Age = static_cast<uint8_t>((d >> 59) & 31u);
+        return e;
+    }
+
+public:
+    void Clear() {
+        for (std::size_t i = 0; i < m_Count; ++i) {
+            m_Slots[i].Check.store(0, std::memory_order_relaxed);
+            m_Slots[i].Data.store(0, std::memory_order_relaxed);
+        }
+    }
+
+    // once per search, makes old entries replaceable
+    void NewSearch() noexcept {
+        m_Age = static_cast<uint8_t>((m_Age + 1) & 31u);
+    }
+
+    inline void Prefetch(uint64_t key) const noexcept {
+        if (!m_Count) return;
+        PrefetchAddress(&m_Slots[bucketStart(key)]);
+    }
+
+    [[nodiscard]]
+    inline std::size_t bucketStart(uint64_t key) const noexcept {
+        return FastRange(key, m_Count / Ways) * Ways;
+    }
+
+    bool Peek(uint64_t key, Entry& out) const noexcept {
+        if (!m_Count) return false;
+
+        const std::size_t start = bucketStart(key);
+
+        for (std::size_t w = 0; w < Ways; ++w) {
+            const Slot& slot = m_Slots[start + w];
+            const uint64_t data = slot.Data.load(std::memory_order_relaxed);
+            const uint64_t check = slot.Check.load(std::memory_order_relaxed);
+
+            if ((check ^ data) != key) continue;
+
+            out = Unpack(data);
+            return true;
+        }
+
+        return false;
+    }
+
+    void Store(uint64_t key, int depth, int score, Flag flag, Move bestMove, int eval, bool pv) {
+        if (!m_Count) return;
+
+        const std::size_t start = bucketStart(key);
+
+        Slot* target = nullptr;
+        Entry targetEntry;
+        bool samePosition = false;
+        int worst = 1 << 30;
+
+        for (std::size_t w = 0; w < Ways; ++w) {
+            Slot& slot = m_Slots[start + w];
+            const uint64_t data = slot.Data.load(std::memory_order_relaxed);
+            const uint64_t check = slot.Check.load(std::memory_order_relaxed);
+            const Entry e = Unpack(data);
+
+            if ((check ^ data) == key) {
+                // same position: keep the deeper entry unless the new one is exact or close in depth
+                if (flag != Flag::Exact && depth < e.Depth - 3 && e.Age == m_Age) return;
+
+                target = &slot;
+                targetEntry = e;
+                samePosition = true;
+                break;
+            }
+
+            // else replace the shallowest / oldest, empty slots first
+            const int age = (m_Age - e.Age) & 31;
+            const int value = data == 0 ? -1000 : e.Depth - 4 * age;
+
+            if (value < worst) {
+                worst = value;
+                target = &slot;
+            }
+        }
+
+        Entry e;
+        e.Score = score;
+        e.Depth = static_cast<int8_t>(depth);
+        e.NodeFlag = flag;
+        e.Age = m_Age;
+        e.Eval = eval;
+        e.Pv = pv;
+        if (eval == NoEval && samePosition) e.Eval = targetEntry.Eval;
+        e.BestMove = (!bestMove && samePosition) ? targetEntry.BestMove : bestMove;
+
+        const uint64_t data = Pack(e);
+        target->Data.store(data, std::memory_order_relaxed);
+        target->Check.store(key ^ data, std::memory_order_relaxed);
+    }
+
+    void SetSize(unsigned int sizeMb) {
+        m_Count = std::max<std::size_t>(Ways, (static_cast<std::size_t>(sizeMb) * 1024 * 1024) / sizeof(Slot) / Ways * Ways);
+        m_Slots.reset(new Slot[m_Count]);
+    }
+};
 
 #pragma region Search State
 
-namespace {
-    constexpr int ContKeys = 12 * Ranks * Files;
-    constexpr int CorrSize = 16384;
-    constexpr int CorrGrain = 256;
-    constexpr int CorrMax = 100 * CorrGrain;
+static constexpr inline const int ContKeys = 12 * Ranks * Files;
+static constexpr inline const int CorrSize = 16384;
+static constexpr inline const int CorrGrain = 256;
+static constexpr inline const int CorrMax = 100 * CorrGrain;
 
-    struct ScoredMove {
-        Chess::Move Move;
-        int Score;
-    };
+struct ScoredMove {
+    Chess::Move Move;
+    int Score;
+};
 
-    // reduction by depth and move number, filled once by Engine::Init
-    int Reduction[MaxPly][MaxMoves];
+// lmr reductions by depth and move number, filled by Engine::Init
+static int Reduction[MaxPly][MaxMoves];
 
-    struct ThreadData {
-        int32_t HistoryTable[2 * Ranks * Files * Ranks * Files]{};
-        uint64_t PositionHistory[MaxPly]{};
-        Move KillerMoves[MaxPly][2];
-        Move ExcludedMove[MaxPly];
-        Eval::PawnTable PawnTT;
+struct ThreadData {
+    // per ply, touched every node
+    uint64_t PositionHistory[MaxPly]{};
+    // older evals, to tell if we're improving
+    int StaticEval[MaxPly];
+    int ContKey[MaxPly];
+    // plies since last null move or root, repetitions can't cross one
+    int PliesFromNull[MaxPly];
+    Move KillerMoves[MaxPly][2];
+    Move ExcludedMove[MaxPly];
+    // no null move right after a null move
+    bool SkipNull[MaxPly];
 
-        // store older evaluations to see if position is improving or not
-        int StaticEval[MaxPly];
-        int ContKey[MaxPly];
-        // plies since the last null move (or the root), a repetition can not reach across one
-        int PliesFromNull[MaxPly];
-        // if a position came from a null move, it can't do a null move again
-        bool SkipNull[MaxPly];
-        int16_t PawnCorr[2][CorrSize]{};
-        // how well a move followed another
-        std::unique_ptr<int16_t[]> ContHist = std::make_unique<int16_t[]>(static_cast<std::size_t>(ContKeys) * ContKeys);
+    // how well a move followed another
+    std::unique_ptr<int16_t[]> ContHist = std::make_unique<int16_t[]>(static_cast<std::size_t>(ContKeys) * ContKeys);
+    Eval::PawnTable PawnTT;
 
-        ThreadData() {
-            resetStacks();
+    // big tables
+    int32_t HistoryTable[2 * Ranks * Files * Ranks * Files]{};
+    int16_t PawnCorr[2][CorrSize]{};
+
+    ThreadData() {
+        resetStacks();
+    }
+
+    void resetStacks() {
+        for (int i = 0; i < MaxPly; ++i) {
+            StaticEval[i] = NoEval;
+            ContKey[i] = -1;
+            SkipNull[i] = false;
         }
+    }
 
-        void resetStacks() {
-            for (int i = 0; i < MaxPly; ++i) {
-                StaticEval[i] = NoEval;
-                ContKey[i] = -1;
-                SkipNull[i] = false;
-            }
-        }
+    void Forget() {
+        std::memset(HistoryTable, 0, sizeof(HistoryTable));
+        std::memset(ContHist.get(), 0, sizeof(int16_t) * static_cast<std::size_t>(ContKeys) * ContKeys);
+        std::memset(PawnCorr, 0, sizeof(PawnCorr));
+    }
 
-        void Forget() {
-            std::memset(HistoryTable, 0, sizeof(HistoryTable));
-            std::memset(ContHist.get(), 0, sizeof(int16_t) * static_cast<std::size_t>(ContKeys) * ContKeys);
-            std::memset(PawnCorr, 0, sizeof(PawnCorr));
-        }
+    // history fades with every search
+    void BeginSearch(uint64_t rootHash) {
+        for (int32_t& h : HistoryTable) h /= 2;
 
-        // history fades with every search
-        void BeginSearch(uint64_t rootHash) {
-            for (int32_t& h : HistoryTable) h /= 2;
+        int16_t* ch = ContHist.get();
+        const std::size_t n = static_cast<std::size_t>(ContKeys) * ContKeys;
+        for (std::size_t i = 0; i < n; ++i) ch[i] = static_cast<int16_t>(ch[i] / 2);
 
-            int16_t* ch = ContHist.get();
-            const std::size_t n = static_cast<std::size_t>(ContKeys) * ContKeys;
-            for (std::size_t i = 0; i < n; ++i) ch[i] = static_cast<int16_t>(ch[i] / 2);
+        for (auto& killers : KillerMoves) killers[0] = killers[1] = Move();
+        for (Move& move : ExcludedMove) move = Move();
 
-            for (auto& killers : KillerMoves) killers[0] = killers[1] = Move();
-            for (Move& move : ExcludedMove) move = Move();
+        std::memset(PositionHistory, 0, sizeof(PositionHistory));
 
-            std::memset(PositionHistory, 0, sizeof(PositionHistory));
+        resetStacks();
 
-            resetStacks();
+        PositionHistory[0] = rootHash;
+    }
+};
 
-            PositionHistory[0] = rootHash;
-        }
-    };
+struct SearchState {
+    SearchState(
+        TranspositionTable& tt, std::span<const uint64_t> gameHistory,
+        PieceColor rootSide, PieceColor engineColor, bool catchAll, int contempt, bool analysis
+    ) : TT(tt), GameHistory(gameHistory), Contempt(contempt), RootSide(rootSide), EngineColor(engineColor), CatchAll(catchAll && !analysis), Analysis(analysis) {}
 
-    struct SearchState {
-        SearchState(
-            TranspositionTable& tt, std::span<const uint64_t> gameHistory,
-            PieceColor rootSide, PieceColor engineColor, bool catchAll, int contempt, bool analysis
-        ) : TT(tt), GameHistory(gameHistory), RootSide(rootSide), EngineColor(engineColor), CatchAll(catchAll && !analysis), Contempt(contempt), Analysis(analysis) {}
-
-        TranspositionTable& TT;
-
-        // hashes of the game so far, for repetitions
-        std::span<const uint64_t> GameHistory;
-
-        PieceColor RootSide;
-        PieceColor EngineColor;
-        bool CatchAll;
-        int Contempt;
-
-        bool Analysis;
-
-        bool HasDeadline{false};
-        std::chrono::steady_clock::time_point Deadline;
-
-        std::atomic<bool> Cancelled{false};
-
-        [[nodiscard]]
-        inline bool IsCancelled() const noexcept {
-            return Cancelled.load(std::memory_order_relaxed);
-        }
-
-        void Cancel() noexcept {
-            Cancelled.store(true, std::memory_order_relaxed);
-        }
-
-        void CheckDeadline() noexcept {
-            if (HasDeadline && std::chrono::steady_clock::now() >= Deadline) Cancel();
-        }
-    };
+    TranspositionTable& TT;
+    // hashes of the game so far, for repetitions
+    std::span<const uint64_t> GameHistory;
+    std::chrono::steady_clock::time_point Deadline;
+    int Contempt;
+    PieceColor RootSide;
+    PieceColor EngineColor;
+    bool CatchAll;
+    bool Analysis;
+    bool HasDeadline{false};
+    std::atomic<bool> Cancelled{false};
 
     [[nodiscard]]
-    constexpr inline int HistoryIndex(PieceColor color, int from, int to) noexcept {
-        return (static_cast<int>(color) * (Ranks * Files) + from) * (Ranks * Files) + to;
+    inline bool IsCancelled() const noexcept {
+        return Cancelled.load(std::memory_order_relaxed);
     }
 
-    [[nodiscard]]
-    inline int ContinuationKey(Piece piece, int to) noexcept {
-        return PieceIndex(piece.Type, piece.Color) * (Ranks * Files) + to;
+    void Cancel() noexcept {
+        Cancelled.store(true, std::memory_order_relaxed);
     }
 
-    [[nodiscard]]
-    inline int DepthReduction(int depth, int moveNumber) noexcept {
-        return Reduction[std::min(depth, MaxPly - 1)][std::min(moveNumber, MaxMoves - 1)];
+    void CheckDeadline() noexcept {
+        if (HasDeadline && std::chrono::steady_clock::now() >= Deadline) Cancel();
     }
+};
 
-    inline void PickBestMove(ScoredMove* moves, unsigned int count, unsigned int start) noexcept {
-        unsigned int best = start;
-
-        for (unsigned int j = start + 1u; j < count; ++j) {
-            if (moves[j].Score > moves[best].Score) best = j;
-        }
-
-        if (best != start) std::swap(moves[start], moves[best]);
-    }
+[[nodiscard]]
+static constexpr inline int HistoryIndex(PieceColor color, int from, int to) noexcept {
+    return (static_cast<int>(color) * (Ranks * Files) + from) * (Ranks * Files) + to;
 }
 
-namespace {
-    // cuckoo tables of every reversible move, used to see that a repetition can be forced next move
-    uint64_t CuckooKey[8192];
-    uint16_t CuckooMove[8192];
+[[nodiscard]]
+static inline int ContinuationKey(Piece piece, int to) noexcept {
+    return PieceIndex(piece.Type, piece.Color) * (Ranks * Files) + to;
+}
 
-    inline int CuckooH1(uint64_t h) noexcept { return static_cast<int>(h & 0x1fff); }
-    inline int CuckooH2(uint64_t h) noexcept { return static_cast<int>((h >> 16) & 0x1fff); }
+[[nodiscard]]
+static inline int DepthReduction(int depth, int moveNumber) noexcept {
+    return Reduction[std::min(depth, MaxPly - 1)][std::min(moveNumber, MaxMoves - 1)];
+}
 
-    void InitCuckoo() {
-        std::memset(CuckooKey, 0, sizeof(CuckooKey));
-        std::memset(CuckooMove, 0, sizeof(CuckooMove));
+static inline void PickBestMove(ScoredMove* moves, unsigned int count, unsigned int start) noexcept {
+    unsigned int best = start;
 
-        const PieceType types[] = {PieceType::Bishop, PieceType::Knight, PieceType::Rook, PieceType::Queen, PieceType::King};
+    for (unsigned int j = start + 1u; j < count; ++j) {
+        if (moves[j].Score > moves[best].Score) best = j;
+    }
 
-        for (const PieceColor color : {PieceColor::White, PieceColor::Black}) {
-            for (const PieceType type : types) {
-                const int idx = PieceIndex(type, color);
+    if (best != start) std::swap(moves[start], moves[best]);
+}
 
-                for (int s1 = 0; s1 < 64; ++s1) {
-                    for (int s2 = s1 + 1; s2 < 64; ++s2) {
-                        const int df = std::abs(ToFile(s1) - ToFile(s2));
-                        const int dr = std::abs(ToRank(s1) - ToRank(s2));
+// cuckoo tables of reversible moves, detects a forced repetition next move
+static uint64_t CuckooKey[8192];
+static uint16_t CuckooMove[8192];
 
-                        bool reach = false;
-                        switch (type) {
-                            case PieceType::Knight: reach = (df == 1 && dr == 2) || (df == 2 && dr == 1); break;
-                            case PieceType::King: reach = df <= 1 && dr <= 1; break;
-                            case PieceType::Bishop: reach = df == dr; break;
-                            case PieceType::Rook: reach = df == 0 || dr == 0; break;
-                            case PieceType::Queen: reach = df == 0 || dr == 0 || df == dr; break;
-                            default: break;
-                        }
+static inline int CuckooH1(uint64_t h) noexcept {
+    return static_cast<int>(h & 0x1fff);
+}
+static inline int CuckooH2(uint64_t h) noexcept {
+    return static_cast<int>((h >> 16) & 0x1fff);
+}
 
-                        if (!reach) continue;
+static void InitCuckoo() {
+    std::memset(CuckooKey, 0, sizeof(CuckooKey));
+    std::memset(CuckooMove, 0, sizeof(CuckooMove));
 
-                        uint64_t key = Board::ZobristPieceKey(idx, s1) ^ Board::ZobristPieceKey(idx, s2) ^ Board::ZobristSideKey();
-                        uint16_t mv = static_cast<uint16_t>(s1 | (s2 << 6));
+    const PieceType types[] = {PieceType::Bishop, PieceType::Knight, PieceType::Rook, PieceType::Queen, PieceType::King};
 
-                        int i = CuckooH1(key);
+    for (const PieceColor color : {PieceColor::White, PieceColor::Black}) {
+        for (const PieceType type : types) {
+            const int idx = PieceIndex(type, color);
 
-                        while (true) {
-                            std::swap(CuckooKey[i], key);
-                            std::swap(CuckooMove[i], mv);
+            for (int s1 = 0; s1 < 64; ++s1) {
+                for (int s2 = s1 + 1; s2 < 64; ++s2) {
+                    const int df = std::abs(ToFile(s1) - ToFile(s2));
+                    const int dr = std::abs(ToRank(s1) - ToRank(s2));
 
-                            if (mv == 0) break;
+                    bool reach = false;
+                    switch (type) {
+                    case PieceType::Knight: reach = (df == 1 && dr == 2) || (df == 2 && dr == 1); break;
+                    case PieceType::King: reach = df <= 1 && dr <= 1; break;
+                    case PieceType::Bishop: reach = df == dr; break;
+                    case PieceType::Rook: reach = df == 0 || dr == 0; break;
+                    case PieceType::Queen: reach = df == 0 || dr == 0 || df == dr; break;
+                    default: break;
+                    }
 
-                            i = (i == CuckooH1(key)) ? CuckooH2(key) : CuckooH1(key);
-                        }
+                    if (!reach) continue;
+
+                    uint64_t key = Board::ZobristPieceKey(idx, s1) ^ Board::ZobristPieceKey(idx, s2) ^ Board::ZobristSideKey();
+                    uint16_t mv = static_cast<uint16_t>(s1 | (s2 << 6));
+
+                    int i = CuckooH1(key);
+
+                    while (true) {
+                        std::swap(CuckooKey[i], key);
+                        std::swap(CuckooMove[i], mv);
+
+                        if (mv == 0) break;
+
+                        i = (i == CuckooH1(key)) ? CuckooH2(key) : CuckooH1(key);
                     }
                 }
             }
@@ -430,205 +426,198 @@ void Engine::Init() {
 
 #pragma region Worker
 
-namespace {
-    class Worker {
-    private:
-        SearchState& m_State;
-        ThreadData& m_Data;
-        const bool m_IsMain;
+class Worker {
+private:
+    SearchState& m_State;
+    ThreadData& m_Data;
+    const bool m_IsMain;
 
-        // nodes that THIS thread visited separately
-        std::atomic<uint64_t> m_Nodes{0};
-        std::atomic<int> m_SelDepth{0};
+    // nodes this thread visited
+    std::atomic<uint64_t> m_Nodes{0};
+    std::atomic<int> m_SelDepth{0};
 
-        // how badly the root side is doing, 0 to 1, loosens the pruning
-        float m_Desperation{0.f};
+    // root side's trouble 0..1, loosens pruning
+    float m_Desperation{0.f};
 
-        // share of the last finished iteration's nodes that went into the best root move
-        float m_RootEffort{0.f};
+    // share of last iteration's nodes spent on the best root move
+    float m_RootEffort{0.f};
 
-        inline void countNode(int ply) noexcept {
-            const uint64_t nodes = m_Nodes.load(std::memory_order_relaxed) + 1;
-            m_Nodes.store(nodes, std::memory_order_relaxed);
+    inline void countNode(int ply) noexcept {
+        const uint64_t nodes = m_Nodes.load(std::memory_order_relaxed) + 1;
+        m_Nodes.store(nodes, std::memory_order_relaxed);
 
-            if (ply > m_SelDepth.load(std::memory_order_relaxed)) m_SelDepth.store(ply, std::memory_order_relaxed);
-            if (m_IsMain && (nodes & 2047u) == 0u) m_State.CheckDeadline();
+        if (ply > m_SelDepth.load(std::memory_order_relaxed)) m_SelDepth.store(ply, std::memory_order_relaxed);
+        if (m_IsMain && (nodes & 2047u) == 0u) m_State.CheckDeadline();
+    }
+
+#pragma region History
+
+    inline void updateHistory(PieceColor color, int from, int to, int bonus) noexcept {
+        int32_t& h = m_Data.HistoryTable[HistoryIndex(color, from, to)];
+        h += bonus - h * std::abs(bonus) / MaxHistory;
+    }
+
+    inline void updateContHistory(int prevKey, int key, int bonus) noexcept {
+        if (prevKey < 0) return;
+
+        int16_t& h = m_Data.ContHist[static_cast<std::size_t>(prevKey) * ContKeys + key];
+        h = static_cast<int16_t>(h + bonus - h * std::abs(bonus) / MaxHistory);
+    }
+
+    [[nodiscard]]
+    inline int contHistoryScore(int prevKey, int key) const noexcept {
+        if (prevKey < 0) return 0;
+        return m_Data.ContHist[static_cast<std::size_t>(prevKey) * ContKeys + key];
+    }
+
+#pragma region Rules
+
+    // 3 fold is the rule, 2 is used here to prune repetitive lines earlier
+    [[nodiscard]]
+        bool isRepetition(const Board& b, int ply) const noexcept {
+        const int lowest = std::max(0, ply - static_cast<int>(b.GetHalfMoveClock()));
+
+        for (int i = ply - 2; i >= lowest; i -= 2) {
+            if (m_Data.PositionHistory[i] == b.GetHash()) return true;
         }
 
-    #pragma region History
+        return b.IsThreefoldRepetition(m_State.GameHistory);
+    }
 
-        inline void updateHistory(PieceColor color, int from, int to, int bonus) noexcept {
-            int32_t& h = m_Data.HistoryTable[HistoryIndex(color, from, to)];
-            h += bonus - h * std::abs(bonus) / MaxHistory;
-        }
+    // side to move has a reversible move to a position already on the path
+    [[nodiscard]]
+    bool upcomingRepetition(const Board& b, int ply) const noexcept {
+        const int end = std::min({static_cast<int>(b.GetHalfMoveClock()), m_Data.PliesFromNull[ply], ply});
 
-        inline void updateContHistory(int prevKey, int key, int bonus) noexcept {
-            if (prevKey < 0) return;
+        if (end < 3) return false;
 
-            int16_t& h = m_Data.ContHist[static_cast<std::size_t>(prevKey) * ContKeys + key];
-            h = static_cast<int16_t>(h + bonus - h * std::abs(bonus) / MaxHistory);
-        }
+        const uint64_t occupied = b.GetOccupancyMap();
+        const uint64_t key = b.GetHash();
 
-        [[nodiscard]]
-        inline int contHistoryScore(int prevKey, int key) const noexcept {
-            if (prevKey < 0) return 0;
-            return m_Data.ContHist[static_cast<std::size_t>(prevKey) * ContKeys + key];
-        }
+        for (int i = 3; i <= end; i += 2) {
+            const uint64_t moveKey = key ^ m_Data.PositionHistory[ply - i];
 
-    #pragma region Rules
-
-        // draw by repetitions is by 3 matches. But 2 are used here
-        // for earlier pruning of repetitive positions
-        [[nodiscard]]
-            bool isRepetition(const Board& b, int ply) const noexcept {
-            const int lowest = std::max(0, ply - static_cast<int>(b.GetHalfMoveClock()));
-
-            for (int i = ply - 2; i >= lowest; i -= 2) {
-                if (m_Data.PositionHistory[i] == b.GetHash()) return true;
+            int j = CuckooH1(moveKey);
+            if (CuckooKey[j] != moveKey) {
+                j = CuckooH2(moveKey);
+                if (CuckooKey[j] != moveKey) continue;
             }
 
-            return b.IsThreefoldRepetition(m_State.GameHistory);
+            const int s1 = CuckooMove[j] & 63;
+            const int s2 = CuckooMove[j] >> 6;
+
+            if (MoveGen::LUTs::RayBetween[s1][s2] & occupied) continue;
+
+            // mover must belong to the side to move
+            const int from = (occupied >> s1 & 1) ? s1 : s2;
+            if (b.GetPieceAt(from).Color != b.GetSideToMove()) continue;
+
+            return true;
         }
 
-        // true if the side to move has a reversible move that reaches a position already in the search path
-        [[nodiscard]]
-        bool upcomingRepetition(const Board& b, int ply) const noexcept {
-            const int end = std::min({static_cast<int>(b.GetHalfMoveClock()), m_Data.PliesFromNull[ply], ply});
+        return false;
+    }
 
-            if (end < 3) return false;
+    [[nodiscard]]
+    int drawScore(const Board& b) const {
+        if (m_State.Analysis) return 0;
 
-            const uint64_t occupied = b.GetOccupancyMap();
-            const uint64_t key = b.GetHash();
+        const bool engineToMove = b.GetSideToMove() == m_State.RootSide;
+        const int stmEval = Eval::Evaluate(b, m_Data.PawnTT);
+        const int engineEval = engineToMove ? stmEval : -stmEval;
+        const int drawForEngine = -std::clamp(m_State.Contempt + engineEval / ContemptEvalDiv, -ContemptMax, ContemptMax);
 
-            for (int i = 3; i <= end; i += 2) {
-                const uint64_t moveKey = key ^ m_Data.PositionHistory[ply - i];
+        return engineToMove ? drawForEngine : -drawForEngine;
+    }
 
-                int j = CuckooH1(moveKey);
-                if (CuckooKey[j] != moveKey) {
-                    j = CuckooH2(moveKey);
-                    if (CuckooKey[j] != moveKey) continue;
-                }
+#pragma region Move Ranking
 
-                const int s1 = CuckooMove[j] & 63;
-                const int s2 = CuckooMove[j] >> 6;
+    [[nodiscard]]
+        int see(const Board& b, Move move) const;
 
-                if (MoveGen::LUTs::RayBetween[s1][s2] & occupied) continue;
+    [[nodiscard]]
+    int scoreMove(const Board& b, Move move) const noexcept;
 
-                // the piece that would move has to belong to the side to move
-                const int from = (occupied >> s1 & 1) ? s1 : s2;
-                if (b.GetPieceAt(from).Color != b.GetSideToMove()) continue;
+#pragma region Search
 
-                return true;
-            }
+    [[nodiscard]]
+        int quiescence(const Board& b, int alpha, int beta, int ply);
 
-            return false;
-        }
+    [[nodiscard]]
+    int negamax(const Board& b, int depth, int alpha, int beta, int ply = 1, int ext = 0, bool cutNode = false);
 
-        [[nodiscard]]
-        int drawScore(const Board& b) const {
-            if (m_State.Analysis) return 0;
+    [[nodiscard]]
+    int evaluateMove(const Board& root, Move move, int depth, int alpha, int beta);
 
-            const bool engineToMove = b.GetSideToMove() == m_State.RootSide;
-            const int stmEval = Eval::Evaluate(b, m_Data.PawnTT);
-            const int engineEval = engineToMove ? stmEval : -stmEval;
-            const int drawForEngine = -std::clamp(m_State.Contempt + engineEval / ContemptEvalDiv, -ContemptMax, ContemptMax);
+    [[nodiscard]]
+    bool searchRoot(
+        const Board& root, Move* moves, unsigned int numMoves, int depth,
+        Move& bestMove, int& bestScore, bool allowPartial
+    );
 
-            return engineToMove ? drawForEngine : -drawForEngine;
-        }
+public:
+    Worker(SearchState& state, ThreadData& data, bool isMain) : m_State(state), m_Data(data), m_IsMain(isMain) {}
 
-    #pragma region Move Ranking
+    [[nodiscard]]
+    inline uint64_t GetNodes() const noexcept {
+        return m_Nodes.load(std::memory_order_relaxed);
+    }
 
-        [[nodiscard]]
-            int see(const Board& b, Move move) const;
+    [[nodiscard]]
+    inline int GetSelDepth() const noexcept {
+        return m_SelDepth.load(std::memory_order_relaxed);
+    }
 
-        [[nodiscard]]
-        int scoreMove(const Board& b, Move move) const noexcept;
+    [[nodiscard]]
+    inline float GetRootEffort() const noexcept {
+        return m_RootEffort;
+    }
 
-    #pragma region Search
+    [[nodiscard]]
+    unsigned int OrderedRootMoves(const Board& root, Move* out) const;
 
-        [[nodiscard]]
-            int quiescence(const Board& b, int alpha, int beta, int ply);
+    [[nodiscard]]
+    bool SearchDepth(
+        const Board& root, Move* moves, unsigned int numMoves, int depth,
+        Move& bestMove, int& bestScore
+    ) {
+        return searchRoot(root, moves, numMoves, depth, bestMove, bestScore, true);
+    }
 
-        [[nodiscard]]
-        int negamax(const Board& b, int depth, int alpha, int beta, int ply = 1, int ext = 0, bool cutNode = false);
+    void RunHelper(const Board& root, int helperId);
 
-        [[nodiscard]]
-        int evaluateMove(const Board& root, Move move, int depth, int alpha, int beta);
-
-        [[nodiscard]]
-        bool searchRoot(
-            const Board& root, Move* moves, unsigned int numMoves, int depth,
-            Move& bestMove, int& bestScore, bool allowPartial
-        );
-
-    public:
-        Worker(SearchState& state, ThreadData& data, bool isMain) : m_State(state), m_Data(data), m_IsMain(isMain) {}
-
-        [[nodiscard]]
-        inline uint64_t GetNodes() const noexcept {
-            return m_Nodes.load(std::memory_order_relaxed);
-        }
-
-        [[nodiscard]]
-        inline int GetSelDepth() const noexcept {
-            return m_SelDepth.load(std::memory_order_relaxed);
-        }
-
-        [[nodiscard]]
-        inline float GetRootEffort() const noexcept {
-            return m_RootEffort;
-        }
-
-        [[nodiscard]]
-        unsigned int OrderedRootMoves(const Board& root, Move* out) const;
-
-        [[nodiscard]]
-        bool SearchDepth(
-            const Board& root, Move* moves, unsigned int numMoves, int depth,
-            Move& bestMove, int& bestScore
-        ) {
-            return searchRoot(root, moves, numMoves, depth, bestMove, bestScore, true);
-        }
-
-        void RunHelper(const Board& root, int helperId);
-
-        [[nodiscard]]
-        int DeepenUntilCancelled(const Board& root);
-    };
-}
+    [[nodiscard]]
+    int DeepenUntilCancelled(const Board& root);
+};
 
 #pragma region Helpers
 
-namespace {
-    [[nodiscard]]
-    constexpr inline bool IsUnderPromotion(MoveFlag flag) noexcept {
-        return isPromotion(flag) && PromotionPiece(flag) != PieceType::Queen;
-    }
+[[nodiscard]]
+static constexpr inline bool IsUnderPromotion(MoveFlag flag) noexcept {
+    return IsPromotion(flag) && PromotionPiece(flag) != PieceType::Queen;
 }
 
 #pragma region SEE
 
-namespace {
-    [[nodiscard]]
-    uint64_t SeeAttackers(
-        const Board& b, int pos, uint64_t knights, uint64_t diagSliders,
-        uint64_t orthSliders, uint64_t kings, uint64_t occupancy
-    ) noexcept {
-        return occupancy & (
-            // white pawns that attack `pos` stand where a *black* pawn on `pos` would attack
-            (MoveGen::LUTs::PawnAttacks[1][pos] & b.GetPieceMask(0)) |
-            // black pawns that attack `pos` stand where a *white* pawn on `pos` would attack
-            (MoveGen::LUTs::PawnAttacks[0][pos] & b.GetPieceMask(6)) |
-            // knights
-            (MoveGen::LUTs::KnightAttacks[pos] & knights) |
-            // bishops / queens
-            (MoveGen::MagicBitboard::DiagonalAttacks(pos, occupancy) & diagSliders) |
-            // rooks / queens
-            (MoveGen::MagicBitboard::OrthogonalAttacks(pos, occupancy) & orthSliders) |
-            // king
-            (MoveGen::LUTs::KingAttacks[pos] & kings)
-        );
-    }
+[[nodiscard]]
+static uint64_t SeeAttackers(
+    const Board& b, int pos, uint64_t knights, uint64_t diagSliders,
+    uint64_t orthSliders, uint64_t kings, uint64_t occupancy
+) noexcept {
+    return occupancy & (
+        // white pawn attackers sit where a black pawn on pos would attack
+        (MoveGen::LUTs::PawnAttacks[1][pos] & b.GetPieceMask(0)) |
+        // black pawn attackers sit where a white pawn on pos would attack
+        (MoveGen::LUTs::PawnAttacks[0][pos] & b.GetPieceMask(6)) |
+        // knights
+        (MoveGen::LUTs::KnightAttacks[pos] & knights) |
+        // bishops / queens
+        (MoveGen::MagicBitboard::DiagonalAttacks(pos, occupancy) & diagSliders) |
+        // rooks / queens
+        (MoveGen::MagicBitboard::OrthogonalAttacks(pos, occupancy) & orthSliders) |
+        // king
+        (MoveGen::LUTs::KingAttacks[pos] & kings)
+    );
 }
 
 int Worker::see(const Board& b, Move move) const {
@@ -643,7 +632,7 @@ int Worker::see(const Board& b, Move move) const {
     int depth = 0;
     gain[0] = capturedType == PieceType::None ? 0 : PieceValue[static_cast<int>(capturedType)];
 
-    // full occupancy - attacker and en-passant victim
+    // occupancy with attacker and ep victim
     uint64_t occ = b.GetOccupancyMap() & ~IndexToMask(fromSq);
     if (isEnPassant) occ &= ~IndexToMask(EnPassantVictim(move));
 
@@ -668,7 +657,7 @@ int Worker::see(const Board& b, Move move) const {
     while (true) {
         const int colorOff = side == PieceColor::Black ? 6 : 0;
 
-        // find least valuable attacker for `side`
+        // least valuable attacker of side
         uint64_t attacker = 0ull;
         PieceType attackerType = PieceType::None;
 
@@ -686,7 +675,6 @@ int Worker::see(const Board& b, Move move) const {
         gain[depth + 1] = (lastMoved == PieceType::King ? SeeKingValue : PieceValue[static_cast<int>(lastMoved)]) - gain[depth];
         ++depth;
 
-        // remove the attacker from occupancy
         occ &= ~attacker;
         lastMoved = attackerType;
         attackers = SeeAttackers(b, toSq, knightsMask, diagSliders, orthSliders, kingsMask, occ);
@@ -708,18 +696,18 @@ int Worker::see(const Board& b, Move move) const {
 int Worker::scoreMove(const Board& b, Move move) const noexcept {
     const bool isCapture = HasFlag(move.Flag, MoveFlag::Capture);
 
-    // history is only meaningful for quiet moves, keep it out of capture / promotion ordering
+    // history is for quiet moves only
     int score = (
-        (isCapture || isPromotion(move.Flag)) ? 0
+        (isCapture || IsPromotion(move.Flag)) ? 0
         : m_Data.HistoryTable[HistoryIndex(b.GetSideToMove(), move.StartingSquare, move.TargetSquare)] / QuietOrderDiv
     );
 
-    // 1. promotions (highest priority), anything but a queen is almost never the best
-    if (isPromotion(move.Flag)) {
+    // 1. promotions, non queen almost never best
+    if (IsPromotion(move.Flag)) {
         score += IsUnderPromotion(move.Flag) ? UnderPromotion : PieceValue[static_cast<int>(PieceType::Queen)] * PromotionMult;
     }
 
-    // 2. captures (most valuable victim - least valuable attacker)
+    // 2. captures, mvv-lva
     if (isCapture) {
         const PieceType victimType = HasFlag(move.Flag, MoveFlag::EnPassant)
             ? PieceType::Pawn : b.GetPieceAt(move.TargetSquare).Type;
@@ -746,7 +734,7 @@ int Worker::scoreMove(const Board& b, Move move) const noexcept {
     }
 
     // 4. castling
-    if (isCastle(move.Flag)) {
+    if (IsCastle(move.Flag)) {
         score += CastleBonus;
     }
 
@@ -782,7 +770,7 @@ int Worker::quiescence(const Board& b, int alpha, int beta, int ply) {
 
     const uint64_t checkMask = MoveGen::CheckMask(b);
 
-    // when in check standing pat is not allowed
+    // no standing pat in check
     const bool inCheck = checkMask != ~0ull;
 
     int standPat = -Inf;
@@ -834,15 +822,15 @@ int Worker::quiescence(const Board& b, int alpha, int beta, int ply) {
                 gain = PieceValue[static_cast<int>(victimType)];
             }
 
-            if (isPromotion(move.Flag)) {
+            if (IsPromotion(move.Flag)) {
                 gain += PieceValue[static_cast<int>(PromotionPiece(move.Flag))] - PieceValue[0];
             }
 
-            // delta pruning: skip if even a perfect capture can't raise alpha
+            // delta pruning: even a perfect capture can't raise alpha
             if (standPat + gain + deltaMargin < alpha) continue;
 
-            // captures that lose material by static exchange are almost never worth searching
-            if (!isPromotion(move.Flag) && see(b, move) < 0) continue;
+            // skip captures that lose by SEE
+            if (!IsPromotion(move.Flag) && see(b, move) < 0) continue;
         }
 
         int moveScore = scoreMove(b, move);
@@ -893,7 +881,7 @@ int Worker::quiescence(const Board& b, int alpha, int beta, int ply) {
 int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int ext, bool cutNode) {
     if (m_State.IsCancelled()) return CancelScore;
 
-    // the quiescence search counts its own nodes
+    // qsearch counts its own nodes
     if (depth > 0) countNode(ply);
 
     ThreadData& td = m_Data;
@@ -903,7 +891,7 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
     const bool pvNode = beta - alpha > 1;
     const bool excluded = static_cast<bool>(td.ExcludedMove[ply]);
 
-    // mate distance pruning: no line from here can be mated sooner or mate faster than this ply allows
+    // mate distance pruning
     alpha = std::max(alpha, ply - Inf);
     beta = std::min(beta, Inf - ply - 1);
 
@@ -914,14 +902,14 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
         const bool fifty = b.FiftyMoveRule();
 
         if (fifty || isRepetition(b, ply) || b.HasInsufficientMaterial()) {
-            // checkmate on the move that reaches the fifty move limit is still checkmate
+            // mate on the 50 move limit move still counts
             const bool mated = fifty && b.IsUnderCheck() && !b.HasAnyLegalMoves();
 
             if (!mated) return drawScore(b);
         }
     }
 
-    // the side to move can repeat a position next move, so this node is worth at least a draw
+    // can repeat next move so at least a draw
     if (b.GetHalfMoveClock() >= 3 && upcomingRepetition(b, ply)) {
         const int drawValue = drawScore(b);
 
@@ -939,7 +927,7 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
         return Eval::Evaluate(b, td.PawnTT);
     }
 
-    // used for the cutoff, move ordering and singular extension
+    // used for cutoff, ordering and singular ext
     TranspositionTable::Entry tte;
     const bool ttHit = m_State.TT.Peek(b.GetHash(), tte);
 
@@ -964,19 +952,18 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
         }
     }
 
-    // (~0 = not in check, 0 = double check, otherwise the squares that capture / block the single checker)
     const uint64_t checkMask = MoveGen::CheckMask(b);
     const bool inCheck = checkMask != ~0ull;
     const float endgameWeight = Eval::EndgameWeight(b);
 
-    // pruning loosens while the root side is losing
+    // loosens pruning when root side is losing
     const float ease = m_Desperation;
 
     const int rawEval = inCheck ? NoEval : (ttHit && tte.Eval != NoEval ? tte.Eval : Eval::Evaluate(b, td.PawnTT, endgameWeight));
     const int staticEval = inCheck ? NoEval : rawEval + td.PawnCorr[static_cast<int>(sideToMove)][b.GetPawnAndKingHash() & (CorrSize - 1)] / CorrGrain;
     td.StaticEval[ply] = staticEval;
 
-    // the table's score is a better guess of the true value than the static eval when its bound agrees
+    // tt score beats static eval as a guess when its bound agrees
     int pruneEval = staticEval;
     if (ttHit && !inCheck && std::abs(tte.Score) < MateThreshold) {
         if (
@@ -988,7 +975,7 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
         }
     }
 
-    // with nothing to compare against the node is not punished
+    // no earlier eval to compare = not punished
     bool improving = true;
     if (!inCheck) {
         if (ply >= 2 && td.StaticEval[ply - 2] != NoEval) {
@@ -998,14 +985,14 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
         }
     }
 
-    // moves that lead into this node, for continuation history
+    // moves into this node, for cont history
     const int contKey1 = td.ContKey[ply];
     const int contKey2 = ply >= 1 ? td.ContKey[ply - 1] : -1;
 
     const auto contSum = [&](int key) noexcept {
         int sum = contHistoryScore(contKey1, key) + contHistoryScore(contKey2, key);
         return sum;
-    };
+        };
 
     // reverse futility pruning
     if (
@@ -1030,7 +1017,7 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
         std::abs(beta) < MateThreshold &&
         pruneEval >= beta &&
         endgameWeight < NullMaxEndgameWeight &&
-        // zugzwang is only a real danger when the side to move has nothing but pawns and a king
+        // zugzwang risk only with just pawns + king
         (b.GetPieceMask(myOff + 1) | b.GetPieceMask(myOff + 2) | b.GetPieceMask(myOff + 3) | b.GetPieceMask(myOff + 4))
     ) {
         Board copy = b;
@@ -1050,7 +1037,7 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
 
         if (m_State.IsCancelled()) return CancelScore;
 
-        // never trust a mate score that came out of a null move
+        // no mate scores from null move
         if (score >= beta) return score >= MateThreshold ? beta : score;
     }
 
@@ -1062,7 +1049,7 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
     ) {
         const int probcutBeta = beta + ProbcutMargin;
 
-        // only captures are ever tried here
+        // captures only
         UninitArray<Move, MaxLegalMoves> captureMoves;
         unsigned int numCaptures = 0u;
         MoveGen::Captures(b, checkMask, captureMoves, numCaptures);
@@ -1093,17 +1080,15 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
 
     const bool ttMoveIsCapture = ttMove && b.GetPieceAt(ttMove.TargetSquare).Type != PieceType::None;
 
-    // a reduced search that can't see the mate would pass as a fail low
+    // reduced search can't see the mate, would look like a fail low
     const bool mateHunt = alpha >= MateThreshold;
 
-    // internal iterative reduction:
-    // without a TT move this node is poorly ordered, don't spend full depth on it
+    // iir: no tt move = bad ordering, no full depth
     if (!inCheck && !mateHunt && depth >= IirMinDepth && !ttMove) {
         --depth;
     }
 
-    // singular extension:
-    // if the TT move is much better than everything else it deserves more depth
+    // singular ext: tt move much better than the rest gets more depth
     int singularExtension = 0;
 
     if (
@@ -1131,10 +1116,10 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
             // far below the bar, in a non PV node: extend twice
             if (!pvNode && singularScore < singularBeta - SingularDoubleMargin) singularExtension = 2;
         } else if (singularBeta >= beta) {
-            // multi-cut: even without the TT move this node fails high
+            // multicut: fails high even without the tt move
             return singularBeta;
         } else if (tte.Score >= beta) {
-            // the TT move is probably good enough on its own, but nothing singular about it: search less
+            // tt move is fine but not singular: search less
             singularExtension = -1;
         }
     }
@@ -1157,26 +1142,26 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
 
             const bool isCapture = HasFlag(move.Flag, MoveFlag::Capture);
 
-            // give massive boost to best move from TT
+            // tt move first
             if (move == ttMove) {
                 moveScore += Inf;
             } else if (isCapture) {
-                // a capture that looks losing by piece values may still be fine (e.g. the victim is undefended)
+                // capture can look losing by values but be fine (undefended victim)
                 const int victimValue = (
                     HasFlag(move.Flag, MoveFlag::EnPassant) ? PieceValue[0]
                     : PieceValue[static_cast<int>(b.GetPieceAt(move.TargetSquare).Type)]
                 );
 
                 if (victimValue < PieceValue[static_cast<int>(b.GetPieceAt(move.StartingSquare).Type)]) {
-                    // the ones that really lose material go after the quiet moves
+                    // really losing captures go after quiets
                     moveScore += see(b, move) >= 0 ? SeeSafeCapture : BadCapture;
                 }
-            } else if (!isPromotion(move.Flag)) {
+            } else if (!IsPromotion(move.Flag)) {
                 const int key = ContinuationKey(b.GetPieceAt(move.StartingSquare), move.TargetSquare);
                 int quietExtra = contSum(key);
                 moveScore += quietExtra / QuietOrderDiv;
 
-                // quiet moves which are actually killer
+                // quiet killers
                 if (!HasFlag(move.Flag, MoveFlag::Check)) {
                     if (move == td.KillerMoves[ply][0]) moveScore += KillerBonus[0];
                     if (move == td.KillerMoves[ply][1]) moveScore += KillerBonus[1];
@@ -1197,7 +1182,7 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
                 m_State.CatchAll &&
                 sideToMove != m_State.EngineColor
             ) {
-                // If the engine is delivering checkmate
+                // engine is the one giving mate
                 if (const int oppPiecesRemaining = NumBitsOn(b.GetOccupancyMap(sideToMove)) - 1) {
                     return CatchAllBase + (oppPiecesRemaining * CatchAllPerPiece);
                 }
@@ -1218,18 +1203,18 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
 
     bool bestIsCapture = false;
 
-    // late move pruning counts quiet moves only
+    // lmp counts quiets only
     unsigned int quietsSeen = 0u;
 
     for (unsigned int i = 0u; i < numMoves; ++i) {
-        // only the moves that are actually reached get ordered
+        // order lazily, only reached moves
         PickBestMove(moves, numMoves, i);
 
         const Move move = moves[i].Move;
 
         const bool isCapture = HasFlag(move.Flag, MoveFlag::Capture);
         const bool isCheckMove = HasFlag(move.Flag, MoveFlag::Check);
-        const bool isPromo = isPromotion(move.Flag);
+        const bool isPromo = IsPromotion(move.Flag);
         const bool isQuiet = !isCapture && !isCheckMove && !isPromo;
 
         // underpromotions are pruned like quiet moves
@@ -1239,13 +1224,13 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
         const Piece mover = b.GetPieceAt(move.StartingSquare);
         const int contKey = ContinuationKey(mover, move.TargetSquare);
 
-        // combined history score of this move, used for pruning and reductions
+        // combined history score, for pruning + reductions
         int histScore = 0;
         if (isQuiet) {
             histScore = td.HistoryTable[HistoryIndex(sideToMove, move.StartingSquare, move.TargetSquare)] + contSum(contKey);
         }
 
-        // nothing is pruned while every move so far loses to a mate, or while looking for a faster mate
+        // no pruning while every move so far loses to mate, or hunting a faster mate
         if (!inCheck && bestScore > -MateThreshold && std::abs(alpha) < MateThreshold) {
             // late move pruning
             if (isPrunable && depth <= LmpMaxDepth) {
@@ -1254,17 +1239,16 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
                 if (quietIndex >= static_cast<unsigned>(limit)) continue;
             }
 
-            // futility pruning:
-            // the static eval is so far below alpha that a quiet move can't realistically recover
+            // futility: static eval far below alpha, a quiet move cant recover
             if (isPrunable && depth <= FutilityMaxDepth) {
                 const int margin = static_cast<int>((FutilityBase + FutilityPerDepth * depth) * (1.f + ease * EaseMarginScale));
 
                 if (pruneEval + margin <= alpha) continue;
             }
 
-            if (isQuiet && !isCastle(move.Flag) && depth <= SeeQuietMaxDepth && see(b, move) < -SeeQuietPerDepth * depth) continue;
+            if (isQuiet && !IsCastle(move.Flag) && depth <= SeeQuietMaxDepth && see(b, move) < -SeeQuietPerDepth * depth) continue;
 
-            // moves that lose a lot of material by exchange, at low depth
+            // low depth: skip moves that lose a lot by SEE
             if (!pvNode && isCapture && depth <= SeePruneMaxDepth) {
                 const int threshold = static_cast<int>(SeePrunePerDepth * depth * (1.f + ease * EaseMarginScale));
 
@@ -1322,7 +1306,7 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
 
                     if (m_State.IsCancelled()) return CancelScore;
 
-                    // only look at it again at full depth if the reduced search surprised us
+                    // re-search at full depth only if the reduced search surprised us
                     searchFull = score > alpha && reducedDepth < nextDepth;
                 } else {
                     score = alpha + 1; // forces the scout below
@@ -1359,13 +1343,13 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
         if (alpha >= beta) {
             const int bonus = std::min(depth * depth * HistoryBonusMult, HistoryBonusMax);
 
-            // what seemed like a quiet move, is actually killer
+            // looked quiet but is a killer
             if (isQuiet) {
                 updateHistory(sideToMove, move.StartingSquare, move.TargetSquare, bonus);
                 updateContHistory(contKey1, contKey, bonus);
                 updateContHistory(contKey2, contKey, bonus);
 
-                // quiet moves that were tried earlier and failed to cut get penalised
+                // earlier quiets that didn't cut get penalised
                 for (unsigned int q = 0u; q < numQuietsTried; ++q) {
                     const Move failed = quietsTried[q];
                     const int failedKey = ContinuationKey(b.GetPieceAt(failed.StartingSquare), failed.TargetSquare);
@@ -1375,7 +1359,7 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
                     updateContHistory(contKey2, failedKey, -bonus);
                 }
 
-                // add to the shift register, the same move twice would leave one killer
+                // shift register, same move twice would leave one killer
                 if (move != td.KillerMoves[ply][0]) {
                     td.KillerMoves[ply][1] = td.KillerMoves[ply][0];
                     td.KillerMoves[ply][0] = move;
@@ -1388,7 +1372,6 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
         if (isQuiet && numQuietsTried < 64u) {
             quietsTried[numQuietsTried++] = move;
         }
-
     }
 
     TranspositionTable::Flag flag;
@@ -1414,7 +1397,7 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
     }
 
     if (!excluded) {
-        // a fail low node has no real best move, don't let it pollute move ordering
+        // fail low has no real best move, keep it out of ordering
         m_State.TT.Store(
             b.GetHash(), depth, ttStoreScore, flag,
             flag == TranspositionTable::Flag::UpperBound ? Move() : bestMove, rawEval, ttPv
@@ -1435,7 +1418,7 @@ int Worker::evaluateMove(const Board& root, Move move, int depth, int alpha, int
     m_Data.ContKey[0] = -1;
     m_Data.ContKey[1] = ContinuationKey(root.GetPieceAt(move.StartingSquare), move.TargetSquare);
 
-    // a check at the root is extended like any other
+    // root checks extend like any other
     const int extension = HasFlag(move.Flag, MoveFlag::Check) ? 1 : 0;
 
     return -negamax(copy, depth - 1 + extension, -beta, -alpha, 1, extension);
@@ -1451,7 +1434,7 @@ bool Worker::searchRoot(
     uint64_t rootNodeCount[MaxLegalMoves];
     const uint64_t nodesAtStart = m_Nodes.load(std::memory_order_relaxed);
 
-    // two plies down the tree compares against this
+    // compared against two plies down
     m_Data.StaticEval[0] = MoveGen::CheckMask(root) == ~0ull ? Eval::Evaluate(root, m_Data.PawnTT) : NoEval;
 
     m_Desperation = bestScore > -Inf ? std::clamp((static_cast<float>(-bestScore) - DesperationStart) / DesperationRange, 0.f, 1.f) : 0.f;
@@ -1463,7 +1446,7 @@ bool Worker::searchRoot(
     Move iterationBest = bestMove;
     int iterationScore = -Inf;
 
-    // best move of an unfinished iteration that is known to be above the aspiration floor
+    // best move of an unfinished iteration, above the aspiration floor
     Move partialBest;
     int partialScore = -Inf;
 
@@ -1500,14 +1483,13 @@ bool Worker::searchRoot(
                 score = evaluateMove(root, move, depth, alpha, beta);
                 note(move, score);
             } else {
-                // principal variation search:
-                // only the best move needs an exact score, so scout with a null window.
-                // Late quiet moves are scouted at a reduced depth first
+                // pvs: only the best move needs an exact score, scout the rest with a null window,
+                // late quiets at reduced depth first
                 int rootReduction = 0;
 
                 if (
                     !rootInCheck && depth >= LmrMinDepth && i >= RootLmrMinMoveIndex &&
-                    !HasFlag(move.Flag, MoveFlag::Capture) && !HasFlag(move.Flag, MoveFlag::Check) && !isPromotion(move.Flag) &&
+                    !HasFlag(move.Flag, MoveFlag::Capture) && !HasFlag(move.Flag, MoveFlag::Check) && !IsPromotion(move.Flag) &&
                     std::abs(alpha) < MateThreshold
                 ) {
                     rootReduction = std::clamp(DepthReduction(depth, static_cast<int>(i) + 1), 0, depth - 2);
@@ -1561,8 +1543,8 @@ bool Worker::searchRoot(
 
             if (score > alpha) alpha = score;
 
-            // the true score is at least beta: stop here and search again with a wider window,
-            // the remaining moves would only be searched with an empty window
+            // true score >= beta: stop, re-search wider,
+            // the rest would only get an empty window
             if (score >= beta) {
                 failedHigh = true;
                 failedIndex = i;
@@ -1571,7 +1553,7 @@ bool Worker::searchRoot(
         }
 
         if (failedHigh) {
-            // the move that just failed high is the one to verify first
+            // verify the move that failed high first
             std::rotate(moves, moves + failedIndex, moves + failedIndex + 1);
 
             aspirationBeta = delta > AspirationMaxDelta ? Inf : std::min<int>(Inf, aspirationBeta + delta);
@@ -1585,7 +1567,7 @@ bool Worker::searchRoot(
             continue;
         }
 
-        break; // the score is inside the window, accept it
+        break; // inside the window, accept
     }
 
     bestMove = iterationBest;
@@ -1602,7 +1584,7 @@ bool Worker::searchRoot(
         m_RootEffort = total ? static_cast<float>(mine) / static_cast<float>(total) : 0.f;
     }
 
-    // best move first, then by the scores of this iteration
+    // best move first, then by this iteration's scores
     unsigned int order[MaxLegalMoves];
     for (unsigned int i = 0u; i < numMoves; ++i) order[i] = i;
 
@@ -1624,7 +1606,7 @@ unsigned int Worker::OrderedRootMoves(const Board& root, Move* out) const {
     UninitArray<ScoredMove, MaxLegalMoves> scored;
     unsigned int numMoves = 0u;
 
-    // what an earlier search found for this position
+    // from an earlier search of this position
     Move ttMove;
     if (TranspositionTable::Entry tte; m_State.TT.Peek(root.GetHash(), tte)) ttMove = tte.BestMove;
 
@@ -1653,7 +1635,7 @@ void Worker::RunHelper(const Board& root, int helperId) {
 
     if (numMoves <= 1u) return;
 
-    // distribute work based on depth
+    // spread work by depth
     const int idx = (helperId - 1) % 20;
 
     Move bestMove = rootMoves[0];
@@ -1679,7 +1661,7 @@ int Worker::DeepenUntilCancelled(const Board& root) {
         if (score != CancelScore && score != -CancelScore) {
             deepestScore = score;
 
-            // a mate that was searched to its end doesn't change with more depth
+            // fully searched mate won't change with depth
             if (std::abs(score) > MateThreshold && depth >= Inf - std::abs(score)) break;
         }
 
@@ -1692,7 +1674,7 @@ int Worker::DeepenUntilCancelled(const Board& root) {
 #pragma region Engine
 
 struct Engine::Impl {
-    // settings, any thread may change them and a search picks them up when it begins
+    // settings, any thread can change them, a search reads them at start
     std::atomic<int> Contempt{DefaultContempt};
     std::atomic<unsigned int> Threads{1u};
     std::atomic<unsigned int> HashSizeMb;
@@ -1701,14 +1683,14 @@ struct Engine::Impl {
     std::atomic<int> MoveOverhead{DefaultMoveOverhead};
     std::atomic<int> MinimumThinkingTime{DefaultMinimumThinkingTime};
 
-    // work that can only be done while no search is running, so it waits for the next one
+    // waits for the next search start, can't run mid search
     std::atomic<bool> ClearRequested{false};
     std::atomic<bool> ForgetRequested{false};
 
     std::mutex CallbackMutex;
     std::function<void(const SearchInfo&)> OnInfo;
 
-    // everything below belongs to the search that holds the mutex
+    // below: owned by the search holding the mutex
     std::mutex SearchMutex;
     TranspositionTable TT;
     std::unique_ptr<ThreadData> MainData = std::make_unique<ThreadData>();
@@ -1716,11 +1698,11 @@ struct Engine::Impl {
 
     explicit Impl(unsigned int hashSizeMb) : HashSizeMb(hashSizeMb), AppliedHashMb(hashSizeMb) {
         TT.SetSize(hashSizeMb);
-        MainData->PawnTT.SetSize(pawnTableSize(hashSizeMb));
+        MainData->PawnTT.SetSize(PawnTableSize(hashSizeMb));
     }
 
     [[nodiscard]]
-    static unsigned int pawnTableSize(unsigned int hashSizeMb) noexcept {
+    static unsigned int PawnTableSize(unsigned int hashSizeMb) noexcept {
         return std::max(1u, hashSizeMb / 64u);
     }
 
@@ -1729,7 +1711,7 @@ struct Engine::Impl {
 
         if (wanted != AppliedHashMb) {
             TT.SetSize(wanted);
-            MainData->PawnTT.SetSize(pawnTableSize(wanted));
+            MainData->PawnTT.SetSize(PawnTableSize(wanted));
 
             AppliedHashMb = wanted;
             ClearRequested = false;
@@ -1760,7 +1742,7 @@ struct Engine::Impl {
         return TimeSettings{MoveOverhead.load(), MinimumThinkingTime.load()};
     }
 
-    static void setDeadline(SearchState& state, std::chrono::steady_clock::time_point from, int thinkTimeMs) {
+    static void SetDeadline(SearchState& state, std::chrono::steady_clock::time_point from, int thinkTimeMs) {
         state.HasDeadline = true;
         state.Deadline = from + std::chrono::milliseconds(thinkTimeMs);
     }
@@ -1774,70 +1756,68 @@ struct Engine::Impl {
     Move search(const Game& game, bool timed, int limit, bool useOpeningBook, std::stop_token stop, int hardLimit = 0);
 };
 
-namespace {
-    class HelperPool {
-    private:
-        SearchState& m_State;
+class HelperPool {
+private:
+    SearchState& m_State;
 
-        std::vector<std::unique_ptr<ThreadData>> m_Data;
-        std::vector<std::unique_ptr<Worker>> m_Workers;
-        std::vector<std::thread> m_Threads;
+    std::vector<std::unique_ptr<ThreadData>> m_Data;
+    std::vector<std::unique_ptr<Worker>> m_Workers;
+    std::vector<std::thread> m_Threads;
 
-    public:
-        HelperPool(SearchState& state, const Board& root, unsigned int threads, unsigned int pawnTableMb) : m_State(state) {
-            const unsigned int count = std::clamp(threads, 1u, 128u) - 1u;
+public:
+    HelperPool(SearchState& state, const Board& root, unsigned int threads, unsigned int pawnTableMb) : m_State(state) {
+        const unsigned int count = std::clamp(threads, 1u, 128u) - 1u;
 
-            for (unsigned int i = 0u; i < count; ++i) {
-                m_Data.push_back(std::make_unique<ThreadData>());
-                m_Data.back()->PawnTT.SetSize(pawnTableMb);
-                m_Data.back()->PositionHistory[0] = root.GetHash();
+        for (unsigned int i = 0u; i < count; ++i) {
+            m_Data.push_back(std::make_unique<ThreadData>());
+            m_Data.back()->PawnTT.SetSize(pawnTableMb);
+            m_Data.back()->PositionHistory[0] = root.GetHash();
 
-                m_Workers.push_back(std::make_unique<Worker>(state, *m_Data.back(), false));
-            }
-
-            for (unsigned int i = 0u; i < count; ++i) {
-                m_Threads.emplace_back([worker = m_Workers[i].get(), &root, id = static_cast<int>(i) + 1]() {
-                    worker->RunHelper(root, id);
-                });
-            }
+            m_Workers.push_back(std::make_unique<Worker>(state, *m_Data.back(), false));
         }
 
-        ~HelperPool() {
-            m_State.Cancel();
-
-            for (std::thread& thread : m_Threads) thread.join();
+        for (unsigned int i = 0u; i < count; ++i) {
+            m_Threads.emplace_back([worker = m_Workers[i].get(), &root, id = static_cast<int>(i) + 1]() {
+                worker->RunHelper(root, id);
+            });
         }
+    }
 
-        HelperPool(const HelperPool&) = delete;
-        HelperPool& operator=(const HelperPool&) = delete;
+    ~HelperPool() {
+        m_State.Cancel();
 
-        [[nodiscard]]
-        uint64_t GetNodes() const noexcept {
-            uint64_t nodes = 0ull;
-            for (const auto& worker : m_Workers) nodes += worker->GetNodes();
-            return nodes;
-        }
+        for (std::thread& thread : m_Threads) thread.join();
+    }
 
-        [[nodiscard]]
-        int GetSelDepth() const noexcept {
-            int selDepth = 0;
-            for (const auto& worker : m_Workers) selDepth = std::max(selDepth, worker->GetSelDepth());
-            return selDepth;
-        }
-    };
+    HelperPool(const HelperPool&) = delete;
+    HelperPool& operator=(const HelperPool&) = delete;
 
     [[nodiscard]]
-    std::optional<int> MateDistance(int score) noexcept {
-        if (score > MateThreshold) return (Inf - score) / 2 + 1;
-        if (score < -MateThreshold) return -((Inf + score) / 2);
-
-        return std::nullopt;
+    uint64_t GetNodes() const noexcept {
+        uint64_t nodes = 0ull;
+        for (const auto& worker : m_Workers) nodes += worker->GetNodes();
+        return nodes;
     }
 
     [[nodiscard]]
-    float CentripawnToUniform(int value) noexcept {
-        return std::clamp(1.f / (1.f + std::exp(-value * ConfidenceScale)), 0.f, 1.f); // sigmoid
+    int GetSelDepth() const noexcept {
+        int selDepth = 0;
+        for (const auto& worker : m_Workers) selDepth = std::max(selDepth, worker->GetSelDepth());
+        return selDepth;
     }
+};
+
+[[nodiscard]]
+static std::optional<int> MateDistance(int score) noexcept {
+    if (score > MateThreshold) return (Inf - score) / 2 + 1;
+    if (score < -MateThreshold) return -((Inf + score) / 2);
+
+    return std::nullopt;
+}
+
+[[nodiscard]]
+static float CentripawnToUniform(int value) noexcept {
+    return std::clamp(1.f / (1.f + std::exp(-value * ConfidenceScale)), 0.f, 1.f); // sigmoid
 }
 
 Move Engine::Impl::search(const Game& game, bool timed, int limit, bool useOpeningBook, std::stop_token stop, int hardLimit) {
@@ -1845,7 +1825,7 @@ Move Engine::Impl::search(const Game& game, bool timed, int limit, bool useOpeni
 
     const Board& root = game.GetBoard();
 
-    // try opening book first
+    // book first
     if (useOpeningBook) {
         Move bookMove;
 
@@ -1859,15 +1839,15 @@ Move Engine::Impl::search(const Game& game, bool timed, int limit, bool useOpeni
         onInfo = OnInfo;
     }
 
-    // one search at a time, a second one waits here
+    // one search at a time, others wait here
     std::lock_guard lock(SearchMutex);
 
     applyPendingChanges();
 
     SearchState state = makeState(game);
-    if (timed) setDeadline(state, requestStart, std::max(limit, hardLimit));
+    if (timed) SetDeadline(state, requestStart, std::max(limit, hardLimit));
 
-    // a stop that was already requested is seen right away
+    // stop requested earlier is seen immediately
     std::stop_callback cancelOnStop(stop, [&state]() { state.Cancel(); });
 
     beginSearch(root);
@@ -1889,17 +1869,17 @@ Move Engine::Impl::search(const Game& game, bool timed, int limit, bool useOpeni
         );
 
         onInfo(SearchInfo{
+            .Nodes = main.GetNodes() + (helperPool ? helperPool->GetNodes() : 0ull),
+            .TimeMs = elapsedMs,
+            .Mate = MateDistance(score),
             .Depth = depth,
             .SelDepth = std::max(main.GetSelDepth(), helperPool ? helperPool->GetSelDepth() : 0),
             .Score = score,
-            .Mate = MateDistance(score),
-            .Nodes = main.GetNodes() + (helperPool ? helperPool->GetNodes() : 0ull),
-            .TimeMs = elapsedMs,
             .BestMove = move
         });
         };
 
-    // nothing to choose from, the shallow search is only there to give the interface a score
+    // only one move, the shallow search is just for the gui's score
     if (numMoves <= 1u) {
         if (numMoves == 0u) return Move();
 
@@ -1917,11 +1897,11 @@ Move Engine::Impl::search(const Game& game, bool timed, int limit, bool useOpeni
     HelperPool helpers(state, root, Threads.load(), MainData->PawnTT.GetSize());
     helperPool = &helpers;
 
-    // an infinite search only ends when it is told to
+    // infinite search ends only when told
     const bool infinite = timed && limit == std::numeric_limits<int>::max();
     const int maxDepth = timed ? MaxDepth : limit;
 
-    // a mate the table already knows about is verified right away instead of searched for from depth 1
+    // known tt mate gets verified directly, not searched from depth 1
     int firstDepth = 1;
     int knownMate = 0;
 
@@ -1932,10 +1912,10 @@ Move Engine::Impl::search(const Game& game, bool timed, int limit, bool useOpeni
         }
     }
 
-    // the mate score of the last iteration, what a verified mate has to match
+    // last iteration's mate score, what a verified mate must match
     int lastMate = knownMate;
 
-    // with a hard limit above the target time, the target stretches or shrinks with what the search is finding
+    // hard limit above target: target stretches / shrinks with what the search finds
     const bool adaptive = timed && !infinite && hardLimit > limit;
     SoftLimit softLimit(limit);
 
@@ -1945,7 +1925,7 @@ Move Engine::Impl::search(const Game& game, bool timed, int limit, bool useOpeni
 
         if (!main.SearchDepth(root, rootMoves, numMoves, depth, bestMove, bestScore)) break;
 
-        // what was learned about the root is there for the next search
+        // root info kept for the next search
         TT.Store(root.GetHash(), depth, bestScore, TranspositionTable::Flag::Exact, bestMove, NoEval, true);
 
         report(depth, bestScore, bestMove);
@@ -1953,10 +1933,10 @@ Move Engine::Impl::search(const Game& game, bool timed, int limit, bool useOpeni
         if (adaptive) {
             const int64_t elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - requestStart).count();
 
-            if (softLimit.ShouldStop({depth, elapsed, bestMove, bestScore, main.GetRootEffort()})) break;
+            if (softLimit.ShouldStop({elapsed, depth, bestScore, main.GetRootEffort(), bestMove})) break;
         }
 
-        // a mate that was searched through to its end and held on, can't get any better
+        // fully searched mate that held can't improve
         if (!infinite && bestScore > MateThreshold && depth >= Inf - bestScore) {
             if (Inf - bestScore <= 1 || bestScore == lastMate) break;
         }
@@ -2044,7 +2024,7 @@ void Engine::SetInfoCallback(std::function<void(const SearchInfo&)> callback) {
     m_Impl->OnInfo = std::move(callback);
 }
 
-Move Engine::FindBestMoveByTime(const Game& game, int thinkTimeMs, bool useOpeningBook, std::stop_token stop) {
+Move Engine::FindBestMoveByFixedTime(const Game& game, int thinkTimeMs, bool useOpeningBook, std::stop_token stop) {
     return m_Impl->search(game, true, thinkTimeMs, useOpeningBook, stop);
 }
 
@@ -2054,7 +2034,7 @@ Move Engine::FindBestMoveByClock(const Game& game, const TimeControl& timeContro
     return m_Impl->search(game, true, budget.Soft, useOpeningBook, stop, budget.Hard);
 }
 
-Move Engine::FindBestMoveByThinkTime(const Game& game, int baseTimeMs, bool useOpeningBook, std::stop_token stop) {
+Move Engine::FindBestMoveByBaseTime(const Game& game, int baseTimeMs, bool useOpeningBook, std::stop_token stop) {
     const TimeBudget budget = TimeManager::FromThinkTime(game.GetBoard(), baseTimeMs, m_Impl->timeSettings());
 
     return m_Impl->search(game, true, budget.Soft, useOpeningBook, stop, budget.Hard);
@@ -2072,7 +2052,7 @@ float Engine::GetConfidence(const Game& game, int thinkTimeMs, std::stop_token s
     m_Impl->applyPendingChanges();
 
     SearchState state = m_Impl->makeState(game, true);
-    Impl::setDeadline(state, std::chrono::steady_clock::now(), thinkTimeMs);
+    Impl::SetDeadline(state, std::chrono::steady_clock::now(), thinkTimeMs);
 
     std::stop_callback cancelOnStop(stop, [&state]() { state.Cancel(); });
 

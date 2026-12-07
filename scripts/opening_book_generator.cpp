@@ -1,8 +1,7 @@
-#include <iostream>
-#include <vector>
 #include <algorithm>
-#include <cmath>
+#include <iostream>
 #include <sstream>
+#include <vector>
 
 #include "../include/Chess/Chess.hpp"
 
@@ -13,7 +12,7 @@ struct BookEntry {
     uint16_t Flag;
 };
 
-std::vector<BookEntry> g_BookEntries;
+static std::vector<BookEntry> s_BookEntries;
 
 static void AddLine(const std::string& moves) {
     Chess::Game game;
@@ -26,18 +25,16 @@ static void AddLine(const std::string& moves) {
     while (iss >> uciMove) {
         const std::optional<Chess::Move> move = Chess::Notation::ParseUci(game.GetBoard(), uciMove);
 
-        // Move is illegal
+        // illegal move, drop the whole line
         if (!move) {
-            // delete the entire line
             if (numMovesAdded > 0u) {
-                g_BookEntries.erase(g_BookEntries.end() - numMovesAdded, g_BookEntries.end());
+                s_BookEntries.erase(s_BookEntries.end() - numMovesAdded, s_BookEntries.end());
             }
 
             break;
         }
 
-        // Add to book
-        g_BookEntries.emplace_back(
+        s_BookEntries.emplace_back(
             game.GetBoard().GetHash(),
             move->StartingSquare, move->TargetSquare,
             static_cast<uint16_t>(move->Flag)
@@ -50,7 +47,7 @@ static void AddLine(const std::string& moves) {
 }
 
 static void AddAllOpenings() {
-    // ------------- 1. E4 -------------
+    // 1. e4
 
     // Sicilian Defense: Closed Variation
     AddLine("e2e4 c7c5 b1c3");
@@ -202,7 +199,7 @@ static void AddAllOpenings() {
     // Vienna Game: Anderssen Defense
     AddLine("e2e4 e7e5 b1c3 f8c5");
 
-    // ------------- 1. D4 -------------
+    // 1. d4
 
     // Queen's Gambit Declined
     AddLine("d2d4 d7d5 c2c4 e7e6");
@@ -474,8 +471,7 @@ int main() {
 
     AddAllOpenings();
 
-    // Sort by hash
-    std::sort(g_BookEntries.begin(), g_BookEntries.end(),
+    std::sort(s_BookEntries.begin(), s_BookEntries.end(),
         [](const BookEntry& a, const BookEntry& b) {
             if (a.Hash != b.Hash) return a.Hash < b.Hash;
             if (a.StartSquare != b.StartSquare) return a.StartSquare < b.StartSquare;
@@ -483,8 +479,7 @@ int main() {
         }
     );
 
-    // Remove duplicates
-    auto last = std::unique(g_BookEntries.begin(), g_BookEntries.end(),
+    auto last = std::unique(s_BookEntries.begin(), s_BookEntries.end(),
         [](const BookEntry& a, const BookEntry& b) {
             return (
                 a.Hash == b.Hash &&
@@ -494,12 +489,12 @@ int main() {
         }
     );
 
-    g_BookEntries.erase(last, g_BookEntries.end());
+    s_BookEntries.erase(last, s_BookEntries.end());
 
-    const std::size_t numEntries = g_BookEntries.size();
+    const std::size_t numEntries = s_BookEntries.size();
 
     for (std::size_t i = 0; i < numEntries; ++i) {
-        const auto& e = g_BookEntries[i];
+        const auto& e = s_BookEntries[i];
 
         std::cout << "{0x" << std::hex << e.Hash << std::dec
             << ", " << +e.StartSquare
@@ -507,7 +502,6 @@ int main() {
             << ", " << e.Flag << "},\n";
     }
 
-    // Print statistics
     std::cerr << "Opening book generated successfully!" << std::endl;
     std::cerr << "Total entries: " << numEntries << std::endl;
 
