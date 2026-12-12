@@ -21,7 +21,9 @@ SFML_LIB := C:/SFML/lib
 
 CXX := g++
 STD := -std=c++23
-MAKEFLAGS += -j8
+
+JOBS := $(if $(NUMBER_OF_PROCESSORS),$(NUMBER_OF_PROCESSORS),4)
+MAKEFLAGS += -j$(JOBS)
 
 rwildcard = $(foreach d,$(wildcard $(1:=/*)),$(call rwildcard,$d,$2) $(filter $(subst *,%,$2),$d))
 
