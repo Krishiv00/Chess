@@ -49,8 +49,8 @@ UCI_REL_FLAGS := $(STD) $(UCI_INC) -fno-exceptions -O3 -DNDEBUG -ffunction-secti
 GUI_DEV_FLAGS := $(STD) $(GUI_INC) -fno-exceptions -Os -pipe -MMD -MP -DSFML_DYNAMIC
 GUI_REL_FLAGS := $(STD) $(GUI_INC) -fno-exceptions -O3 -DNDEBUG -DSFML_STATIC -ffunction-sections -fdata-sections -fmerge-all-constants
 
-ENGINE_DEV_FLAGS := $(STD) $(ENGINE_INC) -fno-exceptions -Os -pipe -MMD -MP
-ENGINE_REL_FLAGS := $(STD) $(ENGINE_INC) -fno-exceptions -O3 -DNDEBUG -ffunction-sections -fdata-sections
+ENGINE_DEV_FLAGS := $(STD) $(ENGINE_INC) -fno-exceptions -O3 -march=native -Wa,-muse-unaligned-vector-move -ffp-contract=off -DNDEBUG -pipe -MMD -MP
+ENGINE_REL_FLAGS := $(STD) $(ENGINE_INC) -fno-exceptions -O3 -march=x86-64-v2 -ffp-contract=off -DNDEBUG -ffunction-sections -fdata-sections
 
 GUI_DEV_LIBS := -L$(SFML_LIB) -lsfml-graphics -lsfml-window -lsfml-audio -lsfml-network -lsfml-system
 GUI_REL_LIBS := -L$(SFML_LIB) -lsfml-graphics-s -lsfml-window-s -lsfml-audio-s -lsfml-network-s -lsfml-system-s -lfreetype -lharfbuzz -lmbedtls -lmbedx509 -lmbedcrypto -lopengl32 -lgdi32 -lwinmm -lws2_32 -ldnsapi -lflac -lvorbisenc -lvorbisfile -lvorbis -logg -lpthread -lbcrypt -lcrypt32

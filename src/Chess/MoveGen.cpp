@@ -380,7 +380,7 @@ struct Gen {
         B(board), Side(side), IsBlack(side == PieceColor::Black),
         MyOff(IsBlack ? 6 : 0), EnmOff(MyOff ^ 6),
         Friendly(board.GetOccupancyMap(side)), Enemy(board.GetOccupancyMap(InvertColor(side))),
-        Occ(Friendly | Enemy), CheckMask(checkMask), FilterIdx(filterIdx),
+        Occ(Friendly | Enemy), CheckMask(checkMask), FilterIdx(filterIdx), FlagChecks(flagChecks),
         Pins(GetPinMasks(board, side, Friendly, Occ)), Out(out), Count(count) {
         if (flagChecks) {
             Cd = BuildCheckDetector(B, IsBlack, MaskToIndex(B.GetPieceMask(EnmOff + 5)), Occ, Friendly);
@@ -398,6 +398,8 @@ struct Gen {
     uint64_t CheckMask;
     // -1 = all pieces, >= 0 = only this square
     int FilterIdx;
+    // false = skip MoveFlag::Check, for callers that never read it
+    bool FlagChecks;
     PinMasks Pins;
     CheckDetector Cd;
     Move* Out;
@@ -473,7 +475,7 @@ static bool MoveGivesCheck(const Gen& g, Move move) {
 template <bool CapturesOnly>
 static inline void Push(Gen& g, Move move) {
     if constexpr (!CapturesOnly) {
-        if (MoveGivesCheck(g, move)) move.Flag = AddFlag(move.Flag, MoveFlag::Check);
+        if (g.FlagChecks && MoveGivesCheck(g, move)) move.Flag = AddFlag(move.Flag, MoveFlag::Check);
     }
 
     g.Out[g.Count++] = move;
@@ -671,8 +673,8 @@ static void GenSliders(Gen& g, int pieceType, AttackFn attacks) {
 }
 
 template <bool CapturesOnly>
-static void Generate(const Board& board, PieceColor side, uint64_t checkMask, int filterIdx, Move* out, unsigned int& count) {
-    Gen g(board, side, checkMask, filterIdx, !CapturesOnly, out, count);
+static void Generate(const Board& board, PieceColor side, uint64_t checkMask, int filterIdx, Move* out, unsigned int& count, bool flagChecks = !CapturesOnly) {
+    Gen g(board, side, checkMask, filterIdx, flagChecks, out, count);
 
     GenKing<CapturesOnly>(g);
 
@@ -724,6 +726,10 @@ void MoveGen::QueenPromotions(const Board& board, uint64_t checkMask, Move* out,
 
 #pragma region Board Queries
 
+static void LegalNoCheckFlags(const Board& board, Move* out, unsigned int& count) {
+    Generate<false>(board, board.GetSideToMove(), MoveGen::CheckMask(board), -1, out, count, false);
+}
+
 bool Board::IsUnderCheck() const {
     const int kingSq = MaskToIndex(m_PieceMask[PieceIndex(PieceType::King, m_SideToMove)]);
     return IsAttacked(*this, kingSq, InvertColor(m_SideToMove));
@@ -733,7 +739,7 @@ bool Board::HasAnyLegalMoves() const {
     UninitArray<Move, MaxLegalMoves> moves;
     unsigned int numMoves = 0u;
 
-    Legal(*this, moves, numMoves);
+    LegalNoCheckFlags(*this, moves, numMoves);
 
     return numMoves > 0u;
 }
@@ -768,7 +774,7 @@ uint64_t MoveGen::Perft(const Board& board, int depth) {
     UninitArray<Move, MaxLegalMoves> moves;
     unsigned int numMoves = 0u;
 
-    Legal(board, moves, numMoves);
+    LegalNoCheckFlags(board, moves, numMoves);
 
     // last depth: count without making the move
     if (depth == 1) return numMoves;
