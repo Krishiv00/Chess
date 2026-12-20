@@ -55,7 +55,7 @@ void UciHandler::command_stop() {
 
 void UciHandler::command_uci() const {
     Options::Ponder = false;
-    Options::OwnBook = true;
+    Options::OwnBook = false;
 
     std::cout
         // id

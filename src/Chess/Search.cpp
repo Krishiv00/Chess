@@ -1825,18 +1825,32 @@ Move Engine::Impl::search(const Game& game, bool timed, int limit, bool useOpeni
 
     const Board& root = game.GetBoard();
 
-    // book first
-    if (useOpeningBook) {
-        Move bookMove;
-
-        if (Book::Probe(root, bookMove)) return bookMove;
-    }
-
     std::function<void(const SearchInfo&)> onInfo;
 
     {
         std::lock_guard lock(CallbackMutex);
         onInfo = OnInfo;
+    }
+
+    // book first
+    if (useOpeningBook && game.GetHistory().size() <= Book::MaxLinePly() + 1u) {
+        Move bookMove;
+
+        if (Book::Probe(root, bookMove)) {
+            if (onInfo) {
+                onInfo(SearchInfo{
+                    .Nodes = 1ull,
+                    .TimeMs = 1,
+                    .Mate = std::nullopt,
+                    .Depth = 1,
+                    .SelDepth = 1,
+                    .Score = 0,
+                    .BestMove = bookMove
+                });
+            }
+
+            return bookMove;
+        }
     }
 
     // one search at a time, others wait here
@@ -1884,9 +1898,11 @@ Move Engine::Impl::search(const Game& game, bool timed, int limit, bool useOpeni
         if (numMoves == 0u) return Move();
 
         Move onlyMove = rootMoves[0];
-        int onlyScore = -Inf;
+        int onlyScore = 0;
 
-        if (main.SearchDepth(root, rootMoves, 1u, 1, onlyMove, onlyScore)) report(1, onlyScore, onlyMove);
+        if (!main.SearchDepth(root, rootMoves, 1u, 1, onlyMove, onlyScore)) onlyScore = 0;
+
+        report(1, onlyScore, rootMoves[0]);
 
         return rootMoves[0];
     }

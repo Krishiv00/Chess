@@ -1,5 +1,7 @@
 @echo off
 
+if not exist ../include/Chess/BookData.inc echo {0x0, 0, 0, 0},> ../include/Chess/BookData.inc
+
 echo Compiling generator...
 g++ -I../include -std=c++23 opening_book_generator.cpp ../src/Chess/*.cpp -o book
 

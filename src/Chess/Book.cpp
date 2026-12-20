@@ -19,8 +19,16 @@ static constexpr inline const Entry Table[] = {
 
 static constexpr inline const std::size_t TableSize = sizeof(Table) / sizeof(Table[0]);
 
+static constexpr inline const unsigned int MaxBookPly = Table[0].Flag;
+
+unsigned int Book::MaxLinePly() noexcept {
+    return MaxBookPly;
+}
+
 bool Book::Probe(const Board& board, Move& move) {
     const uint64_t hash = board.GetHash();
+
+    if (hash == 0ull) return false; // entry 0 is metadata
 
     // first entry with this hash
     const Entry* first = std::lower_bound(Table, Table + TableSize, hash, [](const Entry& entry, uint64_t key) {
