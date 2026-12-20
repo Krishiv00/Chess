@@ -2060,7 +2060,7 @@ Move Engine::FindBestMoveByDepth(const Game& game, int depth, bool useOpeningBoo
     return m_Impl->search(game, false, depth, useOpeningBook, stop);
 }
 
-float Engine::GetConfidence(const Game& game, int thinkTimeMs, std::stop_token stop) {
+Evaluation Engine::Evaluate(const Game& game, int thinkTimeMs, std::stop_token stop) {
     const Board& root = game.GetBoard();
 
     std::lock_guard lock(m_Impl->SearchMutex);
@@ -2077,5 +2077,14 @@ float Engine::GetConfidence(const Game& game, int thinkTimeMs, std::stop_token s
     Worker worker(state, *m_Impl->MainData, true);
     const int score = worker.DeepenUntilCancelled(root);
 
-    return CentripawnToUniform(root.GetSideToMove() == PieceColor::White ? score : -score);
+    const bool white = root.GetSideToMove() == PieceColor::White;
+    const int whiteScore = white ? score : -score;
+
+    const int rootScore = score > MateThreshold ? score + 1 : score < -MateThreshold ? score - 1 : score;
+
+    // distance is from the side to move, flipped for white's pov
+    std::optional<int> mate = MateDistance(rootScore);
+    if (mate && !white) mate = -*mate;
+
+    return Evaluation{.Score = whiteScore, .Mate = mate, .Confidence = CentripawnToUniform(whiteScore)};
 }

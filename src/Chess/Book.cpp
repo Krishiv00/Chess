@@ -5,7 +5,7 @@
 
 using namespace Chess;
 
-struct Entry {
+struct MoveEntry {
     uint64_t Hash;
     uint8_t StartSquare;
     uint8_t TargetSquare;
@@ -13,16 +13,40 @@ struct Entry {
 };
 
 // sorted by hash
-static constexpr inline const Entry Table[] = {
-#include "Chess/BookData.inc"
+static constexpr inline const MoveEntry MoveTable[] = {
+#include "Chess/BookMoves.inc"
 };
 
-static constexpr inline const std::size_t TableSize = sizeof(Table) / sizeof(Table[0]);
+static constexpr inline const std::size_t MoveTableSize = sizeof(MoveTable) / sizeof(MoveTable[0]);
 
-static constexpr inline const unsigned int MaxBookPly = Table[0].Flag;
+static constexpr inline const unsigned int MaxBookPly = MoveTable[0].Flag;
+
+struct NameEntry {
+    uint64_t Hash;
+    const char* Name;
+};
+
+// sorted by hash
+static constexpr inline const NameEntry NameTable[] = {
+#include "Chess/Openings.inc"
+};
+
+static constexpr inline const std::size_t NameTableSize = sizeof(NameTable) / sizeof(NameTable[0]);
 
 unsigned int Book::MaxLinePly() noexcept {
     return MaxBookPly;
+}
+
+std::string_view Book::Name(const Board& board) noexcept {
+    const uint64_t hash = board.GetHash();
+
+    const NameEntry* entry = std::lower_bound(NameTable, NameTable + NameTableSize, hash, [](const NameEntry& e, uint64_t key) {
+        return e.Hash < key;
+    });
+
+    if (entry == NameTable + NameTableSize || entry->Hash != hash) return {};
+
+    return entry->Name;
 }
 
 bool Book::Probe(const Board& board, Move& move) {
@@ -31,20 +55,20 @@ bool Book::Probe(const Board& board, Move& move) {
     if (hash == 0ull) return false; // entry 0 is metadata
 
     // first entry with this hash
-    const Entry* first = std::lower_bound(Table, Table + TableSize, hash, [](const Entry& entry, uint64_t key) {
+    const MoveEntry* first = std::lower_bound(MoveTable, MoveTable + MoveTableSize, hash, [](const MoveEntry& entry, uint64_t key) {
         return entry.Hash < key;
     });
 
-    if (first == Table + TableSize || first->Hash != hash) return false;
+    if (first == MoveTable + MoveTableSize || first->Hash != hash) return false;
 
     std::size_t count = 1;
-    while (first + count < Table + TableSize && first[count].Hash == hash) ++count;
+    while (first + count < MoveTable + MoveTableSize && first[count].Hash == hash) ++count;
 
     // random pick
     static thread_local std::mt19937 rng(std::random_device{}());
     std::uniform_int_distribution<std::size_t> dist(0, count - 1);
 
-    const Entry& selected = first[dist(rng)];
+    const MoveEntry& selected = first[dist(rng)];
 
     const MoveFlag stored = static_cast<MoveFlag>(selected.Flag);
 

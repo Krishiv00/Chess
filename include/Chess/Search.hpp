@@ -24,6 +24,13 @@ namespace Chess {
         Move BestMove;
     };
 
+    // white pov
+    struct Evaluation {
+        int Score;
+        std::optional<int> Mate;
+        float Confidence;
+    };
+
     class Engine {
     private:
         struct Impl;
@@ -89,8 +96,7 @@ namespace Chess {
         [[nodiscard]]
         Move FindBestMoveByDepth(const Game& game, int depth, bool useOpeningBook = true, std::stop_token stop = {});
 
-        // white's chances, 0 lost to 1 won
         [[nodiscard]]
-        float GetConfidence(const Game& game, int thinkTimeMs, std::stop_token stop = {});
+        Evaluation Evaluate(const Game& game, int thinkTimeMs, std::stop_token stop = {});
     };
 }

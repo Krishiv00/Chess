@@ -5,6 +5,7 @@
 #include <cctype>
 #include <charconv>
 #include <cmath>
+#include <cstdio>
 #include <ctime>
 #include <iostream>
 #include <random>
@@ -15,9 +16,23 @@
 
 // draw offers lapse after this long
 static constexpr inline const float DrawOfferDuration = 10.f;
+static constexpr inline const float EvalBarWidth = 0.05f;
 
 static std::string FormatMaterial(int difference) {
     return difference == 0 ? std::string() : (difference > 0 ? "+" : "") + std::to_string(difference);
+}
+
+static std::string FormatEvaluation(const Chess::Evaluation& evaluation) {
+    if (evaluation.Mate) return "M" + std::to_string(std::abs(*evaluation.Mate));
+
+    char text[16];
+    (void)std::snprintf(text, sizeof(text), "%.1f", static_cast<float>(std::abs(evaluation.Score)) / 100.f);
+
+    return text;
+}
+
+static std::string FormatResult(std::optional<Chess::PieceColor> winner) {
+    return !winner ? "1/2" : *winner == Chess::PieceColor::White ? "1-0" : "0-1";
 }
 
 // "neo-wood" -> "Neo Wood"
@@ -285,6 +300,12 @@ namespace Panel {
             }
         };
 
+        static constexpr inline const std::size_t OpeningLines = 2;
+        static constexpr inline const float OpeningLineHeight = 16.f;
+        static constexpr inline const float OpeningPadding = 8.f;
+        static constexpr inline const float OpeningHeight = OpeningPadding + OpeningLineHeight * OpeningLines;
+        static constexpr inline const float TitleHeight = 28.f;
+
         const Game& m_Game;
         UI::ScrollView m_Scroll;
         std::size_t m_Count{0};
@@ -300,7 +321,7 @@ namespace Panel {
         void SetRect(sf::FloatRect rect) override {
             Widget::SetRect(rect);
 
-            const float pad = m_Ctx.Px(8.f), title = m_Ctx.Px(28.f);
+            const float pad = m_Ctx.Px(8.f), title = m_Ctx.Px(OpeningHeight + TitleHeight);
             m_Scroll.SetRect(sf::FloatRect({rect.position.x + pad, rect.position.y + title}, {rect.size.x - 2.f * pad, rect.size.y - title - pad}));
         }
 
@@ -316,8 +337,25 @@ namespace Panel {
         void Render(const UI::Painter& painter) const override {
             painter.Round(m_Rect, m_Ctx.Pal.Inset, m_Ctx.Px(8.f));
 
+            const float textX = m_Rect.position.x + m_Ctx.Px(14.f);
+            const float textWidth = m_Rect.size.x - 2.f * m_Ctx.Px(14.f);
+            const unsigned int openingSize = m_Ctx.FontPx(12.f);
+
+            std::vector<std::string> lines = m_Ctx.Wrap(std::string(m_Game.Opening()), openingSize, textWidth);
+
+            for (std::size_t i = OpeningLines; i < lines.size(); ++i) lines[OpeningLines - 1] += ' ' + lines[i];
+            if (lines.size() > OpeningLines) lines.resize(OpeningLines);
+
+            if (!lines.empty()) lines.back() = m_Ctx.Fit(lines.back(), openingSize, textWidth);
+
+            for (std::size_t i = 0; i < lines.size(); ++i) {
+                const float y = m_Rect.position.y + m_Ctx.Px(OpeningPadding + OpeningLineHeight * static_cast<float>(i));
+
+                painter.Text(lines[i], sf::FloatRect({textX, y}, {textWidth, m_Ctx.Px(OpeningLineHeight)}), openingSize, m_Ctx.Pal.TextDim);
+            }
+
             painter.Text(
-                "MOVES", sf::FloatRect({m_Rect.position.x + m_Ctx.Px(14.f), m_Rect.position.y}, {m_Rect.size.x, m_Ctx.Px(28.f)}),
+                "MOVES", sf::FloatRect({textX, m_Rect.position.y + m_Ctx.Px(OpeningHeight)}, {m_Rect.size.x, m_Ctx.Px(TitleHeight)}),
                 m_Ctx.FontPx(11.5f), m_Ctx.Pal.TextDim, UI::Align::Left, true
             );
 
@@ -448,7 +486,7 @@ void Application::layout() {
 
     m_Ctx.Scale = height / 800.f;
 
-    const float evalWidth = evalBarVisible() ? height * 0.03f : 0.f;
+    const float evalWidth = evalBarVisible() ? height * EvalBarWidth : 0.f;
 
     m_EvalBarRect = sf::FloatRect({0.f, 0.f}, {evalWidth, height});
     m_BoardView.SetGeometry({evalWidth, 0.f}, height / Chess::Ranks);
@@ -725,11 +763,13 @@ void Application::updateEvaluation() {
     if (m_Game.Over()) {
         const std::optional<Chess::PieceColor> winner = m_Game.Winner();
 
-        m_EvalBar.SetEval(!winner ? 0.5f : *winner == Chess::PieceColor::White ? 1.f : 0.f);
+        m_EvalBar.SetEval(!winner ? 0.5f : *winner == Chess::PieceColor::White ? 1.f : 0.f, FormatResult(winner));
         return;
     }
 
-    m_EvalBar.SetEval(m_Analysis.GetConfidence(m_Game.Position(), m_Settings.EvalTimeMs));
+    const Chess::Evaluation evaluation = m_Analysis.Evaluate(m_Game.Position(), m_Settings.EvalTimeMs);
+
+    m_EvalBar.SetEval(evaluation.Confidence, FormatEvaluation(evaluation));
 }
 
 std::string Application::buildPgn() const {
@@ -1316,7 +1356,7 @@ void Application::Render(sf::RenderTarget& target, sf::Vector2i mousePosition) c
     target.clear(m_Ctx.Pal.Window);
 
     if (evalBarVisible()) {
-        m_EvalBar.Render(target, m_EvalBarRect.position, m_EvalBarRect.size, m_BoardView.Flipped(), m_Theme->GetEvaluationBar());
+        m_EvalBar.Render(painter, m_EvalBarRect.position, m_EvalBarRect.size, m_BoardView.Flipped(), m_Theme->GetEvaluationBar());
     }
 
     m_BoardView.Render(painter, m_Dialog ? sf::Vector2i(-1, -1) : mousePosition);

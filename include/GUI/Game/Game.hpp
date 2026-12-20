@@ -1,6 +1,7 @@
 #pragma once
 
 #include <optional>
+#include <string_view>
 
 #include "Chess/Chess.hpp"
 
@@ -30,9 +31,11 @@ private:
         std::vector<Entry> History;
         Chess::PieceColor FirstSide;
         unsigned int FirstMoveNumber;
+        std::string_view Opening;
     };
 
     void updateResult();
+    void updateOpening();
 
     Chess::Game m_Position;
     Chess::Move m_LastMove;
@@ -40,6 +43,8 @@ private:
     std::vector<Entry> m_History;
     Chess::PieceColor m_FirstSide{Chess::PieceColor::White};
     unsigned int m_FirstMoveNumber{1};
+
+    std::string_view m_Opening;
 
     GameResult m_Result{GameResult::None};
     std::optional<Chess::PieceColor> m_Winner;
@@ -99,6 +104,11 @@ public:
     [[nodiscard]]
     inline unsigned int FirstMoveNumber() const noexcept {
         return m_FirstMoveNumber;
+    }
+
+    [[nodiscard]]
+    inline std::string_view Opening() const noexcept {
+        return m_Opening;
     }
 
     [[nodiscard]]

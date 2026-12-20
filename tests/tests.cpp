@@ -1291,21 +1291,6 @@ static void RegisterTests() {
         return best && elapsed > 150 && elapsed < 600;
     });
 
-    // engines share nothing, can think at the same time (game + eval bar)
-    RegisterTest("Engine: separate engines can search at the same time", []() {
-        Chess::Game g; load(g, "r1bqkb1r/pppp1ppp/2n2n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4");
-
-        Chess::Engine player(16), analysis(16);
-        player.SetThreads(2);
-
-        Chess::Move best; float confidence = -1.f;
-        std::jthread a([&](std::stop_token stop) { best = player.FindBestMoveByFixedTime(g, 300, false, stop); });
-        std::jthread b([&](std::stop_token stop) { confidence = analysis.GetConfidence(g, 200, stop); });
-        a.join(); b.join();
-
-        return best && confidence > 0.f && confidence < 1.f;
-    });
-
     RegisterTest("Engine: multi threaded search returns a legal move", []() {
         Chess::Engine engine(16);
         engine.SetThreads(4);

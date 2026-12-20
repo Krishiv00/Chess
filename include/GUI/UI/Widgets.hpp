@@ -4,9 +4,12 @@
 #include <cmath>
 #include <cstdint>
 #include <optional>
+#include <string>
 #include <vector>
 
 #include "SFML/Graphics.hpp"
+
+#include "GUI/UI/UI.hpp"
 
 namespace Utils {
     [[nodiscard]]
@@ -132,6 +135,8 @@ private:
     float m_CurrentEvaluation{0.5f};
     float m_LatestEvaluation{0.5f};
 
+    std::string m_Label;
+
     mutable std::optional<sf::RenderTexture> m_Texture;
     mutable sf::Vector2u m_TextureSize;
     mutable float m_DrawnMid{-1.f};
@@ -139,7 +144,7 @@ private:
     mutable std::array<sf::Color, 2> m_DrawnColors;
 
 public:
-    void SetEval(float eval);
+    void SetEval(float eval, std::string label);
 
     [[nodiscard]]
     inline float GetEval() const noexcept {
@@ -149,7 +154,7 @@ public:
     void Update(float deltaTime);
 
     void Render(
-        sf::RenderTarget& target, sf::Vector2f position, sf::Vector2f size,
+        const UI::Painter& painter, sf::Vector2f position, sf::Vector2f size,
         bool flipped, const std::array<sf::Color, 2>& colors
     ) const;
 };

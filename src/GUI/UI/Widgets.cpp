@@ -304,8 +304,11 @@ void ParticleSystem::Render(
 
 #pragma region Evaluation Bar
 
-void EvaluationBar::SetEval(float eval) {
+static constexpr inline const float LabelScale = 0.6f;
+
+void EvaluationBar::SetEval(float eval, std::string label) {
     m_LatestEvaluation = eval;
+    m_Label = std::move(label);
 }
 
 void EvaluationBar::Update(float deltaTime) {
@@ -315,7 +318,7 @@ void EvaluationBar::Update(float deltaTime) {
 }
 
 void EvaluationBar::Render(
-    sf::RenderTarget& target, sf::Vector2f position, sf::Vector2f size,
+    const UI::Painter& painter, sf::Vector2f position, sf::Vector2f size,
     bool flipped, const std::array<sf::Color, 2>& colors
 ) const {
     const float padding_y = size.y * 0.006f;
@@ -366,5 +369,26 @@ void EvaluationBar::Render(
 
     sf::Sprite bar(m_Texture->getTexture());
     bar.setPosition(sf::Vector2f(padding_x, padding_y) + position);
-    target.draw(bar);
+    painter.Target.draw(bar);
+
+    if (m_Label.empty()) return;
+
+    const bool whiteLeads = m_LatestEvaluation >= 0.5f;
+    const float barWidth = static_cast<float>(barSize.x);
+
+    unsigned int textSize = std::max(1u, static_cast<unsigned int>(std::round(barWidth * LabelScale)));
+    while (textSize > 1u && painter.Ctx.TextWidth(m_Label, textSize, true) > barWidth) --textSize;
+
+    const float boxHeight = static_cast<float>(textSize) * 1.5f;
+    const float inset = barWidth * 0.2f;
+
+    const bool atBottom = whiteLeads != flipped;
+    const float y = atBottom
+        ? position.y + padding_y + static_cast<float>(barSize.y) - inset - boxHeight
+        : position.y + padding_y + inset;
+
+    painter.Text(
+        m_Label, sf::FloatRect({position.x + padding_x, y}, {barWidth, boxHeight}),
+        textSize, colors[whiteLeads ? 1 : 0], UI::Align::Center, true
+    );
 }

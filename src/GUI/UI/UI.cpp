@@ -29,7 +29,7 @@ static sf::Color Lighten(sf::Color c, float amount) {
 static constexpr inline const float DisplayTracking = 1.6f;
 
 static sf::Text MakeText(const sf::Font& font, const std::string& text, unsigned int size, bool bold, bool display = false) {
-    sf::Text result(font, text, size);
+    sf::Text result(font, sf::String::fromUtf8(text.begin(), text.end()), size);
 
     if (bold) result.setStyle(sf::Text::Style::Bold);
     if (display) result.setLetterSpacing(DisplayTracking);
@@ -136,7 +136,10 @@ std::string UI::Context::Fit(const std::string& text, unsigned int size, float m
 
     std::string result = text;
 
-    while (!result.empty() && TextWidth(result + "..", size, bold) > maxWidth) result.pop_back();
+    while (!result.empty() && TextWidth(result + "..", size, bold) > maxWidth) {
+        while (!result.empty() && (static_cast<unsigned char>(result.back()) & 0xC0) == 0x80) result.pop_back();
+        if (!result.empty()) result.pop_back();
+    }
 
     return result + "..";
 }
