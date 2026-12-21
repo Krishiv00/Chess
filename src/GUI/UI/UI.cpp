@@ -1310,10 +1310,24 @@ void TabView::AddPage(std::string name, std::unique_ptr<Widget> content) {
     if (m_Pages.size() == 1) m_Header.SetTitle(m_Pages[0].Name);
 }
 
+void TabView::SetActive(std::size_t index) {
+    if (index >= m_Pages.size()) return;
+
+    m_Active = index;
+    m_Header.SetTitle(m_Pages[index].Name);
+}
+
 sf::FloatRect TabView::tabRect(std::size_t index) const {
     return Box(
         m_Rect.position.x + m_Ctx.Px(16.f), m_Rect.position.y + m_Ctx.Px(56.f) + static_cast<float>(index) * m_Ctx.Px(48.f),
         m_Ctx.Px(136.f), m_Ctx.Px(44.f)
+    );
+}
+
+sf::FloatRect TabView::resetRect() const {
+    return Box(
+        m_Rect.position.x + m_Ctx.Px(16.f), m_Rect.position.y + m_Rect.size.y - m_Ctx.Px(56.f),
+        m_Ctx.Px(136.f), m_Ctx.Px(40.f)
     );
 }
 
@@ -1344,6 +1358,8 @@ void TabView::Update(float deltaTime, sf::Vector2f mouse) {
     for (std::size_t i = 0; i < m_Pages.size(); ++i) {
         if (tabRect(i).contains(mouse)) m_Hover = static_cast<int>(i);
     }
+
+    m_ResetHover = m_OnReset && resetRect().contains(mouse);
 
     m_Header.Update(deltaTime, mouse);
 
@@ -1376,6 +1392,21 @@ void TabView::Render(const Painter& painter) const {
         );
     }
 
+    if (m_OnReset) {
+        const sf::FloatRect reset = resetRect();
+        const float radius = m_Ctx.Px(8.f);
+
+        painter.Fill(Box(reset.position.x, reset.position.y - m_Ctx.Px(12.f), reset.size.x, 1.f), pal.Border);
+        painter.Round(reset, m_ResetHover ? pal.RaisedHover : pal.Raised, radius);
+
+        if (m_ResetHover) painter.Ring(reset, pal.Accent, radius, m_Ctx.Px(2.f));
+
+        painter.Text(
+            "Restore defaults", reset, m_Ctx.FontPx(13.5f),
+            m_ResetHover ? pal.AccentHover : pal.Accent, Align::Center, true
+        );
+    }
+
     m_Header.Render(painter);
 
     if (!m_Pages.empty()) m_Pages[m_Active].View->Render(painter);
@@ -1385,6 +1416,8 @@ CursorKind TabView::CursorAt(sf::Vector2f position) const {
     for (std::size_t i = 0; i < m_Pages.size(); ++i) {
         if (tabRect(i).contains(position)) return CursorKind::Hand;
     }
+
+    if (m_OnReset && resetRect().contains(position)) return CursorKind::Hand;
 
     if (const CursorKind header = m_Header.CursorAt(position); header != CursorKind::Arrow) return header;
 
@@ -1398,6 +1431,12 @@ bool TabView::OnPressed(sf::Vector2f position) {
         m_Active = i;
         m_Header.SetTitle(m_Pages[i].Name);
         SetRect(m_Rect);
+
+        return false;
+    }
+
+    if (m_OnReset && resetRect().contains(position)) {
+        m_OnReset(m_Active);
 
         return false;
     }

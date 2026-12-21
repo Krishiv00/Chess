@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <string>
@@ -7,9 +8,6 @@
 namespace Platform {
     [[nodiscard]]
     unsigned int TotalThreads() noexcept;
-
-    [[nodiscard]]
-    unsigned int DefaultThreads() noexcept;
 
     [[nodiscard]]
     unsigned int MaxHashMB() noexcept;
@@ -20,7 +18,7 @@ constexpr inline const char* SettingsFile = "Settings.cfg";
 enum class GameMode : uint8_t {
     Engine,
     Local,
-    Online
+    Online,
 };
 
 namespace Limits {
@@ -38,17 +36,36 @@ namespace Limits {
     constexpr inline const std::size_t PlayerNameMax = 20;
 }
 
+constexpr inline const char* ProfileNames[] = {
+    "Quick Draw",
+    "Fair Square",
+    "Hard Knight",
+};
+
+constexpr inline const std::size_t ProfileCount = sizeof(ProfileNames) / sizeof(ProfileNames[0]);
+
+struct EngineProfile {
+    bool LimitByDepth;
+    int ThinkTimeMs;
+    int SearchDepth;
+    bool OwnBook;
+    bool Ponder;
+    int HashMB;
+};
+
+constexpr inline std::array<EngineProfile, ProfileCount> DefaultProfiles = {{
+    {false, 250, 8, true, false, 128},
+    {false, 750, 12, true, false, 128},
+    {false, 1250, 18, false, true, 512}
+    }};
+
 struct Settings {
     // engine
-    bool LimitByDepth{false};
-    int ThinkTimeMs{250};
-    int SearchDepth{12};
-    int EvalTimeMs{10};
-    bool OwnBook{true};
-    bool Ponder{false};
+    std::array<EngineProfile, ProfileCount> Profiles{DefaultProfiles};
+    std::size_t ActiveProfile{0};
     bool CatchAll{false};
-    int HashMB{128};
-    int Threads{static_cast<int>(Platform::DefaultThreads())};
+    int Threads{1};
+    int EvalTimeMs{20};
 
     // display
     std::string Theme;
@@ -62,15 +79,30 @@ struct Settings {
     int Volume{100};
 
     // online
-    std::string PlayerName;
+    std::string PlayerName{"Player"};
 
     // window
     int WindowWidth{0};
     int WindowHeight{0};
     bool WindowMaximized{true};
 
+    [[nodiscard]]
+    inline EngineProfile& Active() noexcept {
+        return Profiles[ActiveProfile];
+    }
+
+    [[nodiscard]]
+    inline const EngineProfile& Active() const noexcept {
+        return Profiles[ActiveProfile];
+    }
+
     void Load(const std::filesystem::path& path);
     void Save(const std::filesystem::path& path) const;
+
+    void ResetEngine();
+    void ResetDisplay();
+    void ResetSound();
+    void ResetOnline();
 
 private:
     void clamp();

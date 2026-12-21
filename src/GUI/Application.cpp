@@ -535,7 +535,9 @@ void Application::applyEngineConfig() {
 
     Chess::Engine& engine = m_Engine.Engine();
 
-    engine.SetHashSize(static_cast<unsigned int>(m_Settings.HashMB));
+    const EngineProfile& profile = m_Settings.Active();
+
+    engine.SetHashSize(static_cast<unsigned int>(profile.HashMB));
     engine.SetCatchAll(m_Settings.CatchAll);
     engine.SetThreads(static_cast<unsigned int>(m_Settings.Threads));
 
@@ -641,7 +643,7 @@ void Application::afterPositionChanged() {
 
     if (m_Game.SideToMove() == engineColor()) {
         startSearch(false);
-    } else if (m_Settings.Ponder && !m_Engine.Thinking()) {
+    } else if (m_Settings.Active().Ponder && !m_Engine.Thinking()) {
         m_Engine.Ponder(m_Game.Position());
     }
 }
@@ -656,11 +658,13 @@ void Application::startSearch(bool suggestion) {
 
     m_Engine.Engine().SetEngineColor(side);
 
+    const EngineProfile& profile = m_Settings.Active();
+
     SearchLimit limit;
-    limit.ByDepth = m_Settings.LimitByDepth;
-    limit.TimeMs = m_Settings.ThinkTimeMs;
-    limit.Depth = m_Settings.SearchDepth;
-    limit.UseBook = m_Settings.OwnBook;
+    limit.ByDepth = profile.LimitByDepth;
+    limit.TimeMs = profile.ThinkTimeMs;
+    limit.Depth = profile.SearchDepth;
+    limit.UseBook = profile.OwnBook;
 
     m_Engine.Search(m_Game.Position(), limit, suggestion);
 }

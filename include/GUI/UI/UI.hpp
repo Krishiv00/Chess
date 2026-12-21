@@ -802,11 +802,16 @@ namespace UI {
 
         std::vector<Page> m_Pages;
         Header m_Header;
+        std::function<void(std::size_t)> m_OnReset;
         std::size_t m_Active{0};
         int m_Hover{-1};
+        bool m_ResetHover{false};
 
         [[nodiscard]]
         sf::FloatRect tabRect(std::size_t index) const;
+
+        [[nodiscard]]
+        sf::FloatRect resetRect() const;
 
         [[nodiscard]]
         sf::FloatRect contentRect() const;
@@ -816,6 +821,11 @@ namespace UI {
             Widget(context), m_Header(context, "", std::move(onClose)) {}
 
         void AddPage(std::string name, std::unique_ptr<Widget> content);
+        void SetActive(std::size_t index);
+
+        inline void SetOnReset(std::function<void(std::size_t)> onReset) {
+            m_OnReset = std::move(onReset);
+        }
 
         float PreferredHeight(float) const override {
             return 0.f;

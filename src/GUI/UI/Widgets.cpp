@@ -304,7 +304,7 @@ void ParticleSystem::Render(
 
 #pragma region Evaluation Bar
 
-static constexpr inline const float LabelScale = 0.6f;
+static constexpr inline const float LabelScale = 0.45f;
 
 void EvaluationBar::SetEval(float eval, std::string label) {
     m_LatestEvaluation = eval;

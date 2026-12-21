@@ -134,12 +134,12 @@ The GUI is built using **SFML 3** and plays against the engine, between two peop
 Everything that isn't needed during a game lives in the menu (scrollable, tabbed):
 
 * **Game:** new game, copy FEN, switch the side to move
-* **Engine:** search by time or by depth, think time, search depth, evaluation depth, opening book, pondering, catch-all mode, hash size and thread count. Steppers repeat while held, and the think time step grows with the value
+* **Engine:** three editable profiles that each keep their own search limit (time or depth), think time, search depth, opening book, pondering and hash size. Evaluation time, catch-all mode and thread count are shared by all profiles. Steppers repeat while held, and the think time step grows with the value
 * **Online:** your player name
 * **Display:** board theme, piece set, evaluation bar, move list and coordinate labels
 * **Sound:** sound effects and volume
 
-Settings are saved to `Settings.cfg` and restored on the next launch.
+Settings are saved to `Settings.cfg` and restored on the next launch. **Restore defaults**, at the bottom of the menu sidebar, resets the current tab (on the Engine tab, all profiles included).
 
 ## Themes and pieces
 

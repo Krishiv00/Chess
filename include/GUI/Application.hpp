@@ -135,9 +135,9 @@ private:
     void reapDialogs();
     void showDialog(std::unique_ptr<UI::Dialog> dialog);
     void closeDialog();
-    void openMenu();
+    void openMenu(std::size_t tab = 0);
     void openNewGame();
-    void openConfirm(std::string title, std::string text, std::string confirmLabel, std::function<void()> onConfirm);
+    void openConfirm(std::string title, std::string text, std::string confirmLabel, std::function<void()> onConfirm, std::function<void()> onCancel = {});
     void openOnlineWait();
     void openNotation();
     void openWelcome();

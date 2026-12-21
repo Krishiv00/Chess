@@ -46,7 +46,7 @@ static std::string Plain(int value) {
     return std::to_string(value);
 }
 
-void Application::openMenu() {
+void Application::openMenu(std::size_t tab) {
     using namespace UI;
 
     auto tabs = std::make_unique<TabView>(m_Ctx, [this]() { closeDialog(); });
@@ -67,36 +67,66 @@ void Application::openMenu() {
     {
         auto page = std::make_unique<Column>(m_Ctx);
 
-        addRow(*page, "Search limit", "Think for a set time or to a set depth", makeChoices(
-            {{"Time", "", std::nullopt}, {"Depth", "", std::nullopt}},
-            [this]() { return m_Settings.LimitByDepth ? 1 : 0; },
-            [this](int index) { m_Settings.LimitByDepth = index == 1; }
-        ));
+        std::vector<Choice> profiles;
+        for (const char* name : ProfileNames) profiles.push_back({name, "", std::nullopt});
 
-        addRow(*page, "Think time", "About how long the engine thinks per move", MakeIntStepper(
-            m_Ctx, m_Settings.ThinkTimeMs, Limits::ThinkTimeMin, Limits::ThinkTimeMax, ScaledStep(Limits::ThinkTimeStep), FormatTime, {}
-        )).ShowIf([this]() { return !m_Settings.LimitByDepth; });
+        Column& picker = page->Add<Column>(8.f);
 
-        addRow(*page, "Search depth", "Depth the engine searches to on every move", MakeIntStepper(
-            m_Ctx, m_Settings.SearchDepth, Limits::DepthMin, Limits::DepthMax, PlusMinusOne, Plain, {}
-        )).ShowIf([this]() { return m_Settings.LimitByDepth; });
+        picker.Add<Label>("PROFILE", 11.5f, Tone::Dim, true);
+        picker.Add<ChoiceBar>(
+            std::move(profiles),
+            [this]() { return static_cast<int>(m_Settings.ActiveProfile); },
+            [this](int index) {
+                m_Settings.ActiveProfile = static_cast<std::size_t>(index);
+                m_Engine.StopPonder();
+                scheduleEngineConfig();
+            }
+        );
+
+        page->Add<Spacer>(8.f);
+
+        const auto forProfiles = [this](const auto& build) {
+            for (std::size_t i = 0; i < ProfileCount; ++i) {
+                build(m_Settings.Profiles[i], [this, i]() { return m_Settings.ActiveProfile == i; });
+            }
+            };
+
+        forProfiles([&](EngineProfile& profile, const auto& shown) {
+            addRow(*page, "Search limit", "Think for a set time or to a set depth", makeChoices(
+                {{"Time", "", std::nullopt}, {"Depth", "", std::nullopt}},
+                [&profile]() { return profile.LimitByDepth ? 1 : 0; },
+                [&profile](int index) { profile.LimitByDepth = index == 1; }
+            )).ShowIf(shown);
+
+            addRow(*page, "Think time", "About how long the engine thinks per move", MakeIntStepper(
+                m_Ctx, profile.ThinkTimeMs, Limits::ThinkTimeMin, Limits::ThinkTimeMax, ScaledStep(Limits::ThinkTimeStep), FormatTime, {}
+            )).ShowIf([&profile, shown]() { return shown() && !profile.LimitByDepth; });
+
+            addRow(*page, "Search depth", "Depth the engine searches to on every move", MakeIntStepper(
+                m_Ctx, profile.SearchDepth, Limits::DepthMin, Limits::DepthMax, PlusMinusOne, Plain, {}
+            )).ShowIf([&profile, shown]() { return shown() && profile.LimitByDepth; });
+        });
 
         addRow(*page, "Evaluation time", "How long the evaluation bar thinks", MakeIntStepper(
             m_Ctx, m_Settings.EvalTimeMs, Limits::EvalTimeMin, Limits::EvalTimeMax, ScaledStep(Limits::EvalTimeStep), FormatTime, {}
         ));
 
-        addToggle(*page, "Opening book", "Use the engine's own opening book", m_Settings.OwnBook);
+        forProfiles([&](EngineProfile& profile, const auto& shown) {
+            addToggle(*page, "Opening book", "Use the engine's own opening book", profile.OwnBook).ShowIf(shown);
 
-        addToggle(*page, "Ponder", "Keep thinking while it's your turn", m_Settings.Ponder, [this]() {
-            m_Engine.StopPonder();
-            afterPositionChanged();
+            addToggle(*page, "Ponder", "Keep thinking while it's your turn", profile.Ponder, [this]() {
+                m_Engine.StopPonder();
+                afterPositionChanged();
+            }).ShowIf(shown);
         });
 
         addToggle(*page, "Gotta Catch'em All!", "Captures all your pieces before mating", m_Settings.CatchAll, [this]() { scheduleEngineConfig(); });
 
-        addRow(*page, "Hash size", "Memory for the transposition table", MakeIntStepper(
-            m_Ctx, m_Settings.HashMB, 1, static_cast<int>(Platform::MaxHashMB()), HashStep, FormatHash, [this]() { scheduleEngineConfig(); }
-        ));
+        forProfiles([&](EngineProfile& profile, const auto& shown) {
+            addRow(*page, "Hash size", "Memory for the transposition table", MakeIntStepper(
+                m_Ctx, profile.HashMB, 1, static_cast<int>(Platform::MaxHashMB()), HashStep, FormatHash, [this]() { scheduleEngineConfig(); }
+            )).ShowIf(shown);
+        });
 
         addRow(*page, "Threads", "Search threads, up to " + std::to_string(Platform::TotalThreads()), MakeIntStepper(
             m_Ctx, m_Settings.Threads, 1, static_cast<int>(Platform::TotalThreads()), PlusMinusOne, Plain, [this]() { scheduleEngineConfig(); }
@@ -208,6 +238,46 @@ void Application::openMenu() {
 
         tabs->AddPage("Online", std::move(page));
     }
+
+    struct Section {
+        std::string Name;
+        std::string Text;
+        std::function<void()> Reset;
+    };
+
+    std::vector<Section> sections = {
+        {"Engine", "All three profiles and the evaluation time go back to their defaults.", [this]() {
+            m_Settings.ResetEngine();
+            m_Engine.StopPonder();
+            scheduleEngineConfig();
+        }},
+        {"Display", "Theme, pieces and board options go back to their defaults.", [this]() {
+            m_Settings.ResetDisplay();
+            setTheme(Themes::IndexOf(m_Settings.Theme));
+            (void)setPieceSet(m_PieceSets.IndexOf(m_Settings.PieceSet));
+            layout();
+        }},
+        {"Sound", "Sound effects and volume go back to their defaults.", [this]() {
+            m_Settings.ResetSound();
+            applySound();
+        }},
+        {"Online", "Your player name goes back to Player.", [this]() { m_Settings.ResetOnline(); }}
+    };
+
+    tabs->SetOnReset([this, sections = std::move(sections)](std::size_t index) {
+        const Section& section = sections[index];
+
+        openConfirm(
+            "Restore " + section.Name + " defaults?", section.Text, "Restore",
+            [this, index, reset = section.Reset]() {
+                reset();
+                openMenu(index);
+            },
+            [this, index]() { openMenu(index); }
+        );
+    });
+
+    tabs->SetActive(tab);
 
     showDialog(std::make_unique<Dialog>(m_Ctx, std::move(tabs), 720.f, 540.f, 0.f));
 }
@@ -432,7 +502,7 @@ void Application::openWelcome() {
     showDialog(std::make_unique<Dialog>(m_Ctx, std::move(content), 460.f));
 }
 
-void Application::openConfirm(std::string title, std::string text, std::string confirmLabel, std::function<void()> onConfirm) {
+void Application::openConfirm(std::string title, std::string text, std::string confirmLabel, std::function<void()> onConfirm, std::function<void()> onCancel) {
     using namespace UI;
 
     auto content = std::make_unique<Column>(m_Ctx, 14.f);
@@ -441,7 +511,10 @@ void Application::openConfirm(std::string title, std::string text, std::string c
     content->Add<Label>(std::move(text), 14.f, Tone::Dim);
 
     Row& footer = content->Add<Row>(10.f);
-    footer.Add<Button>("Cancel", ButtonKind::Standard, std::nullopt, [this]() { closeDialog(); });
+    footer.Add<Button>("Cancel", ButtonKind::Standard, std::nullopt, [this, onCancel = std::move(onCancel)]() {
+        closeDialog();
+        if (onCancel) onCancel();
+    });
     footer.Add<Button>(std::move(confirmLabel), ButtonKind::Danger, std::nullopt, [this, onConfirm = std::move(onConfirm)]() {
         closeDialog();
         onConfirm();

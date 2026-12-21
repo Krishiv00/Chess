@@ -18,27 +18,36 @@
 #endif
 
 template <class Self, class Visitor>
-static void VisitFields(Self& s, Visitor&& visit) {
-    visit("LimitByDepth", s.LimitByDepth);
-    visit("ThinkTimeMs", s.ThinkTimeMs);
-    visit("SearchDepth", s.SearchDepth);
-    visit("EvalTimeMs", s.EvalTimeMs);
-    visit("OwnBook", s.OwnBook);
-    visit("Ponder", s.Ponder);
-    visit("CatchAll", s.CatchAll);
-    visit("HashMB", s.HashMB);
-    visit("Threads", s.Threads);
-    visit("Theme", s.Theme);
-    visit("PieceSet", s.PieceSet);
-    visit("ShowEvalBar", s.ShowEvalBar);
-    visit("ShowMoveList", s.ShowMoveList);
-    visit("ShowCoordinates", s.ShowCoordinates);
-    visit("SoundEnabled", s.SoundEnabled);
-    visit("Volume", s.Volume);
-    visit("PlayerName", s.PlayerName);
-    visit("WindowWidth", s.WindowWidth);
-    visit("WindowHeight", s.WindowHeight);
-    visit("WindowMaximized", s.WindowMaximized);
+static void VisitProfile(Self& self, const std::string& prefix, Visitor&& visit) {
+    visit(prefix + "LimitByDepth", self.LimitByDepth);
+    visit(prefix + "ThinkTimeMs", self.ThinkTimeMs);
+    visit(prefix + "SearchDepth", self.SearchDepth);
+    visit(prefix + "OwnBook", self.OwnBook);
+    visit(prefix + "Ponder", self.Ponder);
+    visit(prefix + "HashMB", self.HashMB);
+}
+
+template <class Self, class Visitor>
+static void VisitFields(Self& self, Visitor&& visit) {
+    visit("ActiveProfile", self.ActiveProfile);
+    visit("CatchAll", self.CatchAll);
+    visit("Threads", self.Threads);
+    visit("EvalTimeMs", self.EvalTimeMs);
+    visit("Theme", self.Theme);
+    visit("PieceSet", self.PieceSet);
+    visit("ShowEvalBar", self.ShowEvalBar);
+    visit("ShowMoveList", self.ShowMoveList);
+    visit("ShowCoordinates", self.ShowCoordinates);
+    visit("SoundEnabled", self.SoundEnabled);
+    visit("Volume", self.Volume);
+    visit("PlayerName", self.PlayerName);
+    visit("WindowWidth", self.WindowWidth);
+    visit("WindowHeight", self.WindowHeight);
+    visit("WindowMaximized", self.WindowMaximized);
+}
+
+static std::string ProfilePrefix(std::size_t index) {
+    return "Profile" + std::to_string(index + 1) + ".";
 }
 
 template <class T>
@@ -46,7 +55,7 @@ static void FromText(const std::string& text, T& value) {
     if constexpr (std::is_same_v<T, std::string>) {
         value = text;
     } else if constexpr (std::is_same_v<T, bool>) {
-        if (text == "1" || text == "0") value = text == "1";
+        value = text == "true";
     } else {
         using Integer = std::conditional_t<std::is_enum_v<T>, int, T>;
 
@@ -60,7 +69,7 @@ static void FromText(const std::string& text, T& value) {
 template <class T>
 static std::string ToText(const T& value) {
     if constexpr (std::is_same_v<T, std::string>) return value;
-    else if constexpr (std::is_same_v<T, bool>) return value ? "1" : "0";
+    else if constexpr (std::is_same_v<T, bool>) return value ? "true" : "false";
     else return std::to_string(static_cast<int>(value));
 }
 
@@ -77,11 +86,16 @@ void Settings::Load(const std::filesystem::path& path) {
         if (split != std::string::npos) entries[line.substr(0, split)] = line.substr(split + 1);
     }
 
-    VisitFields(*this, [&entries](const char* key, auto& field) {
+    const auto read = [&entries](const std::string& key, auto& field) {
         const auto it = entries.find(key);
-
         if (it != entries.end()) FromText(it->second, field);
-    });
+        };
+
+    VisitFields(*this, read);
+
+    for (std::size_t i = 0; i < ProfileCount; ++i) {
+        VisitProfile(Profiles[i], ProfilePrefix(i), read);
+    }
 
     clamp();
 }
@@ -91,9 +105,15 @@ void Settings::Save(const std::filesystem::path& path) const {
 
     if (!file) return;
 
-    VisitFields(*this, [&file](const char* key, const auto& field) {
+    const auto write = [&file](const std::string& key, const auto& field) {
         file << key << '=' << ToText(field) << '\n';
-    });
+        };
+
+    VisitFields(*this, write);
+
+    for (std::size_t i = 0; i < ProfileCount; ++i) {
+        VisitProfile(Profiles[i], ProfilePrefix(i), write);
+    }
 }
 
 constexpr inline int clampTime(int value, int min, int max, int stepSize = 1) {
@@ -102,19 +122,24 @@ constexpr inline int clampTime(int value, int min, int max, int stepSize = 1) {
 }
 
 void Settings::clamp() {
-    ThinkTimeMs = clampTime(
-        ThinkTimeMs, Limits::ThinkTimeMin, Limits::ThinkTimeMax, Limits::ThinkTimeStep
-    );
+    for (EngineProfile& profile : Profiles) {
+        profile.ThinkTimeMs = clampTime(
+            profile.ThinkTimeMs, Limits::ThinkTimeMin, Limits::ThinkTimeMax, Limits::ThinkTimeStep
+        );
+
+        profile.SearchDepth = std::clamp(profile.SearchDepth, Limits::DepthMin, Limits::DepthMax);
+        profile.HashMB = std::clamp(profile.HashMB, 1, static_cast<int>(Platform::MaxHashMB()));
+    }
+
+    ActiveProfile = std::min(ActiveProfile, ProfileCount - 1);
+
+    Threads = std::clamp(Threads, 1, static_cast<int>(Platform::TotalThreads()));
 
     EvalTimeMs = clampTime(
         EvalTimeMs, Limits::EvalTimeMin, Limits::EvalTimeMax, Limits::EvalTimeStep
     );
 
-    SearchDepth = std::clamp(SearchDepth, Limits::DepthMin, Limits::DepthMax);
     Volume = std::clamp(Volume, Limits::VolumeMin, Limits::VolumeMax);
-
-    HashMB = std::clamp(HashMB, 1, static_cast<int>(Platform::MaxHashMB()));
-    Threads = std::clamp(Threads, 1, static_cast<int>(Platform::TotalThreads()));
 
     const auto printable = [](std::string& text, std::size_t maxLength) {
         text.erase(std::remove_if(text.begin(), text.end(), [](unsigned char c) { return c < 32 || c > 126; }), text.end());
@@ -125,6 +150,41 @@ void Settings::clamp() {
 
     WindowWidth = std::max(0, WindowWidth);
     WindowHeight = std::max(0, WindowHeight);
+}
+
+void Settings::ResetEngine() {
+    const Settings defaults{};
+
+    Profiles = defaults.Profiles;
+    ActiveProfile = defaults.ActiveProfile;
+    CatchAll = defaults.CatchAll;
+    Threads = defaults.Threads;
+    EvalTimeMs = defaults.EvalTimeMs;
+
+    clamp();
+}
+
+void Settings::ResetDisplay() {
+    const Settings defaults{};
+
+    Theme = defaults.Theme;
+    PieceSet = defaults.PieceSet;
+    ShowEvalBar = defaults.ShowEvalBar;
+    ShowMoveList = defaults.ShowMoveList;
+    ShowCoordinates = defaults.ShowCoordinates;
+}
+
+void Settings::ResetSound() {
+    const Settings defaults{};
+
+    SoundEnabled = defaults.SoundEnabled;
+    Volume = defaults.Volume;
+}
+
+void Settings::ResetOnline() {
+    const Settings defaults{};
+
+    PlayerName = defaults.PlayerName;
 }
 
 #pragma region Platform
@@ -150,10 +210,6 @@ static uint64_t PhysicalMemoryMB() noexcept {
 
 unsigned int Platform::TotalThreads() noexcept {
     return std::max(1u, std::thread::hardware_concurrency());
-}
-
-unsigned int Platform::DefaultThreads() noexcept {
-    return std::max(1u, TotalThreads() / 2);
 }
 
 unsigned int Platform::MaxHashMB() noexcept {
