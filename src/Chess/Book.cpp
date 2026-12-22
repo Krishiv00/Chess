@@ -1,6 +1,7 @@
 #include "Chess/Book.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <random>
 
 using namespace Chess;
@@ -14,55 +15,31 @@ struct MoveEntry {
 
 // sorted by hash
 static constexpr inline const MoveEntry MoveTable[] = {
-#include "Chess/BookMoves.inc"
+#include "Chess/Data/BookMoves.inc"
 };
 
 static constexpr inline const std::size_t MoveTableSize = sizeof(MoveTable) / sizeof(MoveTable[0]);
 
 static constexpr inline const unsigned int MaxBookPly = MoveTable[0].Flag;
 
-struct NameEntry {
-    uint64_t Hash;
-    const char* Name;
-};
-
-// sorted by hash
-static constexpr inline const NameEntry NameTable[] = {
-#include "Chess/Openings.inc"
-};
-
-static constexpr inline const std::size_t NameTableSize = sizeof(NameTable) / sizeof(NameTable[0]);
-
 unsigned int Book::MaxLinePly() noexcept {
     return MaxBookPly;
 }
 
-std::string_view Book::Name(const Board& board) noexcept {
-    const uint64_t hash = board.GetHash();
-
-    const NameEntry* entry = std::lower_bound(NameTable, NameTable + NameTableSize, hash, [](const NameEntry& e, uint64_t key) {
-        return e.Hash < key;
-    });
-
-    if (entry == NameTable + NameTableSize || entry->Hash != hash) return {};
-
-    return entry->Name;
-}
-
 bool Book::Probe(const Board& board, Move& move) {
-    const uint64_t hash = board.GetHash();
-
-    if (hash == 0ull) return false; // entry 0 is metadata
+    if (board.GetHash() == 0ull) return false; // entry 0 is metadata
 
     // first entry with this hash
-    const MoveEntry* first = std::lower_bound(MoveTable, MoveTable + MoveTableSize, hash, [](const MoveEntry& entry, uint64_t key) {
-        return entry.Hash < key;
-    });
+    const MoveEntry* first = std::lower_bound(MoveTable, MoveTable + MoveTableSize, board.GetHash(),
+        [](const MoveEntry& entry, uint64_t key) -> bool {
+            return entry.Hash < key;
+        }
+    );
 
-    if (first == MoveTable + MoveTableSize || first->Hash != hash) return false;
+    if (first == MoveTable + MoveTableSize || first->Hash != board.GetHash()) return false;
 
     std::size_t count = 1;
-    while (first + count < MoveTable + MoveTableSize && first[count].Hash == hash) ++count;
+    while (first + count < MoveTable + MoveTableSize && first[count].Hash == board.GetHash()) ++count;
 
     // random pick
     static thread_local std::mt19937 rng(std::random_device{}());

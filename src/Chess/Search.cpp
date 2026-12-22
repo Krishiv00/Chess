@@ -1620,9 +1620,11 @@ unsigned int Worker::OrderedRootMoves(const Board& root, Move* out) const {
         }
     }
 
-    std::sort(scored.data(), scored.data() + numMoves, [](const ScoredMove& a, const ScoredMove& b) {
-        return a.Score > b.Score;
-    });
+    std::sort(scored.data(), scored.data() + numMoves,
+        [](const ScoredMove& a, const ScoredMove& b) -> bool {
+            return a.Score > b.Score;
+        }
+    );
 
     for (unsigned int i = 0u; i < numMoves; ++i) out[i] = scored[i].Move;
 

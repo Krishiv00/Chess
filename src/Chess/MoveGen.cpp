@@ -683,9 +683,24 @@ static void Generate(const Board& board, PieceColor side, uint64_t checkMask, in
 
     GenPawns<CapturesOnly>(g);
     GenKnights<CapturesOnly>(g);
-    GenSliders<CapturesOnly>(g, 1, [](int sq, uint64_t occ) { return MagicBitboard::DiagonalAttacks(sq, occ); });
-    GenSliders<CapturesOnly>(g, 3, [](int sq, uint64_t occ) { return MagicBitboard::OrthogonalAttacks(sq, occ); });
-    GenSliders<CapturesOnly>(g, 4, [](int sq, uint64_t occ) { return MagicBitboard::CombinedAttacks(sq, occ); });
+
+    GenSliders<CapturesOnly>(g, 1,
+        [](int sq, uint64_t occ) -> uint64_t {
+            return MagicBitboard::DiagonalAttacks(sq, occ);
+        }
+    );
+
+    GenSliders<CapturesOnly>(g, 3,
+        [](int sq, uint64_t occ) -> uint64_t {
+            return MagicBitboard::OrthogonalAttacks(sq, occ);
+        }
+    );
+
+    GenSliders<CapturesOnly>(g, 4,
+        [](int sq, uint64_t occ) -> uint64_t {
+            return MagicBitboard::CombinedAttacks(sq, occ);
+        }
+    );
 }
 
 void MoveGen::Legal(const Board& board, Move* out, unsigned int& count) {

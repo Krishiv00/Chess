@@ -289,7 +289,11 @@ void BoardView::Update(float deltaTime) {
     m_IllegalFlash.Update(deltaTime, IllegalFlashDuration);
 
     for (CaptureGhost& ghost : m_Ghosts) ghost.Effect.Watch.Update(deltaTime);
-    std::erase_if(m_Ghosts, [](const CaptureGhost& ghost) { return ghost.Effect.Watch.Finished(GhostDuration); });
+    std::erase_if(m_Ghosts,
+        [](const CaptureGhost& ghost) -> bool {
+            return ghost.Effect.Watch.Finished(GhostDuration);
+        }
+    );
 
     m_HintGrow = Utils::ExponentiallyMoveTo(m_HintGrow, hasSelection() ? 1.f : 0.f, HintGrowSpeed * deltaTime);
     if (!hasSelection() && m_HintGrow <= 0.f) m_Hints.clear();
@@ -336,9 +340,11 @@ void BoardView::select(int idx) {
     m_LegalMoves = m_Game.Board().GetLegalMoves(idx);
 
     m_Hints.clear();
-    std::copy_if(m_LegalMoves.begin(), m_LegalMoves.end(), std::back_inserter(m_Hints), [](const Chess::Move& move) {
-        return !Chess::IsPromotion(move.Flag) || Chess::HasFlag(move.Flag, Chess::MoveFlag::PromoteToQueen);
-    });
+    std::copy_if(m_LegalMoves.begin(), m_LegalMoves.end(), std::back_inserter(m_Hints),
+        [](const Chess::Move& move) -> bool {
+            return !Chess::IsPromotion(move.Flag) || Chess::HasFlag(move.Flag, Chess::MoveFlag::PromoteToQueen);
+        }
+    );
 
     m_HintGrow = 0.f;
     m_SelectWatch.Restart();

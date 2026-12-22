@@ -4,6 +4,7 @@
 #include <string_view>
 
 #include "Chess/Chess.hpp"
+#include "GUI/Game/OpeningTracker.hpp"
 
 enum class GameResult : uint8_t {
     None,
@@ -31,11 +32,10 @@ private:
         std::vector<Entry> History;
         Chess::PieceColor FirstSide;
         unsigned int FirstMoveNumber;
-        std::string_view Opening;
+        OpeningTracker Opening;
     };
 
     void updateResult();
-    void updateOpening();
 
     Chess::Game m_Position;
     Chess::Move m_LastMove;
@@ -44,7 +44,7 @@ private:
     Chess::PieceColor m_FirstSide{Chess::PieceColor::White};
     unsigned int m_FirstMoveNumber{1};
 
-    std::string_view m_Opening;
+    OpeningTracker m_Opening;
 
     GameResult m_Result{GameResult::None};
     std::optional<Chess::PieceColor> m_Winner;
@@ -108,7 +108,7 @@ public:
 
     [[nodiscard]]
     inline std::string_view Opening() const noexcept {
-        return m_Opening;
+        return m_Opening.Name();
     }
 
     [[nodiscard]]

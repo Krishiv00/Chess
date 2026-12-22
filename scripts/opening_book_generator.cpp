@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cctype>
+#include <filesystem>
 #include <fstream>
 #include <initializer_list>
 #include <iostream>
@@ -22,6 +23,8 @@ struct OpeningEntry {
     uint64_t Hash;
     std::string Name;
     unsigned int Plies;
+    uint64_t Pawns[2];
+    int Pieces[2];
 };
 
 static std::vector<BookEntry> s_BookEntries;
@@ -83,9 +86,17 @@ static void AddLine(std::string_view name, const std::string& moves) {
 
     s_MaxPly = std::max(s_MaxPly, numMovesAdded);
 
-    if (!complete) return;
+    if (!complete || numMovesAdded == 0u) return;
 
-    if (numMovesAdded > 0u) s_OpeningEntries.push_back({game.GetBoard().GetHash(), std::string(name), numMovesAdded});
+    const Chess::Board& board = game.GetBoard();
+
+    OpeningEntry entry{board.GetHash(), std::string(name), numMovesAdded, {}, {}};
+    for (int color = 0; color < 2; ++color) {
+        entry.Pawns[color] = board.GetPieceMask(color * 6);
+        entry.Pieces[color] = Chess::NumBitsOn(board.GetOccupancyMap(static_cast<Chess::PieceColor>(color)));
+    }
+
+    s_OpeningEntries.push_back(std::move(entry));
 }
 
 [[nodiscard]]
@@ -101,7 +112,11 @@ static std::vector<std::string> SplitTabs(const std::string& line) {
 
 [[nodiscard]]
 static std::string Lower(std::string text) {
-    std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    std::transform(text.begin(), text.end(), text.begin(),
+        [](unsigned char c) -> char {
+            return static_cast<char>(std::tolower(c));
+        }
+    );
 
     return text;
 }
@@ -174,7 +189,7 @@ static std::string Escape(const std::string& text) {
 
 static void WriteMoves(std::ostream& out) {
     std::sort(s_BookEntries.begin(), s_BookEntries.end(),
-        [](const BookEntry& a, const BookEntry& b) {
+        [](const BookEntry& a, const BookEntry& b) -> bool {
             if (a.Hash != b.Hash) return a.Hash < b.Hash;
             if (a.StartSquare != b.StartSquare) return a.StartSquare < b.StartSquare;
             else return a.TargetSquare < b.TargetSquare;
@@ -182,7 +197,7 @@ static void WriteMoves(std::ostream& out) {
     );
 
     auto last = std::unique(s_BookEntries.begin(), s_BookEntries.end(),
-        [](const BookEntry& a, const BookEntry& b) {
+        [](const BookEntry& a, const BookEntry& b) -> bool {
             return (
                 a.Hash == b.Hash &&
                 a.StartSquare == b.StartSquare &&
@@ -212,43 +227,43 @@ static void WriteMoves(std::ostream& out) {
 }
 
 static void WriteOpenings(std::ostream& out) {
-    // lines meeting on one position share a name, the longer line is the more specific one, the first added wins a tie
     std::stable_sort(s_OpeningEntries.begin(), s_OpeningEntries.end(),
-        [](const OpeningEntry& a, const OpeningEntry& b) {
+        [](const OpeningEntry& a, const OpeningEntry& b) -> bool {
             if (a.Hash != b.Hash) return a.Hash < b.Hash;
             return a.Plies > b.Plies;
         }
     );
 
-    auto last = std::unique(s_OpeningEntries.begin(), s_OpeningEntries.end(),
-        [](const OpeningEntry& a, const OpeningEntry& b) {
+    const auto last = std::unique(s_OpeningEntries.begin(), s_OpeningEntries.end(),
+        [](const OpeningEntry& a, const OpeningEntry& b) -> bool {
             return a.Hash == b.Hash;
         }
     );
 
-    const std::size_t numMerged = static_cast<std::size_t>(std::distance(last, s_OpeningEntries.end()));
-
     s_OpeningEntries.erase(last, s_OpeningEntries.end());
 
     for (const OpeningEntry& e : s_OpeningEntries) {
-        out << "{0x" << std::hex << e.Hash << std::dec
-            << ", \"" << Escape(e.Name) << "\"},\n";
+        out << "{0x" << std::hex << e.Hash << std::dec << ", \"" << Escape(e.Name) << "\""
+            << ", {0x" << std::hex << e.Pawns[0] << ", 0x" << e.Pawns[1] << std::dec
+            << "}, {" << e.Pieces[0] << ", " << e.Pieces[1] << "}},\n";
     }
 
-    std::cerr << "Total openings: " << s_OpeningEntries.size() << " (" << numMerged << " merged by transposition)" << std::endl;
+    std::cerr << "Total openings: " << s_OpeningEntries.size() << std::endl;
 }
 
 int main(int argc, char** argv) {
-    if (argc != 4) {
-        std::cerr << "usage: book <Openings.tsv> <BookMoves.inc> <Openings.inc>" << std::endl;
+    if (argc != 3) {
+        std::cerr << "usage: book <Openings.tsv> <output directory>" << std::endl;
         return 1;
     }
 
-    std::ofstream moves(argv[2]);
-    std::ofstream openings(argv[3]);
+    const std::filesystem::path directory = argv[2];
+
+    std::ofstream moves(directory / "BookMoves.inc");
+    std::ofstream openings(directory / "Openings.inc");
 
     if (!moves || !openings) {
-        std::cerr << "ERROR: cannot open output files" << std::endl;
+        std::cerr << "ERROR: cannot open output files in " << directory << std::endl;
         return 1;
     }
 

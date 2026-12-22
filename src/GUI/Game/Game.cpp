@@ -1,7 +1,5 @@
 #include "GUI/Game/Game.hpp"
 
-#include "Chess/Book.hpp"
-
 void Game::updateResult() {
     m_Result = GameResult::None;
     m_Winner.reset();
@@ -19,14 +17,8 @@ void Game::updateResult() {
     }
 }
 
-void Game::updateOpening() {
-    const std::string_view name = Chess::Book::Name(Board());
-    if (!name.empty()) m_Opening = name;
-}
-
 bool Game::Reset(const std::string& fen) {
     const std::optional<Chess::Placement> placement = Chess::Notation::ParseFen(fen);
-
     if (!placement || !Chess::Notation::IsPlausible(*placement)) return false;
 
     m_Inspection.reset();
@@ -40,8 +32,7 @@ bool Game::Reset(const std::string& fen) {
     m_FirstSide = placement->SideToMove;
     m_FirstMoveNumber = placement->FullMoveNumber;
 
-    m_Opening = {};
-    updateOpening();
+    m_Opening.Reset(Board());
 
     updateResult();
 
@@ -55,10 +46,10 @@ void Game::DoMove(Chess::Move move) {
     m_LastMove = move;
     m_DrawOfferedBy.reset();
 
-    updateOpening();
-    updateResult();
-
     m_History.push_back({move, std::move(san)});
+
+    m_Opening.Update(Board());
+    updateResult();
 }
 
 void Game::Resign(Chess::PieceColor loser) {
@@ -100,7 +91,7 @@ void Game::EndInspection() {
     m_History = std::move(snapshot.History);
     m_FirstSide = snapshot.FirstSide;
     m_FirstMoveNumber = snapshot.FirstMoveNumber;
-    m_Opening = snapshot.Opening;
+    m_Opening = std::move(snapshot.Opening);
     m_DrawOfferedBy.reset();
 
     updateResult();

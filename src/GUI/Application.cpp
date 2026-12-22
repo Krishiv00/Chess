@@ -92,7 +92,11 @@ void PieceSets::Scan(const std::filesystem::path& directory) {
 
     for (const auto& item : std::filesystem::directory_iterator(directory, error)) {
         std::string extension = item.path().extension().string();
-        std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char c) { return std::tolower(c); });
+        std::transform(extension.begin(), extension.end(), extension.begin(),
+            [](unsigned char c) -> int {
+                return std::tolower(c);
+            }
+        );
 
         if (!item.is_regular_file() || extension != ".png") continue;
 
@@ -100,7 +104,11 @@ void PieceSets::Scan(const std::filesystem::path& directory) {
         m_Entries.push_back({id, DisplayName(id), item.path()});
     }
 
-    std::sort(m_Entries.begin(), m_Entries.end(), [](const Entry& a, const Entry& b) { return a.Id < b.Id; });
+    std::sort(m_Entries.begin(), m_Entries.end(),
+        [](const Entry& a, const Entry& b) -> bool {
+            return a.Id < b.Id;
+        }
+    );
 
     m_Previews.assign(m_Entries.size(), std::nullopt);
     m_PreviewTried.assign(m_Entries.size(), false);
