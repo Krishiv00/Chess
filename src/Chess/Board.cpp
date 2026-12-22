@@ -4,6 +4,7 @@
 #include <random>
 #include <unordered_set>
 
+#include "Chess/MoveGen.hpp"
 #include "Chess/Tables.hpp"
 
 using namespace Chess;
@@ -143,7 +144,7 @@ Board::Board(const Placement& placement) {
 
     m_Hash = Zobrist::HashCastlingRights(m_Hash, m_CastlingRights);
 
-    if (m_EnPassantSquare != NullPos) m_Hash = Zobrist::HashEnPassantSquare(m_Hash, m_EnPassantSquare);
+    refreshEnPassantHash();
 
     for (const int pieceIdx : {0, 5, 6, 11}) {
         for (uint64_t mask = m_PieceMask[pieceIdx]; mask; mask &= mask - 1) {
@@ -187,6 +188,15 @@ Placement Board::GetPlacement() const {
     placement.FullMoveNumber = m_FullMoveNumber;
 
     return placement;
+}
+
+void Board::refreshEnPassantHash() noexcept {
+    const bool wanted = m_EnPassantSquare != NullPos && MoveGen::CanCaptureEnPassant(*this);
+
+    if (wanted != m_EnPassantHashed) {
+        m_Hash = Zobrist::HashEnPassantSquare(m_Hash, m_EnPassantSquare);
+        m_EnPassantHashed = wanted;
+    }
 }
 
 #pragma region Move
@@ -233,8 +243,9 @@ void Board::DoMove(Move move) {
 
     if (moverIsBlack) ++m_FullMoveNumber;
 
-    if (m_EnPassantSquare != NullPos) {
+    if (m_EnPassantHashed) {
         m_Hash = Zobrist::HashEnPassantSquare(m_Hash, m_EnPassantSquare);
+        m_EnPassantHashed = false;
     }
 
     if (m_CastlingRights) {
@@ -324,8 +335,8 @@ void Board::DoMove(Move move) {
     else if (HasFlag(move.Flag, MoveFlag::PawnDoublePush)) {
         const int dir = moverIsBlack ? Files : -Files;
 
+        // hashed at the end, once the pawn has landed
         m_EnPassantSquare = move.StartingSquare + dir;
-        m_Hash = Zobrist::HashEnPassantSquare(m_Hash, m_EnPassantSquare);
     }
 
     else if (isEnPassant) {
@@ -357,13 +368,17 @@ void Board::DoMove(Move move) {
     if (landingType == PieceType::Pawn || landingType == PieceType::King) {
         m_PawnAndKingHash = Zobrist::HashPiece(m_PawnAndKingHash, lander, move.TargetSquare);
     }
+
+    if (m_EnPassantSquare != NullPos) refreshEnPassantHash();
 }
 
 void Board::DoNullMove() {
-    if (m_EnPassantSquare != NullPos) {
+    if (m_EnPassantHashed) {
         m_Hash = Zobrist::HashEnPassantSquare(m_Hash, m_EnPassantSquare);
-        m_EnPassantSquare = NullPos;
+        m_EnPassantHashed = false;
     }
+
+    m_EnPassantSquare = NullPos;
 
     FlipSideToMove();
 }
@@ -371,6 +386,9 @@ void Board::DoNullMove() {
 void Board::FlipSideToMove() {
     m_Hash = Zobrist::HashSideToMove(m_Hash);
     m_SideToMove = InvertColor(m_SideToMove);
+
+    // ep legality depends on who is to move
+    if (m_EnPassantSquare != NullPos) refreshEnPassantHash();
 }
 
 #pragma region Rules

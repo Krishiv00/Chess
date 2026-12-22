@@ -69,6 +69,10 @@ namespace Chess::MoveGen {
     [[nodiscard]]
     bool IsAttacked(const Board& board, int position, PieceColor attacker);
 
+    // can the side to move legally capture en passant
+    [[nodiscard]]
+    bool CanCaptureEnPassant(const Board& board) noexcept;
+
     [[nodiscard]]
     uint64_t Perft(const Board& board, int depth);
 

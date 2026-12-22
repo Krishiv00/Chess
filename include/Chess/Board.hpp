@@ -43,7 +43,10 @@ namespace Chess {
         uint8_t m_EnPassantSquare{NullPos};
         uint8_t m_HalfMoveClock{0};
 
-        // zobrist: pieces, side, castling, ep file
+        // true while m_Hash contains the ep file key
+        bool m_EnPassantHashed{false};
+
+        // zobrist: pieces, side, castling, ep file (only if ep is legal)
         uint64_t m_Hash{0};
         // pawns and kings only
         uint64_t m_PawnAndKingHash{0};
@@ -58,6 +61,9 @@ namespace Chess {
         uint16_t m_FullMoveNumber{1};
 
         void refreshDerivedState();
+
+        // puts the ep key in or takes it out of m_Hash, needs a fully updated board
+        void refreshEnPassantHash() noexcept;
 
         [[nodiscard]]
         bool hasInsufficientMinors() const noexcept;
@@ -86,7 +92,7 @@ namespace Chess {
         // null move, search only: clears ep and flips the side
         void DoNullMove();
 
-        // only flips side + hash, ep stays
+        // flips side + hash, ep square stays
         void FlipSideToMove();
 
         [[nodiscard]]

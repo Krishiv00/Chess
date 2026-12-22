@@ -331,6 +331,54 @@ uint64_t MoveGen::Checkers(const Board& board) {
     return GetCheckers(board, board.GetSideToMove(), board.GetOccupancyMap());
 }
 
+bool MoveGen::CanCaptureEnPassant(const Board& board) noexcept {
+    const int epSq = board.GetEnPassantSquare();
+    if (epSq == NullPos) return false;
+
+    const bool isBlack = board.GetSideToMove() == PieceColor::Black;
+
+    // only the side answering the double push can use the square
+    if (ToRank(epSq) != (isBlack ? 5 : 2)) return false;
+
+    const int myOff = isBlack ? 6 : 0;
+    const int enemyOff = myOff ^ 6;
+
+    // our pawns that attack the ep square, usually none
+    uint64_t capturers = LUTs::PawnAttacks[!isBlack][epSq] & board.GetPieceMask(myOff);
+    if (!capturers) return false;
+
+    const uint64_t victim = IndexToMask(isBlack ? epSq - Files : epSq + Files);
+    const int kingSq = MaskToIndex(board.GetPieceMask(myOff + 5));
+
+    const uint64_t enemyQueens = board.GetPieceMask(enemyOff + 4);
+    const uint64_t enemyRooksQueens = board.GetPieceMask(enemyOff + 3) | enemyQueens;
+    const uint64_t enemyBishopsQueens = board.GetPieceMask(enemyOff + 1) | enemyQueens;
+
+    // checks from non sliders don't depend on which pawn captures
+    if (
+        (LUTs::KnightAttacks[kingSq] & board.GetPieceMask(enemyOff + 2)) ||
+        (LUTs::PawnAttacks[isBlack][kingSq] & board.GetPieceMask(enemyOff) & ~victim)
+    ) {
+        return false;
+    }
+
+    // victim gone, ep square filled
+    const uint64_t baseOcc = (board.GetOccupancyMap() & ~victim) | IndexToMask(epSq);
+
+    for (; capturers; capturers &= capturers - 1) {
+        const uint64_t occ = baseOcc & ~(capturers & (0ull - capturers));
+
+        if (
+            !(MagicBitboard::OrthogonalAttacks(kingSq, occ) & enemyRooksQueens) &&
+            !(MagicBitboard::DiagonalAttacks(kingSq, occ) & enemyBishopsQueens)
+        ) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 #pragma region Generation
 
 struct CheckDetector {
