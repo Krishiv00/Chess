@@ -53,6 +53,46 @@ static std::optional<Chess::Move> ParseMove(const Chess::Board& board, const std
     return std::nullopt;
 }
 
+// how far ahead to look for a forced mate, counted in the attacker's moves
+static constexpr int kMateDepth = 3;
+
+[[nodiscard]]
+static bool IsMate(const Chess::Board& board, const Chess::Move move) {
+    return Chess::Notation::ToSan(board, move).find('#') != std::string::npos;
+}
+
+[[nodiscard]]
+static bool HasForcedMate(const Chess::Game& game, int depth);
+
+[[nodiscard]]
+static bool EveryReplyGetsMated(const Chess::Game& game, int depth) {
+    for (const Chess::Move reply : game.GetBoard().GetLegalMoves()) {
+        Chess::Game next = game;
+        next.DoMove(reply);
+
+        if (!HasForcedMate(next, depth)) return false;
+    }
+
+    return true;
+}
+
+[[nodiscard]]
+static bool HasForcedMate(const Chess::Game& game, int depth) {
+    for (const Chess::Move move : game.GetBoard().GetLegalMoves()) {
+        const std::string san = Chess::Notation::ToSan(game.GetBoard(), move);
+
+        if (san.find('#') != std::string::npos) return true;
+        if (depth <= 1 || san.find('+') == std::string::npos) continue;
+
+        Chess::Game next = game;
+        next.DoMove(move);
+
+        if (EveryReplyGetsMated(next, depth - 1)) return true;
+    }
+
+    return false;
+}
+
 static void AddLine(std::string_view name, const std::string& moves) {
     Chess::Game game;
 
@@ -61,6 +101,10 @@ static void AddLine(std::string_view name, const std::string& moves) {
 
     unsigned int numMovesAdded = 0u;
     bool complete = true;
+
+    std::vector<BookEntry> lineEntries;
+    std::vector<bool> allowsMate;
+    bool endsInMate = false;
 
     while (iss >> token) {
         if (std::isdigit(static_cast<unsigned char>(token[0]))) continue;
@@ -73,7 +117,9 @@ static void AddLine(std::string_view name, const std::string& moves) {
             break;
         }
 
-        s_BookEntries.emplace_back(
+        endsInMate = IsMate(game.GetBoard(), *move);
+
+        lineEntries.emplace_back(
             game.GetBoard().GetHash(),
             move->StartingSquare, move->TargetSquare,
             static_cast<uint16_t>(move->Flag)
@@ -82,6 +128,13 @@ static void AddLine(std::string_view name, const std::string& moves) {
         ++numMovesAdded;
 
         game.DoMove(*move);
+
+        allowsMate.push_back(HasForcedMate(game, kMateDepth));
+    }
+
+    for (std::size_t i = 0; i < lineEntries.size(); ++i) {
+        const bool loserMove = endsInMate && (i % 2u) != ((lineEntries.size() - 1u) % 2u);
+        if (!loserMove && !allowsMate[i]) s_BookEntries.push_back(lineEntries[i]);
     }
 
     s_MaxPly = std::max(s_MaxPly, numMovesAdded);
