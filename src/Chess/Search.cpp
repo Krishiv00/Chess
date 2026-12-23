@@ -310,11 +310,19 @@ struct SearchState {
     SearchState(
         TranspositionTable& tt, std::span<const uint64_t> gameHistory,
         PieceColor engineColor, bool catchAll, bool analysis
-    ) : TT(tt), GameHistory(gameHistory), EngineColor(engineColor), CatchAll(catchAll && !analysis) {}
+    ) : TT(tt), GameHistory(gameHistory), EngineColor(engineColor), CatchAll(catchAll && !analysis) {
+        for (std::size_t i = 0; i < gameHistory.size(); ++i) {
+            for (std::size_t j = i + 1; j < gameHistory.size(); ++j) {
+                if (gameHistory[i] == gameHistory[j]) HistoryRepeats = true;
+            }
+        }
+    }
 
     TranspositionTable& TT;
     // hashes of the game so far, for repetitions
     std::span<const uint64_t> GameHistory;
+    // some position was already seen twice, tt scores may miss a draw
+    bool HistoryRepeats{false};
     std::chrono::steady_clock::time_point Deadline;
     PieceColor EngineColor;
     bool CatchAll;
@@ -513,7 +521,7 @@ private:
 
         for (unsigned int i = 1u; i < count; ++i) sum += *entries[i];
 
-        return sum / (CorrGrain * 3);
+        return sum / (CorrGrain * 6);
     }
 
     [[nodiscard]]
@@ -986,7 +994,9 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
     if (ttHit) {
         ttMove = tte.BestMove;
 
-        const bool ttCutoffAllowed = !excluded && b.GetHalfMoveClock() < TTCutoffMaxHalfMove;
+        // near the root, search on so a repetition from the game is seen
+        const bool repetitionRisk = m_State.HistoryRepeats && ply <= 3;
+        const bool ttCutoffAllowed = !excluded && !repetitionRisk && b.GetHalfMoveClock() < TTCutoffMaxHalfMove;
         if (ttCutoffAllowed && tte.Depth >= depth) {
             const bool usable =
                 tte.NodeFlag == TranspositionTable::Flag::Exact ||
