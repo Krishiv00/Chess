@@ -197,6 +197,7 @@ namespace Chess::Tables {
         constexpr inline const int ScaleOcbRooks = 60;
         constexpr inline const int ScaleBase = 39;
         constexpr inline const int ScalePerPawn = 8;
+        constexpr inline const int ScaleLastPawnMinors = 16;
         constexpr inline const int Tempo = 34;
 
         // how much a piece counts towards the game phase, indexed by piece type

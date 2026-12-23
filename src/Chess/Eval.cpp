@@ -822,6 +822,17 @@ int Eval::Evaluate(const Board& b, PawnTable& pawnTable, float endgameWeight) no
             // fewer pawns = harder to convert, while lead < rook
             if (npmDiff < 400) scale = std::min(scale, ScaleBase + ScalePerPawn * strongPawns);
 
+            // a minor each and one pawn left: the defender can usually give its piece for it
+            const uint64_t strongMinors = pm[strong * 6 + 1] | pm[strong * 6 + 2];
+            const uint64_t weakMinors = pm[weak * 6 + 1] | pm[weak * 6 + 2];
+
+            if (
+                strongPawns == 1 && NumBitsOn(strongMinors) == 1 && NumBitsOn(weakMinors) == 1 &&
+                !(pm[3] | pm[9] | pm[4] | pm[10])
+            ) {
+                scale = std::min(scale, ScaleLastPawnMinors);
+            }
+
             // wrong bishop + rook pawns vs bare king in the corner = draw
             const uint64_t strongPawnMask = pm[strong * 6];
             const uint64_t sb = pm[strong * 6 + 1];
