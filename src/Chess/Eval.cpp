@@ -741,6 +741,109 @@ static Score EvalPieces(
 }
 
 [[nodiscard]]
+static Score PositionalTerms(const uint64_t* pm, int c) noexcept {
+    const int them = c ^ 1;
+    const uint64_t pawns = pm[c * 6], enemyPawns = pm[them * 6];
+    const uint64_t rooks = pm[c * 6 + 3], enemyRooks = pm[them * 6 + 3];
+    const uint64_t queens = pm[c * 6 + 4];
+    const int king = MaskToIndex(pm[c * 6 + 5]);
+
+    const auto relRank = [c](int sq) { return c == 0 ? 7 - sq / 8 : sq / 8; };
+    const auto ahead = [c](int sq) {
+        const int row = sq / 8;
+        const uint64_t rows = c == 0 ? (1ull << (row * 8)) - 1ull : (row == 7 ? 0ull : ~0ull << ((row + 1) * 8));
+
+        return rows;
+    };
+
+    Score score{0, 0};
+    unsigned int files = 0u;
+
+    for (uint64_t m = pawns; m; m &= m - 1) {
+        const int sq = MaskToIndex(m);
+        const int file = sq % 8;
+        const int rank = relRank(sq);
+        const uint64_t fileMask = FileA << file;
+        const uint64_t adjacent = (file > 0 ? FileA << (file - 1) : 0ull) | (file < 7 ? FileA << (file + 1) : 0ull);
+
+        files |= 1u << file;
+
+        const int stop = c == 0 ? sq - 8 : sq + 8;
+        if ((rank == 4 || rank == 5) && (enemyPawns & (1ull << stop))) score += BlockedPawnAdvanced[rank - 4];
+
+        if (rank < 3 || (enemyPawns & ahead(sq) & (fileMask | adjacent))) continue;
+
+        const uint64_t front = fileMask & ahead(sq);
+        const uint64_t behind = fileMask & ~front & ~(1ull << sq);
+
+        if (enemyRooks & behind) score += EnemyRookBehindPasser;
+
+        if (rank >= 4 && (rooks & front)) {
+            score += RookAheadOfPasser[rank - 4];
+
+            if (rank == 6 && (file == 0 || file == 7) && (rooks & (1ull << stop))) score += RookTrapsRookPawn;
+        }
+    }
+
+    for (uint64_t m = rooks; m; m &= m - 1) {
+        if (relRank(MaskToIndex(m)) == 6) score += RookOnSeventh;
+    }
+
+    if (rooks & (rooks - 1)) {
+        const int a = MaskToIndex(rooks), b = MaskToIndex(rooks & (rooks - 1));
+        const uint64_t occupied = pawns | enemyPawns;
+        const int step = a / 8 == b / 8 ? 1 : (a % 8 == b % 8 ? 8 : 0);
+
+        bool clear = step != 0;
+        for (int s = a + step; clear && s < b; s += step) clear = !(occupied & (1ull << s));
+
+        if (clear) score += ConnectedRooks;
+    }
+
+    score += PawnIsland * NumBitsOn(static_cast<uint64_t>(files & ~(files << 1)));
+
+    // central squares behind the front that enemy pawns don't cover
+    const uint64_t centre = (FileA << 2) | (FileA << 3) | (FileA << 4) | (FileA << 5);
+    const uint64_t zone = centre & (c == 0 ? 0x00FFFFFF00000000ull : 0x00000000FFFFFF00ull);
+    const uint64_t covered = c == 0
+        ? ((enemyPawns & ~FileA) << 7) | ((enemyPawns & ~FileH) << 9)
+        : ((enemyPawns & ~FileA) >> 9) | ((enemyPawns & ~FileH) >> 7);
+
+    if (pm[them * 6 + 4]) score += Space * NumBitsOn(zone & ~pawns & ~covered);
+
+    const int kingFile = king % 8;
+    const int centreFile = std::clamp(kingFile, 1, 6);
+
+    for (int file = centreFile - 1; file <= centreFile + 1; ++file) {
+        for (uint64_t m = enemyPawns & (FileA << file); m; m &= m - 1) {
+            const int sq = MaskToIndex(m);
+            const int rank = relRank(sq);
+
+            if (rank > 5 || rank <= relRank(king)) continue;
+
+            const int down = c == 0 ? sq + 8 : sq - 8;
+            const int index = std::max(rank - 1, 0);
+
+            if (index < 5) score += (pawns & (1ull << down)) ? BlockedStorm[index] : PawnStorm[index];
+        }
+    }
+
+    const uint64_t flank = kingFile < 4
+        ? FileA | (FileA << 1) | (FileA << 2) | (FileA << 3)
+        : FileH | (FileH >> 1) | (FileH >> 2) | (FileH >> 3);
+
+    if (!((pawns | enemyPawns) & flank)) score += PawnlessFlank;
+
+    for (uint64_t m = queens; m; m &= m - 1) {
+        if (relRank(MaskToIndex(m)) >= 4) score += QueenInfiltration;
+    }
+
+    const uint64_t bishops = pm[c * 6 + 1];
+    if ((bishops & LightSquaresMask) && (bishops & ~LightSquaresMask)) score += BishopPairPawns * NumBitsOn(pawns | enemyPawns);
+
+    return score;
+}
+
 static Eval::PawnTable::Entry GetPawnData(const Board& board, Eval::PawnTable& pawnTable) noexcept {
     if (const auto* cached = pawnTable.Probe(board.GetPawnAndKingHash())) {
         return *cached;
@@ -784,6 +887,13 @@ int Eval::Evaluate(const Board& b, PawnTable& pawnTable, float endgameWeight) no
             if (c == 0) total += adj;
             else total -= adj;
         }
+    }
+
+    for (int c = 0; c < 2; ++c) {
+        const Score terms = PositionalTerms(pm, c);
+
+        if (c == 0) total += terms;
+        else total -= terms;
     }
 
     // endgame scaling: some material leads don't win, only the eg part is scaled

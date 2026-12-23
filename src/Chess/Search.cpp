@@ -262,6 +262,9 @@ struct ThreadData {
     // big tables
     int32_t HistoryTable[2 * Ranks * Files * Ranks * Files]{};
     int16_t PawnCorr[2][CorrSize]{};
+    int16_t NonPawnCorr[2][2][CorrSize]{};
+    int16_t MinorCorr[2][CorrSize]{};
+    int16_t ContCorr[ContKeys][ContKeys]{};
 
     ThreadData() {
         resetStacks();
@@ -279,6 +282,9 @@ struct ThreadData {
         std::memset(HistoryTable, 0, sizeof(HistoryTable));
         std::memset(ContHist.get(), 0, sizeof(int16_t) * static_cast<std::size_t>(ContKeys) * ContKeys);
         std::memset(PawnCorr, 0, sizeof(PawnCorr));
+        std::memset(NonPawnCorr, 0, sizeof(NonPawnCorr));
+        std::memset(MinorCorr, 0, sizeof(MinorCorr));
+        std::memset(ContCorr, 0, sizeof(ContCorr));
     }
 
     // history fades with every search
@@ -459,6 +465,55 @@ private:
 
         int16_t& h = m_Data.ContHist[static_cast<std::size_t>(prevKey) * ContKeys + key];
         h = static_cast<int16_t>(h + bonus - h * std::abs(bonus) / MaxHistory);
+    }
+
+    [[nodiscard]]
+    static inline unsigned int materialKey(uint64_t a, uint64_t b, uint64_t c) noexcept {
+        const uint64_t mix = a * 0x9E3779B97F4A7C15ull ^ b * 0xC2B2AE3D27D4EB4Full ^ c * 0x165667B19E3779F9ull;
+
+        return static_cast<unsigned int>((mix ^ (mix >> 29)) >> 32) & (CorrSize - 1);
+    }
+
+    // every correction table that applies to this node
+    inline unsigned int correctionEntries(const Board& b, int ply, int16_t** out) const noexcept {
+        const int side = static_cast<int>(b.GetSideToMove());
+        unsigned int count = 0u;
+
+        out[count++] = &m_Data.PawnCorr[side][b.GetPawnAndKingHash() & (CorrSize - 1)];
+
+        for (int c = 0; c < 2; ++c) {
+            const int off = c * 6;
+            const unsigned int key = materialKey(
+                b.GetPieceMask(off + 1) | b.GetPieceMask(off + 2),
+                b.GetPieceMask(off + 3) | (b.GetPieceMask(off + 5) << 1),
+                b.GetPieceMask(off + 4) ^ b.GetPieceMask(off + 2)
+            );
+
+            out[count++] = &m_Data.NonPawnCorr[side][c][key];
+        }
+
+        out[count++] = &m_Data.MinorCorr[side][materialKey(
+            b.GetPieceMask(1) | b.GetPieceMask(2), b.GetPieceMask(7) | b.GetPieceMask(8),
+            b.GetPieceMask(5) | b.GetPieceMask(11)
+        )];
+
+        const int last = m_Data.ContKey[ply];
+        const int before = ply >= 1 ? m_Data.ContKey[ply - 1] : -1;
+
+        if (last >= 0 && before >= 0) out[count++] = &m_Data.ContCorr[last][before];
+
+        return count;
+    }
+
+    [[nodiscard]]
+    inline int correction(const Board& b, int ply) const noexcept {
+        int16_t* entries[5];
+        const unsigned int count = correctionEntries(b, ply, entries);
+        int sum = *entries[0] * 2;
+
+        for (unsigned int i = 1u; i < count; ++i) sum += *entries[i];
+
+        return sum / (CorrGrain * 3);
     }
 
     [[nodiscard]]
@@ -736,8 +791,12 @@ int Worker::quiescence(const Board& b, int alpha, int beta, int ply) {
 
     Move ttMove;
     int ttEval = NoEval;
+    int ttBound = NoEval;
+    TranspositionTable::Flag ttBoundFlag{};
 
     if (TranspositionTable::Entry tte; m_State.TT.Peek(b.GetHash(), tte)) {
+        ttBound = tte.Score;
+        ttBoundFlag = tte.NodeFlag;
         ttMove = tte.BestMove;
         ttEval = tte.Eval;
 
@@ -767,7 +826,14 @@ int Worker::quiescence(const Board& b, int alpha, int beta, int ply) {
     if (!inCheck) {
         standPat = ttEval != NoEval ? ttEval : Eval::Evaluate(b, m_Data.PawnTT);
         rawStandPat = standPat;
-        standPat += m_Data.PawnCorr[static_cast<int>(b.GetSideToMove())][b.GetPawnAndKingHash() & (CorrSize - 1)] / CorrGrain;
+        standPat += correction(b, ply);
+
+        // a stored search result is a better bound than the static eval
+        if (ttBound != NoEval && std::abs(ttBound) < MateThreshold) {
+            if (ttBoundFlag == TranspositionTable::Flag::LowerBound ? ttBound > standPat : ttBound < standPat) {
+                standPat = ttBound;
+            }
+        }
 
         if (standPat >= beta) return standPat;
         if (standPat > alpha) alpha = standPat;
@@ -943,7 +1009,7 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
     const float ease = m_Desperation;
 
     const int rawEval = inCheck ? NoEval : (ttHit && tte.Eval != NoEval ? tte.Eval : Eval::Evaluate(b, td.PawnTT, endgameWeight));
-    const int staticEval = inCheck ? NoEval : rawEval + td.PawnCorr[static_cast<int>(sideToMove)][b.GetPawnAndKingHash() & (CorrSize - 1)] / CorrGrain;
+    const int staticEval = inCheck ? NoEval : rawEval + correction(b, ply);
     td.StaticEval[ply] = staticEval;
 
     // tt score beats static eval as a guess when its bound agrees
@@ -991,6 +1057,17 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
     }
 
     // null move pruning
+    // razoring: far below alpha, only tactics can help
+    if (
+        !pvNode && !inCheck && !excluded &&
+        depth <= RazorMaxDepth &&
+        std::abs(alpha) < MateThreshold &&
+        pruneEval + RazorPerDepth * depth <= alpha
+    ) {
+        const int score = quiescence(b, alpha, alpha + 1, ply);
+        if (score <= alpha) return score;
+    }
+
     const int myOff = sideToMove == PieceColor::Black ? 6 : 0;
 
     if (
@@ -1223,6 +1300,8 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
             }
 
             // futility: static eval far below alpha, a quiet move cant recover
+            if (!pvNode && isQuiet && depth <= HistoryPruneMaxDepth && histScore < -HistoryPrunePerDepth * depth) continue;
+
             if (isPrunable && depth <= FutilityMaxDepth) {
                 const int margin = static_cast<int>((FutilityBase + FutilityPerDepth * depth) * (1.f + ease * EaseMarginScale));
 
@@ -1249,7 +1328,7 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
         td.ContKey[ply + 1] = contKey;
 
         int extension = 0;
-        if (ext < MaxExt) extension += HasFlag(move.Flag, MoveFlag::Check);
+        if (ext < MaxExt && HasFlag(move.Flag, MoveFlag::Check)) extension += see(b, move) >= 0;
         if (move == ttMove) extension += singularExtension;
         extension = std::min(extension, MaxExtensionPerMove);
 
@@ -1291,6 +1370,20 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
 
                     // re-search at full depth only if the reduced search surprised us
                     searchFull = score > alpha && reducedDepth < nextDepth;
+
+                    // how far it beat alpha decides how deep the re-search goes
+                    if (searchFull) {
+                        const int deeper = score > bestScore + LmrDeeperMargin;
+                        const int shallower = score < bestScore + LmrShallowerMargin;
+                        const int researchDepth = nextDepth + deeper - shallower;
+
+                        searchFull = false;
+
+                        if (researchDepth > reducedDepth) {
+                            score = -negamax(copy, researchDepth, -alpha - 1, -alpha, ply + 1, newExt, !cutNode);
+                            if (m_State.IsCancelled()) return CancelScore;
+                        }
+                    }
                 } else {
                     score = alpha + 1; // forces the scout below
                 }
@@ -1372,11 +1465,15 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
         !(flag == TranspositionTable::Flag::LowerBound && bestScore <= staticEval) &&
         !(flag == TranspositionTable::Flag::UpperBound && bestScore >= staticEval)
     ) {
-        int16_t& entry = td.PawnCorr[static_cast<int>(sideToMove)][b.GetPawnAndKingHash() & (CorrSize - 1)];
         const int target = std::clamp((bestScore - rawEval) * CorrGrain, -CorrMax, CorrMax);
         const int weight = std::min(depth + 1, 16);
 
-        entry = static_cast<int16_t>((entry * (256 - weight) + target * weight) / 256);
+        int16_t* entries[5];
+        const unsigned int count = correctionEntries(b, ply, entries);
+
+        for (unsigned int i = 0u; i < count; ++i) {
+            *entries[i] = static_cast<int16_t>((*entries[i] * (256 - weight) + target * weight) / 256);
+        }
     }
 
     if (!excluded) {
