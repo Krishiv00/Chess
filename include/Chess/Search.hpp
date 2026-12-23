@@ -46,7 +46,6 @@ namespace Chess {
         Engine(const Engine&) = delete;
         Engine& operator=(const Engine&) = delete;
 
-        void SetContempt(int contempt);
         void SetThreads(unsigned int threads);
         void SetHashSize(unsigned int sizeMb);
 
@@ -62,7 +61,6 @@ namespace Chess {
         void Prepare();
 
         [[nodiscard]]
-        int GetContempt() const noexcept;
 
         [[nodiscard]]
         unsigned int GetThreads() const noexcept;

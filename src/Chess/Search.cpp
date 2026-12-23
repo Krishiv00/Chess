@@ -303,18 +303,15 @@ struct ThreadData {
 struct SearchState {
     SearchState(
         TranspositionTable& tt, std::span<const uint64_t> gameHistory,
-        PieceColor rootSide, PieceColor engineColor, bool catchAll, int contempt, bool analysis
-    ) : TT(tt), GameHistory(gameHistory), Contempt(contempt), RootSide(rootSide), EngineColor(engineColor), CatchAll(catchAll && !analysis), Analysis(analysis) {}
+        PieceColor engineColor, bool catchAll, bool analysis
+    ) : TT(tt), GameHistory(gameHistory), EngineColor(engineColor), CatchAll(catchAll && !analysis) {}
 
     TranspositionTable& TT;
     // hashes of the game so far, for repetitions
     std::span<const uint64_t> GameHistory;
     std::chrono::steady_clock::time_point Deadline;
-    int Contempt;
-    PieceColor RootSide;
     PieceColor EngineColor;
     bool CatchAll;
-    bool Analysis;
     bool HasDeadline{false};
     std::atomic<bool> Cancelled{false};
 
@@ -516,18 +513,6 @@ private:
         }
 
         return false;
-    }
-
-    [[nodiscard]]
-    int drawScore(const Board& b) const {
-        if (m_State.Analysis) return 0;
-
-        const bool engineToMove = b.GetSideToMove() == m_State.RootSide;
-        const int stmEval = Eval::Evaluate(b, m_Data.PawnTT);
-        const int engineEval = engineToMove ? stmEval : -stmEval;
-        const int drawForEngine = -std::clamp(m_State.Contempt + engineEval / ContemptEvalDiv, -ContemptMax, ContemptMax);
-
-        return engineToMove ? drawForEngine : -drawForEngine;
     }
 
 #pragma region Move Ranking
@@ -905,16 +890,14 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
             // mate on the 50 move limit move still counts
             const bool mated = fifty && b.IsUnderCheck() && !b.HasAnyLegalMoves();
 
-            if (!mated) return drawScore(b);
+            if (!mated) return DrawScore;
         }
     }
 
     // can repeat next move so at least a draw
     if (b.GetHalfMoveClock() >= 3 && upcomingRepetition(b, ply)) {
-        const int drawValue = drawScore(b);
-
-        if (alpha < drawValue) {
-            alpha = drawValue;
+        if (alpha < DrawScore) {
+            alpha = DrawScore;
             if (alpha >= beta) return alpha;
         }
     }
@@ -1191,7 +1174,7 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
             return ply - Inf;
         }
 
-        return drawScore(b); // stalemate
+        return DrawScore; // stalemate
     }
 
     int bestScore = -Inf;
@@ -1677,7 +1660,6 @@ int Worker::DeepenUntilCancelled(const Board& root) {
 
 struct Engine::Impl {
     // settings, any thread can change them, a search reads them at start
-    std::atomic<int> Contempt{DefaultContempt};
     std::atomic<unsigned int> Threads{1u};
     std::atomic<unsigned int> HashSizeMb;
     std::atomic<bool> CatchAll{false};
@@ -1696,6 +1678,7 @@ struct Engine::Impl {
     std::mutex SearchMutex;
     TranspositionTable TT;
     std::unique_ptr<ThreadData> MainData = std::make_unique<ThreadData>();
+    std::vector<std::unique_ptr<ThreadData>> HelperData;
     unsigned int AppliedHashMb;
 
     explicit Impl(unsigned int hashSizeMb) : HashSizeMb(hashSizeMb), AppliedHashMb(hashSizeMb) {
@@ -1714,6 +1697,7 @@ struct Engine::Impl {
         if (wanted != AppliedHashMb) {
             TT.SetSize(wanted);
             MainData->PawnTT.SetSize(PawnTableSize(wanted));
+            HelperData.clear();
 
             AppliedHashMb = wanted;
             ClearRequested = false;
@@ -1728,14 +1712,14 @@ struct Engine::Impl {
             TT.Clear();
             MainData->PawnTT.Clear();
             MainData->Forget();
+            HelperData.clear();
         }
     }
 
     [[nodiscard]]
     SearchState makeState(const Game& game, bool analysis = false) {
         return SearchState(
-            TT, game.GetHistory(), game.GetBoard().GetSideToMove(),
-            EngineColor.load(), CatchAll.load(), Contempt.load(), analysis
+            TT, game.GetHistory(), EngineColor.load(), CatchAll.load(), analysis
         );
     }
 
@@ -1762,20 +1746,25 @@ class HelperPool {
 private:
     SearchState& m_State;
 
-    std::vector<std::unique_ptr<ThreadData>> m_Data;
     std::vector<std::unique_ptr<Worker>> m_Workers;
     std::vector<std::thread> m_Threads;
 
 public:
-    HelperPool(SearchState& state, const Board& root, unsigned int threads, unsigned int pawnTableMb) : m_State(state) {
+    HelperPool(
+        SearchState& state, const Board& root, std::vector<std::unique_ptr<ThreadData>>& data,
+        unsigned int threads, unsigned int pawnTableMb
+    ) : m_State(state) {
         const unsigned int count = std::clamp(threads, 1u, 128u) - 1u;
 
-        for (unsigned int i = 0u; i < count; ++i) {
-            m_Data.push_back(std::make_unique<ThreadData>());
-            m_Data.back()->PawnTT.SetSize(pawnTableMb);
-            m_Data.back()->PositionHistory[0] = root.GetHash();
+        while (data.size() < count) {
+            data.push_back(std::make_unique<ThreadData>());
+            data.back()->PawnTT.SetSize(pawnTableMb);
+        }
 
-            m_Workers.push_back(std::make_unique<Worker>(state, *m_Data.back(), false));
+        for (unsigned int i = 0u; i < count; ++i) {
+            data[i]->BeginSearch(root.GetHash());
+
+            m_Workers.push_back(std::make_unique<Worker>(state, *data[i], false));
         }
 
         for (unsigned int i = 0u; i < count; ++i) {
@@ -1912,7 +1901,7 @@ Move Engine::Impl::search(const Game& game, bool timed, int limit, bool useOpeni
     Move bestMove = rootMoves[0];
     int bestScore = -Inf;
 
-    HelperPool helpers(state, root, Threads.load(), MainData->PawnTT.GetSize());
+    HelperPool helpers(state, root, HelperData, Threads.load(), MainData->PawnTT.GetSize());
     helperPool = &helpers;
 
     // infinite search ends only when told
@@ -1971,10 +1960,6 @@ Engine::Engine(unsigned int hashSizeMb) : m_Impl(std::make_unique<Impl>(hashSize
 
 Engine::~Engine() = default;
 
-void Engine::SetContempt(int contempt) {
-    m_Impl->Contempt = contempt;
-}
-
 void Engine::SetThreads(unsigned int threads) {
     m_Impl->Threads = std::clamp(threads, 1u, 128u);
 }
@@ -2011,10 +1996,6 @@ void Engine::Prepare() {
     std::unique_lock lock(m_Impl->SearchMutex, std::try_to_lock);
 
     if (lock.owns_lock()) m_Impl->applyPendingChanges();
-}
-
-int Engine::GetContempt() const noexcept {
-    return m_Impl->Contempt;
 }
 
 unsigned int Engine::GetThreads() const noexcept {

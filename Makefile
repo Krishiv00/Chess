@@ -21,6 +21,8 @@ SFML_LIB := C:/SFML/lib
 
 CXX := g++
 STD := -std=c++23
+ARCH := -march=x86-64-v3
+LTO := -flto=auto
 
 JOBS := $(if $(NUMBER_OF_PROCESSORS),$(NUMBER_OF_PROCESSORS),4)
 MAKEFLAGS += -j$(JOBS)
@@ -44,13 +46,13 @@ GUI_INC := -I$(INCLUDE_DIR) -I$(INCLUDE_DIR)/Chess -I$(INCLUDE_DIR)/GUI -I$(SFML
 ENGINE_INC := -I$(INCLUDE_DIR) -I$(INCLUDE_DIR)/Chess
 
 UCI_DEV_FLAGS := $(STD) $(UCI_INC) -fno-exceptions -Os -pipe -MMD -MP
-UCI_REL_FLAGS := $(STD) $(UCI_INC) -fno-exceptions -O3 -DNDEBUG -ffunction-sections -fdata-sections
+UCI_REL_FLAGS := $(STD) $(UCI_INC) $(ARCH) $(LTO) -fno-exceptions -O3 -DNDEBUG -ffunction-sections -fdata-sections
 
 GUI_DEV_FLAGS := $(STD) $(GUI_INC) -fno-exceptions -Os -pipe -MMD -MP -DSFML_DYNAMIC
-GUI_REL_FLAGS := $(STD) $(GUI_INC) -fno-exceptions -O3 -DNDEBUG -DSFML_STATIC -ffunction-sections -fdata-sections -fmerge-all-constants
+GUI_REL_FLAGS := $(STD) $(GUI_INC) $(ARCH) $(LTO) -fno-exceptions -O3 -DNDEBUG -DSFML_STATIC -ffunction-sections -fdata-sections -fmerge-all-constants
 
 ENGINE_DEV_FLAGS := $(STD) $(ENGINE_INC) -fno-exceptions -O3 -march=native -Wa,-muse-unaligned-vector-move -ffp-contract=off -DNDEBUG -pipe -MMD -MP
-ENGINE_REL_FLAGS := $(STD) $(ENGINE_INC) -fno-exceptions -O3 -march=x86-64-v2 -ffp-contract=off -DNDEBUG -ffunction-sections -fdata-sections
+ENGINE_REL_FLAGS := $(STD) $(ENGINE_INC) -fno-exceptions -O3 $(ARCH) $(LTO) -ffp-contract=off -DNDEBUG -ffunction-sections -fdata-sections
 
 GUI_DEV_LIBS := -L$(SFML_LIB) -lsfml-graphics -lsfml-window -lsfml-audio -lsfml-network -lsfml-system
 GUI_REL_LIBS := -L$(SFML_LIB) -lsfml-graphics-s -lsfml-window-s -lsfml-audio-s -lsfml-network-s -lsfml-system-s -lfreetype -lharfbuzz -lmbedtls -lmbedx509 -lmbedcrypto -lopengl32 -lgdi32 -lwinmm -lws2_32 -ldnsapi -lflac -lvorbisenc -lvorbisfile -lvorbis -logg -lpthread -lbcrypt -lcrypt32
@@ -72,7 +74,7 @@ $(GUI_EXE): $(GUI_DEV_OBJ) $(RES_OBJ)
 
 $(GUI_DIST)/$(GUI_REL_EXE): $(GUI_REL_OBJ) $(RES_OBJ) copy-assets
 	@echo Linking $@
-	@$(CXX) -static -s -mwindows -Wl,--gc-sections -L$(SFML_LIB) $(GUI_REL_OBJ) $(RES_OBJ) -o $@ $(GUI_REL_LIBS)
+	@$(CXX) $(LTO) -static -s -mwindows -Wl,--gc-sections -L$(SFML_LIB) $(GUI_REL_OBJ) $(RES_OBJ) -o $@ $(GUI_REL_LIBS)
 
 uci: $(UCI_EXE)
 release-uci: $(UCI_DIST)/$(UCI_REL_EXE)
@@ -84,7 +86,7 @@ $(UCI_EXE): $(UCI_DEV_OBJ)
 $(UCI_DIST)/$(UCI_REL_EXE): $(UCI_REL_OBJ)
 	@echo Linking $@
 	@if not exist "$(UCI_DIST)" mkdir "$(UCI_DIST)"
-	@$(CXX) -static -s -Wl,--gc-sections $(UCI_REL_OBJ) -o $@
+	@$(CXX) $(LTO) -static -s -Wl,--gc-sections $(UCI_REL_OBJ) -o $@
 
 $(BUILD_DIR)/dev/GUI/%.o: $(SRC_DIR)/GUI/%.cpp Makefile
 	@echo Compiling $<

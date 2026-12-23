@@ -63,7 +63,7 @@ void UciHandler::command_uci() const {
         << "id author Krishiv" << std::endl
         // options
         << "option name Move Overhead type spin default " << m_Engine.GetMoveOverhead() << " min 0 max 500" << std::endl
-        << "option name Threads type spin default " << m_Engine.GetThreads() << " min 1 max 4" << std::endl
+        << "option name Threads type spin default " << m_Engine.GetThreads() << " min 1 max 128" << std::endl
         << "option name Hash type spin default " << m_Engine.GetHashSize() << " min 1 max 1024" << std::endl
         << "option name SyzygyPath type string default <empty>" << std::endl
         << "option name UCI_ShowWDL type check default false" << std::endl
@@ -242,10 +242,6 @@ void UciHandler::command_setoption(const std::string& command) {
 
     else if (name == "Move Overhead") {
         m_Engine.SetMoveOverhead(Utils::ParseInt(value, Chess::DefaultMoveOverhead));
-    }
-
-    else if (name == "Contempt") {
-        m_Engine.SetContempt(Utils::ParseInt(value, m_Engine.GetContempt()));
     }
 
     else if (name == "Minimum Thinking Time") {
