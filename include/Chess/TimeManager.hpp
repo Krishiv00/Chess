@@ -1,12 +1,15 @@
 #pragma once
 
 #include <cstdint>
+#include <deque>
+#include <optional>
 
 #include "Chess/Board.hpp"
 
 namespace Chess {
     constexpr inline const int DefaultMoveOverhead = 10; // ms
     constexpr inline const int DefaultMinimumThinkingTime = 30; // ms
+    constexpr inline const int DefaultMaxPonderTime = 60'000; // ms
 
     struct TimeControl {
         int Wtime{-1};
@@ -15,6 +18,9 @@ namespace Chess {
         int Binc{0};
         int Movestogo{0};
         int Movetime{-1};
+
+        // not part of uci, filled by ClockTracker
+        int Lag{0}; // ms our clock loses per move outside the search
     };
 
     struct TimeSettings {
@@ -25,6 +31,22 @@ namespace Chess {
     struct TimeBudget {
         int Soft;
         int Hard;
+        int Extra{0};
+        // a game on the clock
+        bool Clock{false};
+    };
+
+    // what makes the current best move an easy or a hard choice
+    struct MoveTraits {
+        int LegalMoves{0};
+        bool Recapture{false};
+        bool OnlyRecapture{false};
+        bool Sacrifice{false};
+        bool OnlyGoodMove{false};
+        // the move simply wins a piece or more
+        bool WinsMaterial{false};
+        // past the opening, where a level score can mean a clock race
+        bool LateGame{false};
     };
 
     struct IterationResult {
@@ -35,25 +57,87 @@ namespace Chess {
         float RootEffort;
 
         Move BestMove;
+        MoveTraits Traits{};
     };
 
     class SoftLimit {
     private:
-        int m_SoftMs;
-
         bool m_HasPrevious{false};
         Move m_PreviousMove{};
-        int m_PreviousScore{0};
         int m_StableIterations{0};
+        int m_Depth{0};
 
         int64_t m_LastElapsedMs{0};
         int64_t m_LastIterationMs{0};
 
-    public:
-        explicit SoftLimit(int softMs) noexcept : m_SoftMs(softMs) {}
+        float m_Scale{1.f};
+        float m_NextIterationMs{0.f};
+
+        float m_Changes{0.f};
+        float m_ScoreAverage{0.f};
+        float m_Need{0.f};
+
+        std::optional<int> m_LastMoveScore;
+        bool m_Flat{false};
+        // obvious or already won, not worth finishing a long iteration for
+        bool m_Easy{false};
 
         [[nodiscard]]
-        bool ShouldStop(const IterationResult& result) noexcept;
+        float target(const TimeBudget& budget) const noexcept;
+
+    public:
+        inline void SetLastMoveScore(std::optional<int> score) noexcept {
+            m_LastMoveScore = score;
+        }
+
+        // iterations in a row with the same best move
+        [[nodiscard]]
+        inline int StableIterations() const noexcept {
+            return m_StableIterations;
+        }
+
+        // drawn looking: move fast and let the clock decide
+        [[nodiscard]]
+        inline bool Flat() const noexcept {
+            return m_Flat;
+        }
+
+        // the latest a running iteration may go on, never past budget.Hard
+        [[nodiscard]]
+        int Limit(const TimeBudget& budget) const noexcept;
+
+        // call after every finished iteration
+        void Observe(const IterationResult& result) noexcept;
+
+        // don't start another iteration
+        [[nodiscard]]
+        bool ShouldStop(const TimeBudget& budget) const noexcept;
+
+        // target already passed, abandon even a running iteration
+        [[nodiscard]]
+        bool Expired(const TimeBudget& budget, int64_t elapsedMs) const noexcept;
+    };
+
+    // learns lag from the clocks of successive moves
+    class ClockTracker {
+    private:
+        // latest lag samples
+        std::deque<int> m_Samples;
+        int m_LastMove{-1};
+        int m_LastClock{0};
+        int m_LastThinkMs{-1};
+        int m_Lag{0};
+
+    public:
+        void Reset() noexcept;
+
+        // call once per own turn, fills Lag
+        void Observe(const Board& board, TimeControl& timeControl);
+
+        // time from receiving the clock to sending the move
+        inline void Moved(int thinkMs) noexcept {
+            m_LastThinkMs = thinkMs;
+        }
     };
 
     namespace TimeManager {

@@ -7,14 +7,37 @@ EngineRunner::~EngineRunner() {
 }
 
 void EngineRunner::stopAll() {
+    m_Ponder.reset();
+
     if (!m_Thread.joinable()) return;
 
     m_Thread.request_stop();
     m_Thread.join();
 }
 
+bool EngineRunner::adoptPonder(const Chess::Game& game, const SearchLimit& limit) {
+    if (!m_Ponder || !m_PonderGame.Matches(game)) return false;
+
+    // settings changed since: that search would end on the wrong terms
+    if (limit.ByDepth != m_PonderLimit.ByDepth || limit.UseBook != m_PonderLimit.UseBook) return false;
+    if (limit.ByDepth && limit.Depth != m_PonderLimit.Depth) return false;
+
+    // published before the hit, the search thread reads it once released
+    m_Thinking = true;
+
+    if (limit.ByDepth) m_Engine.PonderHitByDepth(*m_Ponder);
+    else m_Engine.PonderHitByBaseTime(*m_Ponder, game, limit.TimeMs);
+
+    m_Ponder.reset();
+
+    return true;
+}
+
 void EngineRunner::Search(const Chess::Game& game, const SearchLimit& limit, bool suggestion) {
     if (m_Thinking) return;
+
+    // a suggestion is marked, not played, so it never takes over a ponder
+    if (!suggestion && adoptPonder(game, limit)) return;
 
     stopAll();
 
@@ -32,21 +55,36 @@ void EngineRunner::Search(const Chess::Game& game, const SearchLimit& limit, boo
     });
 }
 
-void EngineRunner::Ponder(Chess::Game game) {
+void EngineRunner::Ponder(Chess::Game game, const SearchLimit& limit) {
     if (m_Thinking) return;
 
     stopAll();
 
-    const Chess::Move reply = m_Engine.FindBestMoveByDepth(game, 1);
+    Chess::Move reply = m_Engine.PredictReply(game);
+
+    // nothing in the table (book move): a quick look finds a likely reply
+    if (!reply) reply = m_Engine.FindBestMoveByDepth(game, 6, false);
 
     if (!reply) return;
 
     game.DoMove(reply);
 
-    if (!game.GetBoard().HasAnyLegalMoves()) return;
+    if (game.GetOutcome() != Chess::Outcome::Ongoing) return;
 
-    m_Thread = std::jthread([this, game = std::move(game)](std::stop_token stop) {
-        (void)m_Engine.FindBestMoveByFixedTime(game, std::numeric_limits<int>::max(), false, stop);
+    m_Ponder = std::make_shared<Chess::PonderControl>();
+    m_PonderGame = game;
+    m_PonderLimit = limit;
+
+    m_Thread = std::jthread([this, game = std::move(game), control = m_Ponder, limit](std::stop_token stop) {
+        const Chess::Move best = m_Engine.Ponder(game, *control, limit.UseBook, stop, limit.ByDepth ? limit.Depth : 0);
+
+        std::lock_guard lock(m_Mutex);
+
+        // stopped before the position happened
+        if (!m_Thinking) return;
+
+        m_Thinking = false;
+        m_Result = Result{best, false};
     });
 }
 
@@ -75,4 +113,52 @@ std::optional<EngineRunner::Result> EngineRunner::Take() {
     result.swap(m_Result);
 
     return result;
+}
+
+AnalysisRunner::AnalysisRunner() {
+    // runs on the search thread, m_Side only changes while that thread is down
+    m_Engine.SetInfoCallback([this](const Chess::SearchInfo& info) {
+        std::lock_guard lock(m_Mutex);
+        m_Latest = Reading{Chess::Engine::ToEvaluation(info, m_Side), info.Depth, false};
+    });
+}
+
+void AnalysisRunner::Analyse(const Chess::Game& game) {
+    if (m_Game && m_Game->Matches(game)) return;
+
+    Stop();
+
+    m_Game = game;
+    m_Side = game.GetBoard().GetSideToMove();
+
+    m_Thread = std::jthread([this, game](std::stop_token stop) {
+        (void)m_Engine.FindBestMoveByDepth(game, MaxDepth, false, stop);
+
+        std::lock_guard lock(m_Mutex);
+
+        // ended on its own: depth reached, mate or only one move
+        if (m_Latest && !stop.stop_requested()) m_Latest->Done = true;
+    });
+}
+
+void AnalysisRunner::Stop() {
+    if (m_Thread.joinable()) {
+        m_Thread.request_stop();
+        m_Thread.join();
+    }
+
+    m_Game.reset();
+
+    std::lock_guard lock(m_Mutex);
+    m_Latest.reset();
+}
+
+void AnalysisRunner::NewGame() {
+    Stop();
+    m_Engine.NewGame();
+}
+
+std::optional<AnalysisRunner::Reading> AnalysisRunner::Latest() const {
+    std::lock_guard lock(m_Mutex);
+    return m_Latest;
 }

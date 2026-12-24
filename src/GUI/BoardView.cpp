@@ -174,6 +174,7 @@ void BoardView::NewGame() {
     m_TargetFill.Stop();
     m_IllegalFlash.Stop();
     m_Ghosts.clear();
+    m_Returning.clear();
     m_KingAlert = KingAlert{};
 
     ClearAnnotations();
@@ -212,7 +213,7 @@ void BoardView::AddMarker(int idx) {
 }
 
 void BoardView::spawnCaptureGhost(Chess::Move move) {
-    const Chess::Board& board = m_Game.Board();
+    const Chess::Board& board = m_Game.ViewBoard();
 
     const uint8_t victimSquare = Chess::HasFlag(move.Flag, Chess::MoveFlag::EnPassant)
         ? static_cast<uint8_t>(Chess::To2DIndex(Chess::ToRank(move.StartingSquare), Chess::ToFile(move.TargetSquare)))
@@ -231,6 +232,17 @@ void BoardView::spawnCaptureGhost(Chess::Move move) {
 void BoardView::AnimateMove(Chess::Move move, bool animate) {
     spawnCaptureGhost(move);
 
+    // drop anything still gliding or fading onto a square this move changes
+    const auto touched = [move](int square) {
+        if (square == move.StartingSquare || square == move.TargetSquare) return true;
+        if (Chess::HasFlag(move.Flag, Chess::MoveFlag::EnPassant) && square == Chess::EnPassantVictim(move)) return true;
+
+        return Chess::IsCastle(move.Flag) && square == Chess::CastleRookMove(move).StartingSquare;
+        };
+
+    std::erase_if(m_Animations, [&](const PieceMoveAnim& anim) { return touched(anim.End); });
+    std::erase_if(m_Returning, [&](const SquareEffect& effect) { return touched(effect.Square); });
+
     if (Chess::IsPromotion(move.Flag)) m_PromotionPop.Start(move.TargetSquare);
 
     m_TargetFill.Start(move.TargetSquare);
@@ -241,11 +253,82 @@ void BoardView::AnimateMove(Chess::Move move, bool animate) {
         m_Animations.emplace_back(rook.StartingSquare, rook.TargetSquare);
     }
 
-    if (Chess::HasFlag(move.Flag, Chess::MoveFlag::Capture)) {
-        std::erase_if(m_Animations, [&](const PieceMoveAnim& anim) { return anim.End == move.TargetSquare; });
+    if (animate) m_Animations.emplace_back(move.StartingSquare, move.TargetSquare);
+}
+
+void BoardView::AnimateJump(const Chess::Board& before, bool turned) {
+    // where each old piece was on screen, in terms of the current orientation
+    const auto old = [&](int idx) {
+        return before.GetPieceAt(turned ? Chess::NullPos - 1 - idx : idx);
+        };
+
+    const Chess::Board& after = m_Game.ViewBoard();
+
+    const auto same = [](Chess::Piece a, Chess::Piece b) {
+        return a.Type == b.Type && (a.Type == Chess::PieceType::None || a.Color == b.Color);
+        };
+
+    // squares that lost a piece and squares that gained one
+    std::vector<uint8_t> left, arrived;
+
+    for (int idx = 0; idx < Chess::NullPos; ++idx) {
+        const Chess::Piece was = old(idx), now = after.GetPieceAt(idx);
+
+        if (same(was, now)) continue;
+
+        if (was.Type != Chess::PieceType::None) left.push_back(static_cast<uint8_t>(idx));
+        if (now.Type != Chess::PieceType::None) arrived.push_back(static_cast<uint8_t>(idx));
     }
 
-    if (animate) m_Animations.emplace_back(move.StartingSquare, move.TargetSquare);
+    const auto distance = [](uint8_t a, uint8_t b) {
+        const int ranks = Chess::ToRank(a) - Chess::ToRank(b), files = Chess::ToFile(a) - Chess::ToFile(b);
+        return ranks * ranks + files * files;
+        };
+
+    // closest pairs first, the second pass lets a pawn turn into its promoted piece and back
+    for (const bool promotion : {false, true}) {
+        while (true) {
+            auto bestLeft = left.end(), bestArrived = arrived.end();
+
+            for (auto from = left.begin(); from != left.end(); ++from) {
+                for (auto to = arrived.begin(); to != arrived.end(); ++to) {
+                    const Chess::Piece was = old(*from), now = after.GetPieceAt(*to);
+
+                    const bool matches = promotion
+                        ? was.Color == now.Color && (was.Type == Chess::PieceType::Pawn || now.Type == Chess::PieceType::Pawn)
+                        : same(was, now);
+
+                    if (!matches) continue;
+                    if (bestLeft != left.end() && distance(*from, *to) >= distance(*bestLeft, *bestArrived)) continue;
+
+                    bestLeft = from;
+                    bestArrived = to;
+                }
+            }
+
+            if (bestLeft == left.end()) break;
+
+            m_Animations.emplace_back(*bestLeft, *bestArrived);
+            left.erase(bestLeft);
+            arrived.erase(bestArrived);
+        }
+    }
+
+    // no origin: a captured piece coming back
+    for (const uint8_t square : arrived) {
+        SquareEffect effect;
+        effect.Start(square);
+
+        m_Returning.push_back(effect);
+    }
+
+    // no destination: captured on the way forward
+    for (const uint8_t square : left) {
+        SquareEffect effect;
+        effect.Start(square);
+
+        m_Ghosts.push_back({old(square), effect});
+    }
 }
 
 void BoardView::ShowVersus(std::string top, std::string bottom) {
@@ -275,6 +358,9 @@ void BoardView::Update(float deltaTime) {
         anim.Timer -= decrement;
         return anim.Timer <= 0.f;
     });
+
+    for (SquareEffect& effect : m_Returning) effect.Update(deltaTime, AnimationDuration);
+    std::erase_if(m_Returning, [](const SquareEffect& effect) { return !effect.Playing(); });
 
     if (m_GameOverTimer > 0.f) m_GameOverTimer += deltaTime;
 
@@ -318,7 +404,7 @@ void BoardView::updatePromotion(float deltaTime) {
 
 void BoardView::updateKingAlert(float deltaTime) {
     const uint8_t king = findCheckedKing();
-    const bool mate = king != Chess::NullPos && m_Game.Result() == GameResult::Checkmate;
+    const bool mate = king != Chess::NullPos && m_Game.ViewResult() == GameResult::Checkmate;
 
     if (king != m_KingAlert.Square || mate != m_KingAlert.Mate) m_KingAlert = KingAlert{king, mate, {}};
 
@@ -328,7 +414,7 @@ void BoardView::updateKingAlert(float deltaTime) {
 #pragma region Input
 
 bool BoardView::canGrab(int idx) const {
-    const Chess::Piece piece = m_Game.Board().GetPieceAt(idx);
+    const Chess::Piece piece = m_Game.ViewBoard().GetPieceAt(idx);
 
     return m_Interactive && piece.Type != Chess::PieceType::None && piece.Color == m_Game.SideToMove();
 }
@@ -337,7 +423,7 @@ void BoardView::select(int idx) {
     if (!canGrab(idx) || idx == m_Selected) return;
 
     m_Selected = static_cast<uint8_t>(idx);
-    m_LegalMoves = m_Game.Board().GetLegalMoves(idx);
+    m_LegalMoves = m_Game.ViewBoard().GetLegalMoves(idx);
 
     m_Hints.clear();
     std::copy_if(m_LegalMoves.begin(), m_LegalMoves.end(), std::back_inserter(m_Hints),
@@ -351,7 +437,7 @@ void BoardView::select(int idx) {
 }
 
 uint8_t BoardView::findCheckedKing() const {
-    const Chess::Board& board = m_Game.Board();
+    const Chess::Board& board = m_Game.ViewBoard();
 
     if (!board.IsUnderCheck()) return Chess::NullPos;
 
@@ -698,7 +784,7 @@ void BoardView::renderPiece(
 }
 
 void BoardView::renderDraggedPiece(sf::RenderTarget& target, sf::Vector2i mouse) const {
-    const Chess::Piece piece = m_Game.Board().GetPieceAt(m_Selected);
+    const Chess::Piece piece = m_Game.ViewBoard().GetPieceAt(m_Selected);
     const sf::Vector2f position = sf::Vector2f(mouse) - squareExtent() * 0.5f;
     const PieceTransform transform = pieceTransform(m_Selected).Then({.Angle = m_DragTilt});
 
@@ -709,7 +795,7 @@ void BoardView::renderDraggedPiece(sf::RenderTarget& target, sf::Vector2i mouse)
 }
 
 void BoardView::renderPieces(const UI::Painter& painter, bool mouseHeld) const {
-    const Chess::Board& board = m_Game.Board();
+    const Chess::Board& board = m_Game.ViewBoard();
 
     // dragged piece is drawn at the mouse
     const int dragged = mouseHeld ? m_Selected : Chess::NullPos;
@@ -726,7 +812,13 @@ void BoardView::renderPieces(const UI::Painter& painter, bool mouseHeld) const {
         // promoted piece stays behind the menu until it's gone
         if (m_PromotionPop.Square == idx && m_PromotionOpen > 0.f) continue;
 
-        appendPiece(batch, board.GetPieceAt(idx), squarePosition(idx), pieceTransform(idx));
+        PieceTransform transform = pieceTransform(idx);
+
+        for (const SquareEffect& effect : m_Returning) {
+            if (effect.Square == idx) transform.Tint.a = static_cast<uint8_t>(255.f * effect.Watch.Progress(AnimationDuration));
+        }
+
+        appendPiece(batch, board.GetPieceAt(idx), squarePosition(idx), transform);
     }
 
     for (const PieceMoveAnim& anim : m_Animations) {
@@ -829,7 +921,7 @@ void BoardView::renderHighlights(const UI::Painter& painter, sf::Vector2i mouse)
 
     renderIllegalFlash(target);
 
-    const Chess::Move last = m_Game.LastMove();
+    const Chess::Move last = m_Game.ViewLastMove();
 
     if (last) {
         highlightSquare(target, last.StartingSquare, m_Theme->GetLastMoveHighlight());
@@ -848,7 +940,7 @@ void BoardView::renderHighlights(const UI::Painter& painter, sf::Vector2i mouse)
     renderKingAlert(target);
 
     if (hasSelection()) {
-        if (m_Theme->DrawSelectedPieceGhost()) renderPiece(target, m_Game.Board().GetPieceAt(m_Selected), squarePosition(m_Selected));
+        if (m_Theme->DrawSelectedPieceGhost()) renderPiece(target, m_Game.ViewBoard().GetPieceAt(m_Selected), squarePosition(m_Selected));
 
         highlightSquare(target, m_Selected, m_Theme->GetSelectedPiece(), EaseOut(m_SelectWatch.Progress(FillDuration)));
     }
@@ -1126,14 +1218,11 @@ void BoardView::Render(const UI::Painter& painter, sf::Vector2i mouse) const {
     renderPieces(painter, mouseHeld);
 
     if (m_DrawingArrow) renderArrow(target, m_DrawingArrow);
-
     for (const Arrow arrow : m_Arrows) renderArrow(target, arrow);
 
     if (mouseHeld && hasSelection()) renderDraggedPiece(target, mouse);
 
     if (m_VersusTimer > 0.f) renderVersus(painter);
-
     if (m_GameOverTimer > 0.f) renderGameOver(painter);
-
     if (m_PromotionOpen > 0.f) renderPromotionMenu(painter);
 }

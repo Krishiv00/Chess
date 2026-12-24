@@ -1,6 +1,8 @@
 #pragma once
 
 #include <atomic>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <thread>
 
@@ -32,6 +34,14 @@ private:
     std::mutex m_Mutex;
     std::optional<Result> m_Result;
 
+    // the position being pondered and the link to that search
+    std::shared_ptr<Chess::PonderControl> m_Ponder;
+    Chess::Game m_PonderGame;
+    SearchLimit m_PonderLimit;
+
+    // turns a matching ponder into the real search
+    bool adoptPonder(const Chess::Game& game, const SearchLimit& limit);
+
 public:
     EngineRunner() = default;
     ~EngineRunner();
@@ -46,7 +56,7 @@ public:
 
     void Search(const Chess::Game& game, const SearchLimit& limit, bool suggestion);
 
-    void Ponder(Chess::Game game);
+    void Ponder(Chess::Game game, const SearchLimit& limit);
     void StopPonder();
 
     void Skip();
@@ -59,4 +69,44 @@ public:
 
     [[nodiscard]]
     std::optional<Result> Take();
+};
+
+// searches one position in the background, the reading gets better with every depth
+class AnalysisRunner final {
+public:
+    static constexpr inline const int ShowDepth = 10;  // shallower scores jump around
+    static constexpr inline const int DrawDepth = 18;  // enough to answer a draw offer
+    static constexpr inline const int MaxDepth = 25;
+
+    struct Reading {
+        Chess::Evaluation Eval;
+        int Depth;
+        bool Done;
+    };
+
+private:
+    Chess::Engine m_Engine{32};
+
+    std::optional<Chess::Game> m_Game;
+    Chess::PieceColor m_Side{Chess::PieceColor::White};
+
+    mutable std::mutex m_Mutex;
+    std::optional<Reading> m_Latest;
+
+    // last member, joins before the rest is destroyed
+    std::jthread m_Thread;
+
+public:
+    AnalysisRunner();
+
+    AnalysisRunner(const AnalysisRunner&) = delete;
+    AnalysisRunner& operator=(const AnalysisRunner&) = delete;
+
+    // keeps going if it already is on this position
+    void Analyse(const Chess::Game& game);
+    void Stop();
+    void NewGame();
+
+    [[nodiscard]]
+    std::optional<Reading> Latest() const;
 };

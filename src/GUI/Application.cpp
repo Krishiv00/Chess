@@ -239,6 +239,7 @@ namespace Panel {
         class Rows final : public UI::Widget {
         private:
             const Game& m_Game;
+            std::optional<std::size_t> m_Hovered;
 
             static constexpr inline const float RowHeight = 28.f;
             static constexpr inline const float NumberWidth = 34.f;
@@ -249,8 +250,53 @@ namespace Panel {
                 return (plies + 1) / 2;
             }
 
+            [[nodiscard]]
+            std::optional<std::size_t> plyAt(sf::Vector2f position) const {
+                const float numberWidth = m_Ctx.Px(NumberWidth);
+                const float x = position.x - m_Rect.position.x - numberWidth, y = position.y - m_Rect.position.y;
+
+                if (!m_Rect.contains(position) || x < 0.f) return std::nullopt;
+
+                const int column = x < (m_Rect.size.x - numberWidth) * 0.5f ? 0 : 1;
+                const int ply = static_cast<int>(y / m_Ctx.Px(RowHeight)) * 2 + column - offset();
+
+                if (ply < 0 || ply >= static_cast<int>(m_Game.History().size())) return std::nullopt;
+
+                return static_cast<std::size_t>(ply);
+            }
+
+            [[nodiscard]]
+            int offset() const {
+                return m_Game.FirstSide() == Chess::PieceColor::Black ? 1 : 0;
+            }
+
         public:
+            std::function<void(std::size_t)> OnPick;
+
             Rows(const UI::Context& context, const Game& game) : Widget(context), m_Game(game) {}
+
+            // vertical span of the row with this move, inside the list
+            [[nodiscard]]
+            std::pair<float, float> RowSpan(std::size_t ply) const {
+                const float top = static_cast<float>((static_cast<int>(ply) + offset()) / 2) * m_Ctx.Px(RowHeight);
+                return {top, top + m_Ctx.Px(RowHeight)};
+            }
+
+            void Update(float, sf::Vector2f mouse) override {
+                m_Hovered = plyAt(mouse);
+            }
+
+            bool OnPressed(sf::Vector2f position) override {
+                const std::optional<std::size_t> ply = plyAt(position);
+
+                if (ply && OnPick) OnPick(*ply + 1);
+
+                return ply.has_value();
+            }
+
+            UI::CursorKind CursorAt(sf::Vector2f position) const override {
+                return plyAt(position) ? UI::CursorKind::Hand : UI::CursorKind::Arrow;
+            }
 
             float PreferredHeight(float) const override {
                 return static_cast<float>(rowCount()) * m_Ctx.Px(RowHeight);
@@ -260,7 +306,6 @@ namespace Panel {
                 const UI::Palette& pal = m_Ctx.Pal;
                 const auto& history = m_Game.History();
 
-                const int offset = m_Game.FirstSide() == Chess::PieceColor::Black ? 1 : 0;
                 const float rowHeight = m_Ctx.Px(RowHeight);
                 const float numberWidth = m_Ctx.Px(NumberWidth);
                 const float cellWidth = (m_Rect.size.x - numberWidth) * 0.5f;
@@ -281,7 +326,7 @@ namespace Panel {
                     );
 
                     for (int column = 0; column < 2; ++column) {
-                        const int ply = row * 2 + column - offset;
+                        const int ply = row * 2 + column - offset();
                         const sf::FloatRect cell(
                             {m_Rect.position.x + numberWidth + static_cast<float>(column) * cellWidth, y + m_Ctx.Px(2.f)},
                             {cellWidth - m_Ctx.Px(4.f), rowHeight - m_Ctx.Px(4.f)}
@@ -294,9 +339,16 @@ namespace Panel {
 
                         if (ply >= static_cast<int>(history.size())) continue;
 
-                        const bool latest = ply == static_cast<int>(history.size()) - 1;
+                        const bool latest = ply == static_cast<int>(m_Game.ViewPly()) - 1;
 
-                        if (latest) painter.Round(cell, pal.Raised, m_Ctx.Px(4.f));
+                        const bool hovered = m_Hovered == static_cast<std::size_t>(ply);
+
+                        // fainter than the current move, so the two don't look alike
+                        sf::Color faint = pal.Raised;
+                        faint.a = 150;
+
+                        if (latest) painter.Round(cell, hovered ? pal.RaisedHover : pal.Raised, m_Ctx.Px(4.f));
+                        else if (hovered) painter.Round(cell, faint, m_Ctx.Px(4.f));
 
                         painter.Text(
                             history[static_cast<std::size_t>(ply)].San,
@@ -311,16 +363,50 @@ namespace Panel {
         static constexpr inline const std::size_t OpeningLines = 2;
         static constexpr inline const float OpeningLineHeight = 16.f;
         static constexpr inline const float OpeningPadding = 8.f;
-        static constexpr inline const float OpeningHeight = OpeningPadding + OpeningLineHeight * OpeningLines;
-        static constexpr inline const float TitleHeight = 28.f;
 
         const Game& m_Game;
+        // owned by the scroll view, set by makeRows: must be declared before m_Scroll
+        Rows* m_Rows{nullptr};
         UI::ScrollView m_Scroll;
         std::size_t m_Count{0};
+        std::size_t m_View{0};
+
+        [[nodiscard]]
+        std::unique_ptr<Rows> makeRows(const UI::Context& context, const Game& game, std::function<void(std::size_t)> onPick) {
+            auto rows = std::make_unique<Rows>(context, game);
+            rows->OnPick = std::move(onPick);
+            m_Rows = rows.get();
+
+            return rows;
+        }
+
+        // wrapped opening name, empty when there is none
+        [[nodiscard]]
+        std::vector<std::string> openingLines(float width) const {
+            if (m_Game.ViewOpening().empty()) return {};
+
+            const unsigned int size = m_Ctx.FontPx(12.f);
+            std::vector<std::string> lines = m_Ctx.Wrap(std::string(m_Game.ViewOpening()), size, width);
+
+            for (std::size_t i = OpeningLines; i < lines.size(); ++i) lines[OpeningLines - 1] += ' ' + lines[i];
+            if (lines.size() > OpeningLines) lines.resize(OpeningLines);
+
+            if (!lines.empty()) lines.back() = m_Ctx.Fit(lines.back(), size, width);
+
+            return lines;
+        }
 
     public:
-        MoveList(const UI::Context& context, const Game& game) :
-            Widget(context), m_Game(game), m_Scroll(context, std::make_unique<Rows>(context, game)) {}
+        MoveList(const UI::Context& context, const Game& game, std::function<void(std::size_t)> onPick) :
+            Widget(context), m_Game(game), m_Scroll(context, makeRows(context, game, std::move(onPick))) {}
+
+        bool OnPressed(sf::Vector2f position) override {
+            return m_Scroll.OnPressed(position);
+        }
+
+        UI::CursorKind CursorAt(sf::Vector2f position) const override {
+            return m_Scroll.CursorAt(position);
+        }
 
         float PreferredHeight(float) const override {
             return 0.f;
@@ -329,14 +415,28 @@ namespace Panel {
         void SetRect(sf::FloatRect rect) override {
             Widget::SetRect(rect);
 
-            const float pad = m_Ctx.Px(8.f), title = m_Ctx.Px(OpeningHeight + TitleHeight);
+            const float pad = m_Ctx.Px(8.f);
+            const std::size_t lines = openingLines(rect.size.x - 2.f * m_Ctx.Px(14.f)).size();
+
+            // the moves start at the top unless an opening name needs the room
+            const float title = lines ? m_Ctx.Px(OpeningPadding + OpeningLineHeight * static_cast<float>(lines)) + pad : pad;
+
             m_Scroll.SetRect(sf::FloatRect({rect.position.x + pad, rect.position.y + title}, {rect.size.x - 2.f * pad, rect.size.y - title - pad}));
         }
 
         void Update(float deltaTime, sf::Vector2f mouse) override {
-            if (m_Game.History().size() != m_Count) {
-                m_Count = m_Game.History().size();
-                m_Scroll.ScrollToEnd();
+            const std::size_t count = m_Game.History().size(), view = m_Game.ViewPly();
+
+            if (view != m_View || count != m_Count) {
+                if (!m_Game.Viewing()) {
+                    m_Scroll.ScrollToEnd();
+                } else {
+                    const auto [top, bottom] = m_Rows->RowSpan(view ? view - 1 : 0);
+                    m_Scroll.Reveal(top, bottom);
+                }
+
+                m_Count = count;
+                m_View = view;
             }
 
             m_Scroll.Update(deltaTime, mouse);
@@ -349,23 +449,13 @@ namespace Panel {
             const float textWidth = m_Rect.size.x - 2.f * m_Ctx.Px(14.f);
             const unsigned int openingSize = m_Ctx.FontPx(12.f);
 
-            std::vector<std::string> lines = m_Ctx.Wrap(std::string(m_Game.Opening()), openingSize, textWidth);
-
-            for (std::size_t i = OpeningLines; i < lines.size(); ++i) lines[OpeningLines - 1] += ' ' + lines[i];
-            if (lines.size() > OpeningLines) lines.resize(OpeningLines);
-
-            if (!lines.empty()) lines.back() = m_Ctx.Fit(lines.back(), openingSize, textWidth);
+            const std::vector<std::string> lines = openingLines(textWidth);
 
             for (std::size_t i = 0; i < lines.size(); ++i) {
                 const float y = m_Rect.position.y + m_Ctx.Px(OpeningPadding + OpeningLineHeight * static_cast<float>(i));
 
                 painter.Text(lines[i], sf::FloatRect({textX, y}, {textWidth, m_Ctx.Px(OpeningLineHeight)}), openingSize, m_Ctx.Pal.TextDim);
             }
-
-            painter.Text(
-                "MOVES", sf::FloatRect({textX, m_Rect.position.y + m_Ctx.Px(OpeningHeight)}, {m_Rect.size.x, m_Ctx.Px(TitleHeight)}),
-                m_Ctx.FontPx(11.5f), m_Ctx.Pal.TextDim, UI::Align::Left, true
-            );
 
             m_Scroll.Render(painter);
         }
@@ -569,9 +659,10 @@ Chess::PieceColor Application::humanSide() const noexcept {
 }
 
 bool Application::humanCanMove() const noexcept {
-    if (m_Game.Over() || m_Engine.Thinking() || m_Dialog) return false;
+    if (m_Game.Over() || m_Game.Viewing() || m_Engine.Thinking() || m_Dialog) return false;
 
-    if (online()) return m_Game.Inspecting() || (m_Net.Connected() && m_Game.SideToMove() == m_PlayerColor);
+    // the board is held while waiting for a take back answer
+    if (online()) return m_Game.Inspecting() || (m_Net.Connected() && m_Takeback != Takeback::Sent && m_Game.SideToMove() == m_PlayerColor);
 
     return m_Game.Inspecting() || m_Mode != GameMode::Engine || m_Game.SideToMove() == m_PlayerColor;
 }
@@ -599,10 +690,21 @@ bool Application::startNewGame(GameMode mode, bool playAsBlack, const std::strin
     if (mode != GameMode::Online) m_Net.Close();
 
     m_Engine.Reset();
+    // what is on screen now, to glide from
+    const Chess::Board before = m_Game.ViewBoard();
+    const bool wasFlipped = m_BoardView.Flipped();
+
     (void)m_Game.Reset(position);
 
     m_Engine.Engine().NewGame();
     m_Analysis.NewGame();
+    m_EvalBar.SetEval(0.5f, "0.0");
+
+    m_DrawPending = false;
+    m_Takeback = Takeback::None;
+    m_TakebackDeclined.reset();
+    m_UndoCount = 0;
+    m_UndoTo = 0;
 
     m_StartFen = position;
     m_Rematch = Rematch::None;
@@ -611,11 +713,11 @@ bool Application::startNewGame(GameMode mode, bool playAsBlack, const std::strin
 
     m_BoardView.NewGame();
     m_BoardView.SetFlipped(mode != GameMode::Local && playAsBlack);
+    m_BoardView.AnimateJump(before, wasFlipped != m_BoardView.Flipped());
     layout();
 
     if (playSound) m_Sfx.Play(Sfx::GameStart);
 
-    updateEvaluation();
     concludeIfOver();
     afterPositionChanged();
 
@@ -623,7 +725,8 @@ bool Application::startNewGame(GameMode mode, bool playAsBlack, const std::strin
 }
 
 void Application::applyMove(Chess::Move move, bool animate) {
-    m_Engine.StopPonder();
+    // back to the live board before it changes
+    snapToLive();
 
     const Chess::PieceColor mover = m_Game.SideToMove();
 
@@ -631,41 +734,175 @@ void Application::applyMove(Chess::Move move, bool animate) {
     m_Game.DoMove(move);
     m_BoardView.DismissVersus();
 
-    concludeIfOver();
+    if (!m_Game.Inspecting()) {
+        // a move answers a take back request
+        m_Takeback = Takeback::None;
+        m_TakebackDeclined.reset();
+        m_DrawPending = false;
+    }
 
+    concludeIfOver();
+    playMoveSound(move, mover);
+    afterPositionChanged();
+}
+
+void Application::playMoveSound(Chess::Move move, Chess::PieceColor mover) {
     const bool selfMove = (mover == Chess::PieceColor::White) != m_BoardView.Flipped();
 
-    if (m_Game.Board().IsUnderCheck()) m_Sfx.Play(Sfx::Check);
+    if (m_Game.ViewBoard().IsUnderCheck()) m_Sfx.Play(Sfx::Check);
     else if (Chess::IsCastle(move.Flag)) m_Sfx.Play(Sfx::SpecialMove);
     else if (Chess::IsPromotion(move.Flag)) m_Sfx.Play(Sfx::Promotion);
     else if (Chess::HasFlag(move.Flag, Chess::MoveFlag::Capture) || Chess::HasFlag(move.Flag, Chess::MoveFlag::EnPassant)) m_Sfx.Play(Sfx::Capture);
     else m_Sfx.Play(selfMove ? Sfx::MoveSelf : Sfx::MoveOpponent);
+}
 
-    updateEvaluation();
+#pragma region Browsing and take backs
+
+void Application::browseTo(std::size_t ply) {
+    const std::size_t from = m_Game.ViewPly();
+    ply = std::min(ply, m_Game.History().size());
+
+    if (ply == from) return;
+
+    const Chess::Board before = m_Game.ViewBoard();
+
+    m_BoardView.NewGame();
+
+    // one step forward plays like the move did
+    if (ply == from + 1) {
+        const Chess::Move move = m_Game.History()[from].Move;
+        const Chess::PieceColor mover = m_Game.ViewBoard().GetSideToMove();
+
+        m_BoardView.AnimateMove(move, true);
+        m_Game.View(ply);
+        playMoveSound(move, mover);
+    } else {
+        m_Game.View(ply);
+        m_BoardView.AnimateJump(before);
+    }
+}
+
+void Application::snapToLive() {
+    if (!m_Game.Viewing()) return;
+
+    const Chess::Board before = m_Game.ViewBoard();
+
+    m_Game.View(m_Game.History().size());
+    // drops a held piece and anything else that belonged to the old position
+    m_BoardView.NewGame();
+    m_BoardView.AnimateJump(before);
+}
+
+// back to before the requester's last move, 0 if they haven't made one
+std::size_t Application::undoPlies(Chess::PieceColor requester) const noexcept {
+    const std::size_t plies = m_Game.SideToMove() == requester ? 2u : 1u;
+
+    return plies <= m_Game.History().size() - m_Game.MinPly() ? plies : 0u;
+}
+
+std::size_t Application::availableUndo() const noexcept {
+    const std::size_t moves = m_Game.History().size();
+
+    if (m_Game.Inspecting()) return moves > m_Game.MinPly() ? 1u : 0u;
+    if (!m_Game.ResultAllowsUndo()) return 0u;
+
+    switch (m_Mode) {
+    case GameMode::Local: return moves ? 1u : 0u;
+    case GameMode::Engine: return undoPlies(m_PlayerColor);
+    case GameMode::Online:
+        if (m_Game.Over() || !m_Net.Connected() || m_Takeback != Takeback::None || m_Game.DrawOfferedBy() || m_TakebackDeclined == moves) return 0u;
+
+        return undoPlies(m_PlayerColor);
+    }
+
+    return 0u;
+}
+
+void Application::requestUndo() {
+    const std::size_t plies = availableUndo();
+    if (!plies) return;
+
+    if (!online() || m_Game.Inspecting()) {
+        performUndo(plies);
+        return;
+    }
+
+    // undo works on the live game
+    snapToLive();
+
+    m_Takeback = Takeback::Sent;
+    m_TakebackPly = m_Game.History().size();
+    startOfferTimer(DrawOfferDuration + 2.f);
+
+    m_Net.Send(Net::EventType::UndoRequest, std::to_string(m_TakebackPly));
+}
+
+void Application::performUndo(std::size_t plies) {
+    // drops a running search and any answer it already had
+    m_Engine.Reset();
+
+    // what is on screen now, which may be an earlier move than the live one
+    const Chess::Board before = m_Game.ViewBoard();
+
+    m_Game.Undo(plies);
+    m_DrawPending = false;
+
+    m_BoardView.NewGame();
+    m_BoardView.AnimateJump(before);
+    m_Sfx.Play(Sfx::MoveSelf);
     afterPositionChanged();
+}
+
+void Application::answerUndo(bool accept) {
+    if (m_Takeback != Takeback::Received) return;
+
+    m_Takeback = Takeback::None;
+
+    std::size_t plies = 0;
+
+    if (accept) {
+        leaveInspection();
+        plies = undoPlies(Chess::InvertColor(m_PlayerColor));
+    }
+
+    if (!plies || m_Game.Over() || !m_Net.Connected()) {
+        if (accept) snapToLive();
+        m_Net.Send(Net::EventType::UndoDecline, std::to_string(m_TakebackPly));
+        return;
+    }
+
+    m_Net.Send(Net::EventType::UndoAccept, std::to_string(m_TakebackPly));
+
+    ++m_UndoCount;
+    m_UndoTo = m_Game.History().size() - plies;
+    performUndo(plies);
 }
 
 // decides what the engine does next, call when position or rules change
 void Application::afterPositionChanged() {
-    if (m_Game.Over() || m_Game.Inspecting() || m_Mode != GameMode::Engine) return;
+    if (m_Game.Over() || m_Game.Inspecting() || m_Mode != GameMode::Engine) {
+        m_Engine.StopPonder();
+        return;
+    }
 
     if (m_Game.SideToMove() == engineColor()) {
         startSearch(false);
     } else if (m_Settings.Active().Ponder && !m_Engine.Thinking()) {
-        m_Engine.Ponder(m_Game.Position());
+        m_Engine.Ponder(m_Game.Position(), searchLimit());
     }
 }
 
 void Application::startSearch(bool suggestion) {
     if (m_Game.Over() || m_Engine.Thinking() || !engineAssist()) return;
 
-    // the hash is about to be touched
-    m_Engine.StopPonder();
-
     const Chess::PieceColor side = m_Game.SideToMove();
 
     m_Engine.Engine().SetEngineColor(side);
 
+    m_Engine.Search(m_Game.Position(), searchLimit(), suggestion);
+}
+
+SearchLimit Application::searchLimit() const {
     const EngineProfile& profile = m_Settings.Active();
 
     SearchLimit limit;
@@ -674,7 +911,7 @@ void Application::startSearch(bool suggestion) {
     limit.Depth = profile.SearchDepth;
     limit.UseBook = profile.OwnBook;
 
-    m_Engine.Search(m_Game.Position(), limit, suggestion);
+    return limit;
 }
 
 void Application::restartEngineGame() {
@@ -685,7 +922,7 @@ void Application::restartEngineGame() {
 
 void Application::playBestMove() {
     if (m_Engine.Thinking()) m_Engine.Skip();
-    else startSearch(false);
+    else if (!m_Game.Viewing()) startSearch(false);
 }
 
 void Application::toggleInspection() {
@@ -694,18 +931,17 @@ void Application::toggleInspection() {
     m_Engine.Reset();
 
     if (m_Game.Inspecting()) {
-        m_Game.EndInspection();
-        m_BoardView.NewGame();
+        leaveInspection();
 
-        updateEvaluation();
         afterPositionChanged();
-    } else if (!m_Game.Over()) {
+    } else if (!m_Game.Over() || m_Game.Viewing()) {
         m_Game.BeginInspection();
+        m_BoardView.NewGame();
     }
 }
 
 void Application::offerDraw() {
-    if (m_Game.Over() || m_Game.Inspecting()) return;
+    if (m_Game.Over() || m_Game.Inspecting() || m_Game.Viewing()) return;
 
     if (m_Mode != GameMode::Engine) {
         m_Game.OfferDraw(humanSide());
@@ -717,10 +953,20 @@ void Application::offerDraw() {
         return;
     }
 
+    // the engine answers once the analysis is deep enough, see syncEvaluation
+    if (m_DrawPending) return;
+
+    m_DrawPending = true;
+    m_DrawPly = m_Game.History().size();
+}
+
+void Application::decideDraw(const Chess::Evaluation& evaluation) {
+    m_DrawPending = false;
+
     // engine accepts a draw only if equal or losing
     constexpr float DrawMargin = 0.05f;
 
-    const float engineScore = engineColor() == Chess::PieceColor::White ? m_EvalBar.GetEval() : (1.f - m_EvalBar.GetEval());
+    const float engineScore = engineColor() == Chess::PieceColor::White ? evaluation.Confidence : (1.f - evaluation.Confidence);
 
     if (engineScore < (0.5f - DrawMargin)) {
         m_Game.AcceptDraw();
@@ -732,7 +978,7 @@ void Application::offerDraw() {
 
 void Application::startOfferTimer(float seconds) {
     m_OfferTotal = seconds;
-    m_DrawOfferTimer = m_RematchTimer = seconds;
+    m_DrawOfferTimer = m_RematchTimer = m_TakebackTimer = seconds;
 }
 
 void Application::resign() {
@@ -767,21 +1013,43 @@ void Application::concludeIfOver() {
 // ends a game that ended without a move: resign or accepted draw
 void Application::endGame() {
     m_Engine.Reset();
-    updateEvaluation();
+    snapToLive();
+
+    m_DrawPending = false;
+    m_Takeback = Takeback::None;
+
     concludeIfOver();
 }
 
-void Application::updateEvaluation() {
-    if (m_Game.Over()) {
+// called every frame: the bar follows the position on screen
+void Application::syncEvaluation() {
+    if (m_DrawPending && (m_Game.Over() || m_Game.Inspecting() || m_Game.History().size() != m_DrawPly)) m_DrawPending = false;
+
+    if (m_Game.Over() && !m_Game.Viewing()) {
+        m_Analysis.Stop();
+
         const std::optional<Chess::PieceColor> winner = m_Game.Winner();
 
         m_EvalBar.SetEval(!winner ? 0.5f : *winner == Chess::PieceColor::White ? 1.f : 0.f, FormatResult(winner));
         return;
     }
 
-    const Chess::Evaluation evaluation = m_Analysis.Evaluate(m_Game.Position(), m_Settings.EvalTimeMs);
+    if (!evalBarVisible() && !m_DrawPending) {
+        m_Analysis.Stop();
+        return;
+    }
 
-    m_EvalBar.SetEval(evaluation.Confidence, FormatEvaluation(evaluation));
+    // a draw is judged on the live position, even while looking back
+    m_Analysis.Analyse(m_DrawPending ? m_Game.Position() : m_Game.ViewPosition());
+
+    const std::optional<AnalysisRunner::Reading> reading = m_Analysis.Latest();
+    if (!reading) return;
+
+    if (reading->Depth >= AnalysisRunner::ShowDepth || reading->Done || reading->Eval.Mate) {
+        m_EvalBar.SetEval(reading->Eval.Confidence, FormatEvaluation(reading->Eval));
+    }
+
+    if (m_DrawPending && (reading->Depth >= AnalysisRunner::DrawDepth || reading->Done)) decideDraw(reading->Eval);
 }
 
 std::string Application::buildPgn() const {
@@ -878,10 +1146,12 @@ void Application::leaveInspection() {
     if (!m_Game.Inspecting()) return;
 
     m_Engine.Reset();
+
+    const Chess::Board before = m_Game.ViewBoard();
+
     m_Game.EndInspection();
     m_BoardView.NewGame();
-
-    updateEvaluation();
+    m_BoardView.AnimateJump(before);
 }
 
 void Application::offerRematch() {
@@ -938,7 +1208,8 @@ void Application::pumpNetwork(float deltaTime) {
 void Application::handleNetEvent(const Net::Event& event) {
     if (m_NetBegun && online() && (event.Type == Net::EventType::Move || event.Type == Net::EventType::Resign ||
         event.Type == Net::EventType::DrawOffer || event.Type == Net::EventType::DrawAccept ||
-        event.Type == Net::EventType::Resumed || event.Type == Net::EventType::Sync)) {
+        event.Type == Net::EventType::Resumed || event.Type == Net::EventType::Sync ||
+        event.Type == Net::EventType::UndoRequest || event.Type == Net::EventType::UndoAccept)) {
         leaveInspection();
     }
 
@@ -957,11 +1228,13 @@ void Application::handleNetEvent(const Net::Event& event) {
 
     case Net::EventType::Closed:
         m_Rematch = Rematch::None;
+        m_Takeback = Takeback::None;
 
         if (m_NetBegun && online() && !m_Game.Over()) forfeitOpponent(event.Text);
         break;
 
     case Net::EventType::Reconnecting:
+        m_Takeback = Takeback::None;
         break;
 
     case Net::EventType::Resumed:
@@ -969,18 +1242,101 @@ void Application::handleNetEvent(const Net::Event& event) {
 
         notify("Reconnected");
 
-        m_Net.Send(Net::EventType::Sync, std::to_string(m_Game.History().size()));
+        m_Takeback = Takeback::None;
+        m_Net.Send(Net::EventType::Sync, std::to_string(m_UndoCount) + " " + std::to_string(m_Game.History().size()) + " " + std::to_string(m_UndoTo));
         break;
 
     case Net::EventType::Sync: {
         if (!m_NetBegun || !online()) break;
 
+        unsigned int undos = 0;
+        std::size_t theirs = 0, undoTo = 0;
+
+        const char* next = event.Text.data();
+        const char* const end = next + event.Text.size();
+        next = std::from_chars(next, end, undos).ptr;
+        if (next != end) next = std::from_chars(next + 1, end, theirs).ptr;
+        if (next != end) (void)std::from_chars(next + 1, end, undoTo);
+
+        // sent before they heard about an undo, another sync follows
+        if (undos < m_UndoCount) break;
+
+        if (undos > m_UndoCount) {
+            // their yes never arrived
+            if (m_Game.History().size() > undoTo) performUndo(m_Game.History().size() - undoTo);
+
+            m_UndoCount = undos;
+            m_UndoTo = undoTo;
+            m_Net.Send(Net::EventType::Sync, std::to_string(m_UndoCount) + " " + std::to_string(m_Game.History().size()) + " " + std::to_string(m_UndoTo));
+        }
+
         const std::size_t mine = m_Game.History().size();
-        std::size_t theirs = 0;
-        (void)std::from_chars(event.Text.data(), event.Text.data() + event.Text.size(), theirs);
 
         if (mine == theirs + 1) m_Net.Send(Net::EventType::Move, Chess::Notation::ToUci(m_Game.History().back().Move));
         else if (mine != theirs && mine + 1 != theirs) dropOnline("The two games got out of sync, the online game was ended.");
+        break;
+    }
+
+    case Net::EventType::UndoRequest: {
+        if (!m_NetBegun || !online()) break;
+
+        std::size_t ply = 0;
+        (void)std::from_chars(event.Text.data(), event.Text.data() + event.Text.size(), ply);
+
+        // sent before a move reached them
+        if (ply != m_Game.History().size()) {
+            m_Net.Send(Net::EventType::UndoDecline, event.Text);
+            break;
+        }
+
+        // both asked at once: white's request stands, black answers it instead
+        if (m_Takeback == Takeback::Sent) {
+            if (m_PlayerColor == Chess::PieceColor::White) break;
+
+            m_Takeback = Takeback::None;
+        }
+
+        if (m_Game.Over() || m_Game.DrawOfferedBy() || !undoPlies(Chess::InvertColor(m_PlayerColor))) {
+            m_Net.Send(Net::EventType::UndoDecline, event.Text);
+            break;
+        }
+
+        m_Takeback = Takeback::Received;
+        m_TakebackPly = ply;
+        startOfferTimer(DrawOfferDuration);
+        m_Sfx.Play(Sfx::Notify);
+        break;
+    }
+
+    case Net::EventType::UndoAccept: {
+        std::size_t ply = 0;
+        (void)std::from_chars(event.Text.data(), event.Text.data() + event.Text.size(), ply);
+
+        // applied whenever the position still matches, the other side already has
+        if (ply != m_Game.History().size() || m_Game.Over()) break;
+
+        m_Takeback = Takeback::None;
+
+        if (const std::size_t plies = undoPlies(m_PlayerColor)) {
+            ++m_UndoCount;
+            m_UndoTo = m_Game.History().size() - plies;
+            performUndo(plies);
+        } else {
+            snapToLive();
+        }
+        break;
+    }
+
+    case Net::EventType::UndoDecline: {
+        std::size_t ply = 0;
+        (void)std::from_chars(event.Text.data(), event.Text.data() + event.Text.size(), ply);
+
+        // may answer an older request that a move already cancelled
+        if (m_Takeback != Takeback::Sent || ply != m_TakebackPly) break;
+
+        m_Takeback = Takeback::None;
+        m_TakebackDeclined = ply;
+        notify("Your opponent declined the takeback");
         break;
     }
 
@@ -1096,7 +1452,7 @@ void Application::buildPanel() {
 
     m_TopCard = &m_Panel->Add<Panel::PlayerCard>();
 
-    m_MoveList = &m_Panel->AddFlex<Panel::MoveList>(m_Game);
+    m_MoveList = &m_Panel->AddFlex<Panel::MoveList>(m_Game, [this](std::size_t ply) { browseTo(ply); });
     m_MoveList->ShowIf([this]() { return m_Settings.ShowMoveList; });
 
     m_Panel->AddFlex<Spacer>().ShowIf([this]() { return !m_Settings.ShowMoveList; });
@@ -1104,18 +1460,23 @@ void Application::buildPanel() {
     // draw offer needing an answer, or a short message like a declined draw
     Column& banner = m_Panel->Add<Column>(10.f, 12.f, 12.f);
     banner.Background(m_Ctx.Pal.WarningBackground, m_Ctx.Pal.Warning, 8.f);
-    banner.ShowIf([this]() { return m_Game.DrawOfferedBy().has_value() || m_Rematch != Rematch::None || m_MessageTimer > 0.f || (online() && m_Net.Reconnecting()); });
+    banner.ShowIf([this]() { return m_Game.DrawOfferedBy().has_value() || m_DrawPending || m_Takeback != Takeback::None || m_Rematch != Rematch::None || m_MessageTimer > 0.f || (online() && m_Net.Reconnecting()); });
 
     m_BannerText = &banner.Add<Label>("", 14.f, Tone::Warning, true);
 
     Row& answers = banner.Add<Row>(8.f);
     answers.ShowIf([this]() {
-        return m_Rematch == Rematch::Received || (m_Game.DrawOfferedBy().has_value() && (!online() || *m_Game.DrawOfferedBy() != m_PlayerColor));
+        return m_Rematch == Rematch::Received || m_Takeback == Takeback::Received || (m_Game.DrawOfferedBy().has_value() && (!online() || *m_Game.DrawOfferedBy() != m_PlayerColor));
     });
 
     answers.Add<Button>("Accept", ButtonKind::Primary, std::nullopt, [this]() {
         if (m_Rematch == Rematch::Received) {
             answerRematch(true);
+            return;
+        }
+
+        if (m_Takeback == Takeback::Received) {
+            answerUndo(true);
             return;
         }
 
@@ -1132,6 +1493,11 @@ void Application::buildPanel() {
             return;
         }
 
+        if (m_Takeback == Takeback::Received) {
+            answerUndo(false);
+            return;
+        }
+
         m_Game.DeclineDraw();
 
         if (online()) m_Net.Send(Net::EventType::DrawDecline);
@@ -1141,8 +1507,9 @@ void Application::buildPanel() {
 
     // time left on an offer
     banner.Add<Countdown>([this]() {
-        return std::clamp((m_Rematch != Rematch::None ? m_RematchTimer : m_DrawOfferTimer) / m_OfferTotal, 0.f, 1.f);
-    }).ShowIf([this]() { return m_Rematch != Rematch::None || m_Game.DrawOfferedBy().has_value(); });
+        const float left = m_Takeback != Takeback::None ? m_TakebackTimer : m_Rematch != Rematch::None ? m_RematchTimer : m_DrawOfferTimer;
+        return std::clamp(left / m_OfferTotal, 0.f, 1.f);
+    }).ShowIf([this]() { return m_Takeback != Takeback::None || m_Rematch != Rematch::None || m_Game.DrawOfferedBy().has_value(); });
 
     Grid& tools = m_Panel->Add<Grid>(3, 8.f);
     tools.Add<Button>("Flip", ButtonKind::Tool, Icon::Flip, [this]() { m_BoardView.SetFlipped(!m_BoardView.Flipped()); });
@@ -1167,6 +1534,12 @@ void Application::buildPanel() {
 
     Row& strip = m_Panel->Add<Row>(8.f);
     strip.Add<Button>("Notation", ButtonKind::Small, UI::Icon::Notation, [this]() { openNotation(); });
+    strip.AddFlex<Spacer>();
+    m_UndoButton = &strip.Add<Button>("Undo", ButtonKind::Small, UI::Icon::Undo, [this]() { requestUndo(); });
+    m_FirstButton = &strip.Add<Button>("First", ButtonKind::Small, UI::Icon::First, [this]() { browseTo(0); });
+    m_PrevButton = &strip.Add<Button>("Back", ButtonKind::Small, UI::Icon::Prev, [this]() { if (m_Game.ViewPly()) browseTo(m_Game.ViewPly() - 1); });
+    m_NextButton = &strip.Add<Button>("Forward", ButtonKind::Small, UI::Icon::Next, [this]() { browseTo(m_Game.ViewPly() + 1); });
+    m_LastButton = &strip.Add<Button>("Live", ButtonKind::Small, UI::Icon::Last, [this]() { browseTo(m_Game.History().size()); });
 }
 
 void Application::syncPanel() {
@@ -1181,22 +1554,40 @@ void Application::syncPanel() {
     const bool assist = engineAssist();
     const bool bestMoveReady = !net || (m_Net.Connected() && !inspecting && m_Game.SideToMove() == m_PlayerColor);
 
-    m_HintButton->SetEnabled(!over && !thinking && assist);
+    const bool viewing = m_Game.Viewing();
 
-    m_PlayButton->SetEnabled(thinking || (!over && assist && bestMoveReady));
+    m_HintButton->SetEnabled(!over && !viewing && !thinking && assist);
+
+    m_PlayButton->SetEnabled(thinking || (!over && !viewing && assist && bestMoveReady && m_Takeback != Takeback::Sent));
     m_PlayButton->SetLabel(thinking ? "Skip" : "Best Move");
     m_PlayButton->SetIcon(thinking ? UI::Icon::Skip : UI::Icon::Bolt);
 
     m_InspectButton->SetActive(inspecting);
-    m_InspectButton->SetEnabled(!thinking && (!over || inspecting));
+    m_InspectButton->SetEnabled(!thinking && (!over || viewing || inspecting));
 
-    m_DrawButton->SetEnabled(!over && !inspecting && !m_Game.DrawOfferedBy() && (!net || m_Net.Connected()));
-    m_ResignButton->SetEnabled(!over && !inspecting);
+    m_DrawButton->SetEnabled(
+        !over && !inspecting && !viewing && !m_DrawPending && m_Takeback == Takeback::None && !m_Game.DrawOfferedBy() &&
+        (!net || m_Net.Connected()) && !(m_Mode == GameMode::Engine && thinking)
+    );
+    // a resignation could cross the answer and leave the two games apart
+    m_ResignButton->SetEnabled((!over && !inspecting) && m_Takeback != Takeback::Sent);
+
+    const bool moved = !m_Game.History().empty();
+
+    m_UndoButton->SetEnabled(availableUndo() > 0);
+    m_FirstButton->SetEnabled(moved && m_Game.ViewPly() > 0);
+    m_PrevButton->SetEnabled(moved && m_Game.ViewPly() > 0);
+    m_NextButton->SetEnabled(viewing);
+    m_LastButton->SetEnabled(viewing);
 
     m_RematchButton->SetEnabled(net ? m_Net.Connected() && m_Rematch == Rematch::None : true);
 
     if (net && m_Net.Reconnecting()) {
         m_BannerText->SetText("Connection lost, reconnecting... " + std::to_string(m_Net.ResumeSecondsLeft()) + "s");
+    } else if (m_Takeback != Takeback::None) {
+        m_BannerText->SetText(m_Takeback == Takeback::Sent ? "Takeback request sent" : "Your opponent asks to take back a move");
+    } else if (m_DrawPending) {
+        m_BannerText->SetText(std::string(Chess::EngineName) + " is considering the draw...");
     } else if (m_Rematch != Rematch::None) {
         m_BannerText->SetText(m_Rematch == Rematch::Sent ? "Rematch offer sent" : "Your opponent offers a rematch");
     } else if (const auto offer = m_Game.DrawOfferedBy()) {
@@ -1313,10 +1704,13 @@ void Application::Update(float deltaTime, sf::Vector2i mousePosition) {
     if (const std::optional<EngineRunner::Result> result = m_Engine.Take()) {
         if (result->Move && !m_Game.Over()) {
             if (result->Suggestion) {
+                snapToLive();
                 m_BoardView.AddMarker(result->Move.StartingSquare);
+                // the hint took the engine away from pondering
+                afterPositionChanged();
             } else if (!online()) {
                 applyMove(result->Move, true);
-            } else if (!m_Game.Inspecting() && m_Net.Connected() && m_Game.SideToMove() == m_PlayerColor) {
+            } else if (!m_Game.Inspecting() && m_Net.Connected() && m_Takeback != Takeback::Sent && m_Game.SideToMove() == m_PlayerColor) {
                 // online: my best move has to reach the opponent too
                 applyMove(result->Move, true);
                 m_Net.Send(Net::EventType::Move, Chess::Notation::ToUci(result->Move));
@@ -1338,10 +1732,19 @@ void Application::Update(float deltaTime, sf::Vector2i mousePosition) {
         notify("Rematch offer expired");
     }
 
+    if (m_Takeback != Takeback::None) {
+        m_TakebackTimer -= deltaTime;
+
+        // only the side asked may let it expire, so both games agree
+        if (m_Takeback == Takeback::Received && m_TakebackTimer <= 0.f) answerUndo(false);
+    }
+
     if (m_Game.DrawOfferedBy() && (m_DrawOfferTimer -= deltaTime) <= 0.f) {
         m_Game.DeclineDraw();
         notify("Draw offer expired");
     }
+
+    syncEvaluation();
 
     m_BoardView.SetInteractive(humanCanMove());
     m_BoardView.SetInspection(m_Game.Inspecting());
@@ -1388,7 +1791,17 @@ bool Application::HandleKeyPressed(sf::Keyboard::Scancode key, bool control) {
         return true;
     }
 
-    return key != sf::Keyboard::Scancode::Escape;
+    using Scancode = sf::Keyboard::Scancode;
+
+    const std::size_t ply = m_Game.ViewPly();
+
+    if (key == Scancode::Left && ply) browseTo(ply - 1);
+    else if (key == Scancode::Right) browseTo(ply + 1);
+    else if (key == Scancode::Home) browseTo(0);
+    else if (key == Scancode::End) browseTo(m_Game.History().size());
+    else if (key == Scancode::Z && control) requestUndo();
+
+    return key != Scancode::Escape;
 }
 
 void Application::HandleTextEntered(char32_t unicode) {

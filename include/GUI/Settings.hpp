@@ -25,9 +25,6 @@ namespace Limits {
     constexpr inline const int ThinkTimeMin = 50; // ms
     constexpr inline const int ThinkTimeMax = 120000;
     constexpr inline const int ThinkTimeStep = 50;
-    constexpr inline const int EvalTimeMin = 5; // ms
-    constexpr inline const int EvalTimeMax = 100;
-    constexpr inline const int EvalTimeStep = 5;
     constexpr inline const int DepthMin = 1;
     constexpr inline const int DepthMax = 20;
     constexpr inline const int VolumeMin = 0;
@@ -38,7 +35,7 @@ namespace Limits {
 
 constexpr inline const char* ProfileNames[] = {
     "Quick Draw",
-    "Fair Square",
+    "Light Work",
     "Hard Knight",
 };
 
@@ -54,8 +51,8 @@ struct EngineProfile {
 };
 
 constexpr inline std::array<EngineProfile, ProfileCount> DefaultProfiles = {{
-    {false, 250, 8, true, false, 128},
-    {false, 750, 12, true, false, 128},
+    {false, 250, 8, true, true, 128},
+    {false, 500, 12, true, false, 64},
     {false, 1250, 18, false, true, 512}
     }};
 
@@ -65,7 +62,6 @@ struct Settings {
     std::size_t ActiveProfile{0};
     bool CatchAll{false};
     int Threads{1};
-    int EvalTimeMs{20};
 
     // display
     std::string Theme;

@@ -14,7 +14,7 @@
 
 namespace UI {
     enum class Icon : uint8_t {
-        Flip, Hint, Bolt, Skip, Inspect, Plus, Menu, Close, Minus, Cpu, Users, Globe, Notation,
+        Flip, Hint, Bolt, Skip, Inspect, Plus, Menu, Close, Minus, Cpu, Users, Globe, Notation, First, Prev, Next, Last, Undo,
         Count
     };
 
@@ -665,6 +665,12 @@ namespace UI {
 
         void ScrollToEnd() noexcept {
             m_StickToEnd = true;
+        }
+
+        // scrolls just enough to show this part of the content
+        void Reveal(float top, float bottom) noexcept {
+            if (top < m_Target) m_Target = top;
+            else if (bottom > m_Target + m_Rect.size.y) m_Target = bottom - m_Rect.size.y;
         }
 
         float PreferredHeight(float width) const override;

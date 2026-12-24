@@ -480,11 +480,19 @@ void Game::Reset(const Board& board) {
 
     m_History.clear();
     m_History.push_back(m_Board.GetHash());
+    m_RecaptureSquare = NullPos;
 }
 
 void Game::DoMove(Move move) {
+    const bool capture = HasFlag(move.Flag, MoveFlag::Capture) || HasFlag(move.Flag, MoveFlag::EnPassant);
+    m_RecaptureSquare = capture ? move.TargetSquare : NullPos;
+
     m_Board.DoMove(move);
     m_History.push_back(m_Board.GetHash());
+}
+
+bool Game::Matches(const Game& other) const noexcept {
+    return m_History == other.m_History && m_Board.GetHalfMoveClock() == other.m_Board.GetHalfMoveClock();
 }
 
 bool Game::IsThreefoldRepetition() const noexcept {

@@ -10,7 +10,7 @@
 
 namespace Net {
     constexpr inline const unsigned short DiscoveryPort = 47821;
-    constexpr inline const int ProtocolVersion = 1;
+    constexpr inline const int ProtocolVersion = 2;
     constexpr inline const char* RelayUrl = "https://chess-relay-5fjx.onrender.com/";
     constexpr inline const std::size_t CodeLength = 6;
 
@@ -38,6 +38,9 @@ namespace Net {
         Reconnecting,
         Resumed,
         Sync,
+        UndoRequest,
+        UndoAccept,
+        UndoDecline,
     };
 
     struct Event {

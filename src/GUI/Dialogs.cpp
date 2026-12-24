@@ -107,10 +107,6 @@ void Application::openMenu(std::size_t tab) {
             )).ShowIf([&profile, shown]() { return shown() && profile.LimitByDepth; });
         });
 
-        addRow(*page, "Evaluation time", "How long the evaluation bar thinks", MakeIntStepper(
-            m_Ctx, m_Settings.EvalTimeMs, Limits::EvalTimeMin, Limits::EvalTimeMax, ScaledStep(Limits::EvalTimeStep), FormatTime, {}
-        ));
-
         forProfiles([&](EngineProfile& profile, const auto& shown) {
             addToggle(*page, "Opening book", "Use the engine's own opening book", profile.OwnBook).ShowIf(shown);
 

@@ -74,13 +74,30 @@ private:
     void applyMove(Chess::Move move, bool animate);
     void afterPositionChanged();
     void startSearch(bool suggestion);
+    [[nodiscard]]
+    SearchLimit searchLimit() const;
     void playBestMove();
     void toggleInspection();
     void offerDraw();
     void resign();
     void concludeIfOver();
     void endGame();
-    void updateEvaluation();
+    void syncEvaluation();
+    void decideDraw(const Chess::Evaluation& evaluation);
+    void playMoveSound(Chess::Move move, Chess::PieceColor mover);
+
+    // looking back at old moves
+    void browseTo(std::size_t ply);
+    void snapToLive();
+
+    // take backs
+    [[nodiscard]]
+    std::size_t undoPlies(Chess::PieceColor requester) const noexcept;
+    [[nodiscard]]
+    std::size_t availableUndo() const noexcept;
+    void requestUndo();
+    void performUndo(std::size_t plies);
+    void answerUndo(bool accept);
     void restartEngineGame();
     void startOfferTimer(float seconds);
 
@@ -146,7 +163,23 @@ private:
     EngineRunner m_Engine;
 
     // separate analyser engine so the game search state stays clean
-    Chess::Engine m_Analysis{32};
+    AnalysisRunner m_Analysis;
+
+    // a draw offer to the engine, waiting for the analysis
+    bool m_DrawPending{false};
+    std::size_t m_DrawPly{0};
+
+    enum class Takeback : uint8_t {
+        None, Sent, Received
+    };
+    Takeback m_Takeback{Takeback::None};
+    float m_TakebackTimer{0.f};
+    std::size_t m_TakebackPly{0};
+    // a declined request can't be repeated before another move
+    std::optional<std::size_t> m_TakebackDeclined;
+    // online undos so far and the length left by the last one, to resync after a reconnect
+    unsigned int m_UndoCount{0};
+    std::size_t m_UndoTo{0};
 
     GameMode m_Mode{GameMode::Local};
     Chess::PieceColor m_PlayerColor{Chess::PieceColor::White};
@@ -188,6 +221,11 @@ private:
     UI::Button* m_InspectButton{nullptr};
     UI::Button* m_DrawButton{nullptr};
     UI::Button* m_ResignButton{nullptr};
+    UI::Button* m_FirstButton{nullptr};
+    UI::Button* m_PrevButton{nullptr};
+    UI::Button* m_NextButton{nullptr};
+    UI::Button* m_LastButton{nullptr};
+    UI::Button* m_UndoButton{nullptr};
 
     std::unique_ptr<UI::Dialog> m_Dialog;
     std::unique_ptr<UI::Dialog> m_NextDialog;

@@ -323,10 +323,10 @@ struct SearchState {
     std::span<const uint64_t> GameHistory;
     // some position was already seen twice, tt scores may miss a draw
     bool HistoryRepeats{false};
-    std::chrono::steady_clock::time_point Deadline;
+    // max means none. atomic: a ponder hit sets it from another thread
+    std::atomic<std::chrono::steady_clock::time_point> Deadline{std::chrono::steady_clock::time_point::max()};
     PieceColor EngineColor;
     bool CatchAll;
-    bool HasDeadline{false};
     std::atomic<bool> Cancelled{false};
 
     [[nodiscard]]
@@ -339,7 +339,9 @@ struct SearchState {
     }
 
     void CheckDeadline() noexcept {
-        if (HasDeadline && std::chrono::steady_clock::now() >= Deadline) Cancel();
+        const auto deadline = Deadline.load(std::memory_order_relaxed);
+
+        if (deadline != std::chrono::steady_clock::time_point::max() && std::chrono::steady_clock::now() >= deadline) Cancel();
     }
 };
 
@@ -614,6 +616,27 @@ public:
     [[nodiscard]]
     inline int GetSelDepth() const noexcept {
         return m_SelDepth.load(std::memory_order_relaxed);
+    }
+
+    [[nodiscard]]
+    // material the exchange started by this move wins or loses
+    [[nodiscard]]
+    inline int Exchange(const Board& board, Move move) const {
+        return see(board, move);
+    }
+
+    // true if every other root move scores below the threshold at this depth
+    [[nodiscard]]
+    bool OthersBelow(const Board& root, const Move* moves, unsigned int numMoves, Move best, int depth, int threshold) {
+        for (unsigned int i = 0u; i < numMoves; ++i) {
+            if (moves[i] == best) continue;
+
+            const int score = evaluateMove(root, moves[i], depth, threshold - 1, threshold);
+
+            if (m_State.IsCancelled() || score >= threshold) return false;
+        }
+
+        return true;
     }
 
     [[nodiscard]]
@@ -1765,6 +1788,11 @@ int Worker::DeepenUntilCancelled(const Board& root) {
 
 #pragma region Engine
 
+static constexpr inline const int OnlyMoveMinDepth = 8;
+static constexpr inline const int OnlyMoveMargin = 150;
+static constexpr inline const int SacrificeMargin = 50;
+static constexpr inline const int FreeMaterialMargin = 300;
+
 struct Engine::Impl {
     // settings, any thread can change them, a search reads them at start
     std::atomic<unsigned int> Threads{1u};
@@ -1773,6 +1801,7 @@ struct Engine::Impl {
     std::atomic<PieceColor> EngineColor{PieceColor::White};
     std::atomic<int> MoveOverhead{DefaultMoveOverhead};
     std::atomic<int> MinimumThinkingTime{DefaultMinimumThinkingTime};
+    std::atomic<int> MaxPonderTime{DefaultMaxPonderTime};
 
     // waits for the next search start, can't run mid search
     std::atomic<bool> ClearRequested{false};
@@ -1780,6 +1809,10 @@ struct Engine::Impl {
 
     std::mutex CallbackMutex;
     std::function<void(const SearchInfo&)> OnInfo;
+
+    // score of the last real move and the position it was for
+    std::atomic<int> LastScore{0};
+    std::atomic<uint64_t> LastRoot{0};
 
     // below: owned by the search holding the mutex
     std::mutex SearchMutex;
@@ -1816,6 +1849,7 @@ struct Engine::Impl {
         }
 
         if (ForgetRequested.exchange(false)) {
+            LastRoot = 0;
             TT.Clear();
             MainData->PawnTT.Clear();
             MainData->Forget();
@@ -1836,7 +1870,6 @@ struct Engine::Impl {
     }
 
     static void SetDeadline(SearchState& state, std::chrono::steady_clock::time_point from, int thinkTimeMs) {
-        state.HasDeadline = true;
         state.Deadline = from + std::chrono::milliseconds(thinkTimeMs);
     }
 
@@ -1846,7 +1879,7 @@ struct Engine::Impl {
     }
 
     [[nodiscard]]
-    Move search(const Game& game, bool timed, int limit, bool useOpeningBook, std::stop_token stop, int hardLimit = 0);
+    Move search(const Game& game, bool timed, TimeBudget budget, bool useOpeningBook, std::stop_token stop, PonderControl* ponder = nullptr);
 };
 
 class HelperPool {
@@ -1918,7 +1951,9 @@ static float CentripawnToUniform(int value) noexcept {
     return std::clamp(1.f / (1.f + std::exp(-value * ConfidenceScale)), 0.f, 1.f); // sigmoid
 }
 
-Move Engine::Impl::search(const Game& game, bool timed, int limit, bool useOpeningBook, std::stop_token stop, int hardLimit) {
+// budget.Soft is the depth limit when not timed
+Move Engine::Impl::search(const Game& game, bool timed, TimeBudget budget, bool useOpeningBook, std::stop_token stop, PonderControl* ponder) {
+    const int limit = budget.Soft;
     const auto requestStart = std::chrono::steady_clock::now();
 
     const Board& root = game.GetBoard();
@@ -1957,7 +1992,29 @@ Move Engine::Impl::search(const Game& game, bool timed, int limit, bool useOpeni
     applyPendingChanges();
 
     SearchState state = makeState(game);
-    if (timed) SetDeadline(state, requestStart, std::max(limit, hardLimit));
+    if (timed && !ponder) SetDeadline(state, requestStart, std::max(budget.Soft, budget.Hard));
+
+    // lets a ponder hit reach this search, detached before state dies
+    struct Attachment {
+        PonderControl* Control;
+
+        ~Attachment() {
+            if (!Control) return;
+
+            std::lock_guard guard(Control->m_Mutex);
+            Control->m_State = nullptr;
+        }
+    } attachment{ponder};
+
+    if (ponder) {
+        std::lock_guard guard(ponder->m_Mutex);
+
+        ponder->m_State = &state;
+        ponder->m_Start = requestStart;
+        // nobody may ever answer, so it has its own end. a hit replaces this
+        state.Deadline = requestStart + ponder->m_MaxTime;
+        ponder->applyBudget();
+    }
 
     // stop requested earlier is seen immediately
     std::stop_callback cancelOnStop(stop, [&state]() { state.Cancel(); });
@@ -2030,8 +2087,39 @@ Move Engine::Impl::search(const Game& game, bool timed, int limit, bool useOpeni
     int lastMate = knownMate;
 
     // hard limit above target: target stretches / shrinks with what the search finds
-    const bool adaptive = timed && !infinite && hardLimit > limit;
-    SoftLimit softLimit(limit);
+    const bool adaptive = timed && !infinite && budget.Hard > budget.Soft;
+    SoftLimit softLimit;
+
+    // only if our previous move in this very game was searched
+    std::optional<int> lastMoveScore;
+
+    if (const auto history = game.GetHistory(); history.size() >= 3u && history[history.size() - 3u] == LastRoot.load()) {
+        lastMoveScore = LastScore.load();
+    }
+
+    softLimit.SetLastMoveScore(lastMoveScore);
+
+    if (ponder) {
+        std::lock_guard guard(ponder->m_Mutex);
+        ponder->m_Limit.SetLastMoveScore(lastMoveScore);
+    }
+
+    // the "is there any other good move" test, kept while the best move stays the same
+    Move testedMove;
+    bool onlyGoodMove = false;
+    int stableIterations = 0;
+
+    const int recaptureSquare = game.GetRecaptureSquare();
+
+    const auto takesBack = [recaptureSquare](Move move) {
+        return move.TargetSquare == recaptureSquare && (HasFlag(move.Flag, MoveFlag::Capture) || HasFlag(move.Flag, MoveFlag::EnPassant));
+    };
+
+    int recaptures = 0;
+
+    for (unsigned int i = 0u; i < numMoves; ++i) {
+        if (takesBack(rootMoves[i])) ++recaptures;
+    }
 
     // iterative deepening
     for (int depth = firstDepth; depth <= maxDepth && !state.IsCancelled(); ++depth) {
@@ -2044,10 +2132,66 @@ Move Engine::Impl::search(const Game& game, bool timed, int limit, bool useOpeni
 
         report(depth, bestScore, bestMove);
 
-        if (adaptive) {
-            const int64_t elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - requestStart).count();
+        MoveTraits traits;
 
-            if (softLimit.ShouldStop({elapsed, depth, bestScore, main.GetRootEffort(), bestMove})) break;
+        if (adaptive || ponder) {
+            const float rootEffort = main.GetRootEffort();
+
+            if (!(testedMove == bestMove)) onlyGoodMove = false;
+
+            // worth testing once the move has settled, and early enough to still save time
+            const int exchange = main.Exchange(root, bestMove);
+            const bool winsMaterial = exchange >= FreeMaterialMargin;
+
+            bool worthIt = !(testedMove == bestMove) && depth >= OnlyMoveMinDepth && stableIterations >= 2 &&
+                std::abs(bestScore) < MateThreshold && !winsMaterial;
+
+            if (worthIt && !ponder) {
+                const auto spent = std::chrono::steady_clock::now() - requestStart;
+                worthIt = spent >= std::chrono::milliseconds(budget.Soft / 5);
+            }
+
+            if (worthIt) {
+                onlyGoodMove = main.OthersBelow(root, rootMoves, numMoves, bestMove, depth / 2 + 1, bestScore - OnlyMoveMargin);
+                if (state.IsCancelled()) break;
+                testedMove = bestMove;
+            }
+
+            traits.WinsMaterial = winsMaterial;
+            traits.LegalMoves = static_cast<int>(numMoves);
+            traits.Recapture = takesBack(bestMove) && exchange >= 0;
+            traits.OnlyRecapture = traits.Recapture && recaptures == 1;
+            traits.Sacrifice = exchange < -SacrificeMargin;
+            traits.OnlyGoodMove = onlyGoodMove;
+            traits.LateGame = root.GetFullMoveNumber() > 30 || root.GetHalfMoveClock() >= 20;
+
+            const int64_t elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - requestStart).count();
+            const IterationResult iteration{elapsed, depth, bestScore, rootEffort, bestMove, traits};
+
+            if (ponder) {
+                // observed even before the hit, so the hit can judge right away
+                std::lock_guard guard(ponder->m_Mutex);
+                ponder->m_Limit.Observe(iteration);
+                ponder->m_Score = bestScore;
+                stableIterations = ponder->m_Limit.StableIterations();
+
+                const std::optional<TimeBudget>& hit = ponder->m_Budget;
+
+                if (hit && hit->Hard > hit->Soft) {
+                    if (ponder->m_Limit.ShouldStop(*hit)) break;
+
+                    // same clock as applyBudget, counted from the ponder start
+                    SetDeadline(state, ponder->m_Start, ponder->m_Limit.Limit(*hit));
+                }
+            } else {
+                softLimit.Observe(iteration);
+                stableIterations = softLimit.StableIterations();
+
+                if (softLimit.ShouldStop(budget)) break;
+
+                // obvious and drawn positions cut a running iteration short too
+                if (budget.Clock) SetDeadline(state, requestStart, softLimit.Limit(budget));
+            }
         }
 
         // fully searched mate that held can't improve
@@ -2056,6 +2200,12 @@ Move Engine::Impl::search(const Game& game, bool timed, int limit, bool useOpeni
         }
 
         lastMate = bestScore > MateThreshold ? bestScore : 0;
+    }
+
+    // a ponder only counts once it is hit, see Engine::Ponder
+    if (adaptive && !ponder && bestScore > -Inf) {
+        LastScore = bestScore;
+        LastRoot = root.GetHash();
     }
 
     return bestMove;
@@ -2085,6 +2235,10 @@ void Engine::SetEngineColor(PieceColor color) {
 
 void Engine::SetMoveOverhead(int ms) {
     m_Impl->MoveOverhead = std::max(0, ms);
+}
+
+void Engine::SetMaxPonderTime(int ms) {
+    m_Impl->MaxPonderTime = std::max(0, ms);
 }
 
 void Engine::SetMinimumThinkingTime(int ms) {
@@ -2121,6 +2275,10 @@ int Engine::GetMoveOverhead() const noexcept {
     return m_Impl->MoveOverhead;
 }
 
+int Engine::GetMaxPonderTime() const noexcept {
+    return m_Impl->MaxPonderTime;
+}
+
 int Engine::GetMinimumThinkingTime() const noexcept {
     return m_Impl->MinimumThinkingTime;
 }
@@ -2131,23 +2289,133 @@ void Engine::SetInfoCallback(std::function<void(const SearchInfo&)> callback) {
 }
 
 Move Engine::FindBestMoveByFixedTime(const Game& game, int thinkTimeMs, bool useOpeningBook, std::stop_token stop) {
-    return m_Impl->search(game, true, thinkTimeMs, useOpeningBook, stop);
+    return m_Impl->search(game, true, {thinkTimeMs, thinkTimeMs}, useOpeningBook, stop);
 }
 
 Move Engine::FindBestMoveByClock(const Game& game, const TimeControl& timeControl, bool useOpeningBook, std::stop_token stop) {
     const TimeBudget budget = TimeManager::FromClock(game.GetBoard(), timeControl, m_Impl->timeSettings());
 
-    return m_Impl->search(game, true, budget.Soft, useOpeningBook, stop, budget.Hard);
+    return m_Impl->search(game, true, budget, useOpeningBook, stop);
 }
 
 Move Engine::FindBestMoveByBaseTime(const Game& game, int baseTimeMs, bool useOpeningBook, std::stop_token stop) {
     const TimeBudget budget = TimeManager::FromThinkTime(game.GetBoard(), baseTimeMs, m_Impl->timeSettings());
 
-    return m_Impl->search(game, true, budget.Soft, useOpeningBook, stop, budget.Hard);
+    return m_Impl->search(game, true, budget, useOpeningBook, stop);
 }
 
 Move Engine::FindBestMoveByDepth(const Game& game, int depth, bool useOpeningBook, std::stop_token stop) {
-    return m_Impl->search(game, false, depth, useOpeningBook, stop);
+    return m_Impl->search(game, false, {depth, depth}, useOpeningBook, stop);
+}
+
+void PonderControl::applyBudget() noexcept {
+    if (!m_State || !m_Hit) return;
+
+    // ends at its depth, the ponder limit no longer applies
+    if (!m_Budget) {
+        m_State->Deadline = std::chrono::steady_clock::time_point::max();
+        return;
+    }
+
+    const auto now = std::chrono::steady_clock::now();
+
+    // counted from the ponder start, so never later than now + hard on the real clock
+    m_State->Deadline = std::max(now, m_Start + std::chrono::milliseconds(m_Limit.Limit(*m_Budget)));
+
+    const int64_t elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - m_Start).count();
+
+    if (m_Budget->Hard > m_Budget->Soft && m_Limit.Expired(*m_Budget, elapsed)) m_State->Cancel();
+}
+
+void PonderControl::hit(std::optional<TimeBudget> budget) noexcept {
+    {
+        std::lock_guard lock(m_Mutex);
+
+        m_Hit = true;
+        m_Budget = budget;
+        m_Late = m_Start != std::chrono::steady_clock::time_point{} && std::chrono::steady_clock::now() - m_Start >= m_MaxTime;
+        applyBudget();
+    }
+
+    m_Changed.notify_all();
+}
+
+Move Engine::Ponder(const Game& game, PonderControl& control, bool useOpeningBook, std::stop_token stop, int maxDepth) {
+    const bool byDepth = maxDepth > 0;
+    const int depth = byDepth ? maxDepth : Tables::Search::MaxDepth;
+
+    {
+        std::lock_guard lock(control.m_Mutex);
+        control.m_MaxTime = std::chrono::milliseconds(m_Impl->MaxPonderTime.load());
+    }
+
+    // no move deadline until the hit, only the ponder limit
+    const Move move = m_Impl->search(game, !byDepth, byDepth ? TimeBudget{depth, depth} : TimeBudget{0, 0}, useOpeningBook, stop, &control);
+
+    // finished early (book, only move, mate): hold the move until it is asked for
+    std::unique_lock lock(control.m_Mutex);
+    control.m_Changed.wait(lock, stop, [&control]() { return control.m_Hit; });
+
+    // the ponder was cut off and this move wants longer than it got: search on, the hash keeps the work
+    const bool searchAgain = control.m_Late && !stop.stop_requested() &&
+        (!control.m_Budget || control.m_Budget->Soft > control.m_MaxTime.count());
+
+    if (searchAgain) {
+        const std::optional<TimeBudget> budget = control.m_Budget;
+        lock.unlock();
+
+        return m_Impl->search(game, budget.has_value(), budget ? *budget : TimeBudget{depth, depth}, useOpeningBook, stop);
+    }
+
+    if (control.m_Hit && control.m_Score) {
+        m_Impl->LastScore = *control.m_Score;
+        m_Impl->LastRoot = game.GetBoard().GetHash();
+    }
+
+    return move;
+}
+
+void Engine::PonderHitByClock(PonderControl& control, const Game& game, const TimeControl& timeControl) const {
+    control.hit(TimeManager::FromClock(game.GetBoard(), timeControl, m_Impl->timeSettings()));
+}
+
+void Engine::PonderHitByBaseTime(PonderControl& control, const Game& game, int baseTimeMs) const {
+    control.hit(TimeManager::FromThinkTime(game.GetBoard(), baseTimeMs, m_Impl->timeSettings()));
+}
+
+void Engine::PonderHitByDepth(PonderControl& control) const {
+    control.hit(std::nullopt);
+}
+
+Move Engine::PredictReply(const Game& game) {
+    const Board& board = game.GetBoard();
+    const std::vector<Move> legal = board.GetLegalMoves();
+
+    if (legal.size() == 1u) return legal.front();
+
+    std::lock_guard lock(m_Impl->SearchMutex);
+
+    if (TranspositionTable::Entry entry; m_Impl->TT.Peek(board.GetHash(), entry)) {
+        for (const Move move : legal) {
+            // the table keeps only squares and promotion
+            if (move.StartingSquare != entry.BestMove.StartingSquare || move.TargetSquare != entry.BestMove.TargetSquare) continue;
+            if (IsPromotion(move.Flag) && PromotionPiece(move.Flag) != PromotionPiece(entry.BestMove.Flag)) continue;
+
+            return move;
+        }
+    }
+
+    return Move();
+}
+
+Evaluation Engine::ToEvaluation(const SearchInfo& info, PieceColor sideToMove) noexcept {
+    const bool white = sideToMove == PieceColor::White;
+    const int score = white ? info.Score : -info.Score;
+
+    std::optional<int> mate = info.Mate;
+    if (mate && !white) mate = -*mate;
+
+    return Evaluation{.Score = score, .Mate = mate, .Confidence = CentripawnToUniform(score)};
 }
 
 Evaluation Engine::Evaluate(const Game& game, int thinkTimeMs, std::stop_token stop) {

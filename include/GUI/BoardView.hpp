@@ -151,6 +151,9 @@ private:
 
     std::vector<CaptureGhost> m_Ghosts;
 
+    // pieces fading back onto the board
+    std::vector<SquareEffect> m_Returning;
+
     struct KingAlert {
         uint8_t Square{Chess::NullPos};
         bool Mate{false};
@@ -223,6 +226,10 @@ public:
     void AddMarker(int idx);
 
     void AnimateMove(Chess::Move move, bool animate);
+
+    // glides the pieces from an earlier shown board to the one shown now,
+    // turned if the board was flipped in between
+    void AnimateJump(const Chess::Board& before, bool turned = false);
 
     void ShowGameOver(BannerTone tone, std::string title, std::string subtitle, bool confetti);
 

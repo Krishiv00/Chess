@@ -1,12 +1,17 @@
 #pragma once
 
+#include <chrono>
+#include <condition_variable>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <stop_token>
 
 #include "Chess/Board.hpp"
 #include "Chess/TimeManager.hpp"
+
+struct SearchState;
 
 namespace Chess {
     struct SearchInfo {
@@ -31,6 +36,31 @@ namespace Chess {
         float Confidence;
     };
 
+    class PonderControl {
+    private:
+        friend class Engine;
+
+        std::mutex m_Mutex;
+        std::condition_variable_any m_Changed;
+
+        // set while the search runs
+        SearchState* m_State{nullptr};
+        std::chrono::steady_clock::time_point m_Start{};
+        SoftLimit m_Limit;
+        std::optional<int> m_Score;
+
+        bool m_Hit{false};
+        // hit only after the ponder had already reached its time limit
+        bool m_Late{false};
+        std::chrono::milliseconds m_MaxTime{0};
+
+        // no budget means the search has its own end (depth)
+        std::optional<TimeBudget> m_Budget;
+
+        void applyBudget() noexcept;
+        void hit(std::optional<TimeBudget> budget) noexcept;
+    };
+
     class Engine {
     private:
         struct Impl;
@@ -53,6 +83,8 @@ namespace Chess {
         void SetEngineColor(PieceColor color);
 
         void SetMoveOverhead(int ms);
+        // longest one ponder may search before it idles
+        void SetMaxPonderTime(int ms);
         void SetMinimumThinkingTime(int ms);
 
         void NewGame();
@@ -60,7 +92,22 @@ namespace Chess {
 
         void Prepare();
 
+        // searches a position that may come up, on the opponent's time.
         [[nodiscard]]
+        Move Ponder(const Game& game, PonderControl& control, bool useOpeningBook = true, std::stop_token stop = {}, int maxDepth = 0);
+
+        // the expected position happened. time already pondered counts as time spent on this move
+        void PonderHitByClock(PonderControl& control, const Game& game, const TimeControl& timeControl) const;
+        void PonderHitByBaseTime(PonderControl& control, const Game& game, int baseTimeMs) const;
+        void PonderHitByDepth(PonderControl& control) const;
+
+        // reply to expect from the side to move, null move if unknown
+        [[nodiscard]]
+        Move PredictReply(const Game& game);
+
+        // a search report, scored for the side to move, as an evaluation from white's side
+        [[nodiscard]]
+        static Evaluation ToEvaluation(const SearchInfo& info, PieceColor sideToMove) noexcept;
 
         [[nodiscard]]
         unsigned int GetThreads() const noexcept;
@@ -73,6 +120,8 @@ namespace Chess {
 
         [[nodiscard]]
         int GetMoveOverhead() const noexcept;
+        [[nodiscard]]
+        int GetMaxPonderTime() const noexcept;
 
         [[nodiscard]]
         int GetMinimumThinkingTime() const noexcept;

@@ -26,25 +26,37 @@ public:
     };
 
 private:
-    struct Snapshot {
+    // the game after some number of moves
+    struct Ply {
         Chess::Game Position;
         Chess::Move LastMove;
-        std::vector<Entry> History;
-        Chess::PieceColor FirstSide;
-        unsigned int FirstMoveNumber;
         OpeningTracker Opening;
+    };
+
+    struct Snapshot {
+        std::vector<Ply> Timeline;
+        std::vector<Entry> History;
+        std::size_t BranchPly;
+        GameResult Result;
+        std::optional<Chess::PieceColor> Winner;
     };
 
     void updateResult();
 
-    Chess::Game m_Position;
-    Chess::Move m_LastMove;
+    // one entry more than the history, the first is the start
+    std::vector<Ply> m_Timeline = std::vector<Ply>(1);
 
     std::vector<Entry> m_History;
     Chess::PieceColor m_FirstSide{Chess::PieceColor::White};
     unsigned int m_FirstMoveNumber{1};
 
-    OpeningTracker m_Opening;
+    // set while looking back, the live game is never touched by it
+    std::optional<std::size_t> m_View;
+
+    [[nodiscard]]
+    inline const Ply& viewed() const noexcept {
+        return m_Timeline[ViewPly()];
+    }
 
     GameResult m_Result{GameResult::None};
     std::optional<Chess::PieceColor> m_Winner;
@@ -58,6 +70,62 @@ public:
     bool Reset(const std::string& fen = Chess::DefaultFEN);
 
     void DoMove(Chess::Move move);
+
+    // takes back the last moves, a result from the board goes with them
+    void Undo(std::size_t plies);
+
+    // shows the game after this many moves, the last one is live
+    inline void View(std::size_t ply) noexcept {
+        if (ply >= m_History.size()) m_View.reset();
+        else m_View = ply;
+    }
+
+    [[nodiscard]]
+    inline bool Viewing() const noexcept {
+        return m_View.has_value();
+    }
+
+    [[nodiscard]]
+    inline std::size_t ViewPly() const noexcept {
+        return m_View.value_or(m_History.size());
+    }
+
+    [[nodiscard]]
+    inline const Chess::Game& ViewPosition() const noexcept {
+        return viewed().Position;
+    }
+
+    [[nodiscard]]
+    inline const Chess::Board& ViewBoard() const noexcept {
+        return viewed().Position.GetBoard();
+    }
+
+    [[nodiscard]]
+    inline Chess::Move ViewLastMove() const noexcept {
+        return viewed().LastMove;
+    }
+
+    [[nodiscard]]
+    inline std::string_view ViewOpening() const noexcept {
+        return viewed().Opening.Name();
+    }
+
+    [[nodiscard]]
+    inline GameResult ViewResult() const noexcept {
+        return m_View ? GameResult::None : m_Result;
+    }
+
+    // resigning, agreeing and leaving are final
+    [[nodiscard]]
+    inline bool ResultAllowsUndo() const noexcept {
+        return m_Result != GameResult::Resignation && m_Result != GameResult::Abandoned && m_Result != GameResult::DrawAgreement;
+    }
+
+    // moves before this one can't be taken back while inspecting
+    [[nodiscard]]
+    inline std::size_t MinPly() const noexcept {
+        return m_Inspection ? m_Inspection->BranchPly : 0u;
+    }
 
     void Resign(Chess::PieceColor loser);
     void Abandon(Chess::PieceColor loser);
@@ -73,12 +141,12 @@ public:
 
     [[nodiscard]]
     inline const Chess::Game& Position() const noexcept {
-        return m_Position;
+        return m_Timeline.back().Position;
     }
 
     [[nodiscard]]
     inline const Chess::Board& Board() const noexcept {
-        return m_Position.GetBoard();
+        return m_Timeline.back().Position.GetBoard();
     }
 
     [[nodiscard]]
@@ -88,7 +156,7 @@ public:
 
     [[nodiscard]]
     inline Chess::Move LastMove() const noexcept {
-        return m_LastMove;
+        return m_Timeline.back().LastMove;
     }
 
     [[nodiscard]]
@@ -108,7 +176,7 @@ public:
 
     [[nodiscard]]
     inline std::string_view Opening() const noexcept {
-        return m_Opening.Name();
+        return m_Timeline.back().Opening.Name();
     }
 
     [[nodiscard]]

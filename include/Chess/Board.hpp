@@ -218,6 +218,7 @@ namespace Chess {
     private:
         Board m_Board;
         std::vector<uint64_t> m_History;
+        int m_RecaptureSquare{NullPos};
 
     public:
         Game();
@@ -226,6 +227,16 @@ namespace Chess {
         void Reset(const Board& board);
 
         void DoMove(Move move);
+
+        // where the last move captured, NullPos if it didn't
+        [[nodiscard]]
+        inline int GetRecaptureSquare() const noexcept {
+            return m_RecaptureSquare;
+        }
+
+        // same position reached through the same positions
+        [[nodiscard]]
+        bool Matches(const Game& other) const noexcept;
 
         [[nodiscard]]
         bool IsThreefoldRepetition() const noexcept;

@@ -4,7 +4,7 @@ void Game::updateResult() {
     m_Result = GameResult::None;
     m_Winner.reset();
 
-    switch (m_Position.GetOutcome()) {
+    switch (Position().GetOutcome()) {
     case Chess::Outcome::Checkmate:
         m_Result = GameResult::Checkmate;
         m_Winner = Chess::InvertColor(SideToMove());
@@ -22,17 +22,17 @@ bool Game::Reset(const std::string& fen) {
     if (!placement || !Chess::Notation::IsPlausible(*placement)) return false;
 
     m_Inspection.reset();
+    m_View.reset();
 
-    m_Position.Reset(Chess::Board(*placement));
+    m_Timeline.assign(1, Ply{});
+    m_Timeline.back().Position.Reset(Chess::Board(*placement));
+    m_Timeline.back().Opening.Reset(Board());
 
-    m_LastMove = Chess::Move();
     m_DrawOfferedBy.reset();
 
     m_History.clear();
     m_FirstSide = placement->SideToMove;
     m_FirstMoveNumber = placement->FullMoveNumber;
-
-    m_Opening.Reset(Board());
 
     updateResult();
 
@@ -42,13 +42,29 @@ bool Game::Reset(const std::string& fen) {
 void Game::DoMove(Chess::Move move) {
     std::string san = Chess::Notation::ToSan(Board(), move);
 
-    m_Position.DoMove(move);
-    m_LastMove = move;
-    m_DrawOfferedBy.reset();
+    Ply next = m_Timeline.back();
+    next.Position.DoMove(move);
+    next.LastMove = move;
+    next.Opening.Update(next.Position.GetBoard());
 
+    m_Timeline.push_back(std::move(next));
     m_History.push_back({move, std::move(san)});
 
-    m_Opening.Update(Board());
+    m_DrawOfferedBy.reset();
+    m_View.reset();
+
+    updateResult();
+}
+
+void Game::Undo(std::size_t plies) {
+    if (plies == 0u || plies > m_History.size() - MinPly()) return;
+
+    m_History.resize(m_History.size() - plies);
+    m_Timeline.resize(m_History.size() + 1u);
+
+    m_DrawOfferedBy.reset();
+    m_View.reset();
+
     updateResult();
 }
 
@@ -77,7 +93,18 @@ void Game::AcceptDraw() {
 void Game::BeginInspection() {
     if (m_Inspection) return;
 
-    m_Inspection = Snapshot{m_Position, m_LastMove, m_History, m_FirstSide, m_FirstMoveNumber, m_Opening};
+    // the side line starts from the position on screen
+    const std::size_t ply = ViewPly();
+
+    m_Inspection = Snapshot{m_Timeline, m_History, ply, m_Result, m_Winner};
+
+    m_History.resize(ply);
+    m_Timeline.resize(ply + 1u);
+
+    m_DrawOfferedBy.reset();
+    m_View.reset();
+
+    updateResult();
 }
 
 void Game::EndInspection() {
@@ -86,13 +113,13 @@ void Game::EndInspection() {
     Snapshot snapshot = std::move(*m_Inspection);
     m_Inspection.reset();
 
-    m_Position = std::move(snapshot.Position);
-    m_LastMove = snapshot.LastMove;
+    m_Timeline = std::move(snapshot.Timeline);
     m_History = std::move(snapshot.History);
-    m_FirstSide = snapshot.FirstSide;
-    m_FirstMoveNumber = snapshot.FirstMoveNumber;
-    m_Opening = std::move(snapshot.Opening);
-    m_DrawOfferedBy.reset();
 
-    updateResult();
+    // as it was, a resignation can't be read off the board
+    m_Result = snapshot.Result;
+    m_Winner = snapshot.Winner;
+
+    m_DrawOfferedBy.reset();
+    m_View.reset();
 }

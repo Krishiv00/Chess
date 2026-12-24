@@ -694,6 +694,27 @@ void Net::Session::lostPeer(const std::string& reason) {
     }
 }
 
+// digits only, a few of them, separated by single spaces
+static bool IsNumbers(const std::string& text, int count) {
+    int fields = 0;
+    std::size_t length = 0;
+
+    for (std::size_t i = 0; i <= text.size(); ++i) {
+        if (i == text.size() || text[i] == ' ') {
+            if (length == 0 || length > 5) return false;
+
+            ++fields;
+            length = 0;
+        } else if (text[i] >= '0' && text[i] <= '9') {
+            ++length;
+        } else {
+            return false;
+        }
+    }
+
+    return fields == count;
+}
+
 void Net::Session::Send(EventType type, const std::string& text, bool flag, bool option, bool assist) {
     if (!Connected()) return;
 
@@ -707,7 +728,10 @@ void Net::Session::Send(EventType type, const std::string& text, bool flag, bool
     case EventType::RematchOffer: m_Peer.Send("REMATCH"); break;
     case EventType::RematchAccept: m_Peer.Send("REMATCHYES"); break;
     case EventType::RematchDecline: m_Peer.Send("REMATCHNO"); break;
-    case EventType::Sync: if (text.size() <= 5 && std::all_of(text.begin(), text.end(), [](unsigned char c) { return std::isdigit(c); })) m_Peer.Send("SYNC " + text); break;
+    case EventType::Sync: if (IsNumbers(text, 3)) m_Peer.Send("SYNC " + text); break;
+    case EventType::UndoRequest: if (IsNumbers(text, 1)) m_Peer.Send("UNDO " + text); break;
+    case EventType::UndoAccept: if (IsNumbers(text, 1)) m_Peer.Send("UNDOYES " + text); break;
+    case EventType::UndoDecline: if (IsNumbers(text, 1)) m_Peer.Send("UNDONO " + text); break;
     default: break;
     }
 }
@@ -1026,9 +1050,13 @@ void Net::Session::handleLine(const std::string& line) {
     } else if (command == "MOVE") {
         if (IsMoveToken(argument)) queue(EventType::Move, argument);
     } else if (command == "SYNC") {
-        if (!argument.empty() && argument.size() <= 5 && std::all_of(argument.begin(), argument.end(), [](unsigned char c) { return std::isdigit(c); })) {
-            queue(EventType::Sync, argument);
-        }
+        if (IsNumbers(argument, 3)) queue(EventType::Sync, argument);
+    } else if (command == "UNDO") {
+        if (IsNumbers(argument, 1)) queue(EventType::UndoRequest, argument);
+    } else if (command == "UNDOYES") {
+        if (IsNumbers(argument, 1)) queue(EventType::UndoAccept, argument);
+    } else if (command == "UNDONO") {
+        if (IsNumbers(argument, 1)) queue(EventType::UndoDecline, argument);
     } else if (command == "RESIGN") {
         queue(EventType::Resign);
     } else if (command == "DRAW") {
