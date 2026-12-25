@@ -371,7 +371,9 @@ struct Net::RelayLink::State {
                 if (Current == Phase::Paired && failedFor > RelayDeadAfter) return Finish(Phase::Dead);
 
                 Sleep(1.f);
-            } else if (reply.Status == 200) {
+            }
+
+            else if (reply.Status == 200) {
                 failedFor = 0.f;
 
                 std::lock_guard lock(Mutex);
@@ -392,14 +394,20 @@ struct Net::RelayLink::State {
 
                     if (line.size() > MaxLine || In.size() > MaxRelayLines) return Finish(Phase::Dead);
                 }
+            }
+
             // 204 = nothing new
-            } else if (reply.Status == 204) {
+            else if (reply.Status == 204) {
                 failedFor = 0.f;
+            }
+
             // relay forgot our room, register again
-            } else if (IsHost && Current != Phase::Paired) {
+            else if (IsHost && Current != Phase::Paired) {
                 registered = false;
                 Current = Phase::Connecting;
-            } else {
+            }
+
+            else {
                 return Finish(Phase::Dead);
             }
         }

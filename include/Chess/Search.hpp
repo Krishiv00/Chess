@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <functional>
@@ -45,19 +46,22 @@ namespace Chess {
     class PonderControl {
     private:
         friend class Engine;
+        friend struct ::SearchState;
 
         std::mutex m_Mutex;
         std::condition_variable_any m_Changed;
 
-        SearchState* m_State{nullptr};
-        std::chrono::steady_clock::time_point m_Start{};
-        SoftLimit m_Limit;
-        std::optional<TimeBudget> m_Budget; // set on hit, none = depth limited
-        std::optional<int> m_Score;
-        bool m_Hit{false};
+        // published last, the two fields below are fixed once it reads true
+        std::atomic<bool> m_Hit{false};
+        std::optional<TimeBudget> m_Budget; // none = depth limited
+        std::chrono::steady_clock::time_point m_HitTime{};
 
-        void applyBudget() noexcept;
+        // what the search learned, only its own thread touches these
+        std::optional<int> m_Score;
+        float m_TimeReduction{1.f};
+
         void hit(std::optional<TimeBudget> budget) noexcept;
+        void waitForHit(std::stop_token stop);
     };
 
     class Engine {
@@ -145,6 +149,9 @@ namespace Chess {
 
         [[nodiscard]]
         SearchResult FindBestMoveByDepth(const Game& game, int depth, bool useOpeningBook = true, std::stop_token stop = {});
+
+        // to a depth for reading the score, not for choosing a move
+        void AnalyseByDepth(const Game& game, int depth, std::stop_token stop = {});
 
         [[nodiscard]]
         Evaluation Evaluate(const Game& game, int thinkTimeMs, std::stop_token stop = {});

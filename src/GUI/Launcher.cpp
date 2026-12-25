@@ -80,7 +80,7 @@ static void Maximize(sf::WindowHandle handle) {
 // loaded at runtime, so there is no link dependency
 class X11 final {
 private:
-    using OpenDisplayFn = Display*(*)(const char*);
+    using OpenDisplayFn = Display * (*)(const char*);
     using InternAtomFn = Atom(*)(Display*, const char*, Bool);
     using GetPropertyFn = int (*)(Display*, Window, Atom, long, long, Bool, Atom, Atom*, int*, unsigned long*, unsigned long*, unsigned char**);
     using SendEventFn = Status(*)(Display*, Window, Bool, long, XEvent*);

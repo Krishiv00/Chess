@@ -768,7 +768,7 @@ static Score PositionalTerms(const uint64_t* pm, int c) noexcept {
         const uint64_t rows = c == 0 ? (1ull << (row * 8)) - 1ull : (row == 7 ? 0ull : ~0ull << ((row + 1) * 8));
 
         return rows;
-    };
+        };
 
     Score score{0, 0};
     unsigned int files = 0u;

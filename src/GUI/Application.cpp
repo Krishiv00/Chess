@@ -696,6 +696,7 @@ bool Application::startNewGame(GameMode mode, bool playAsBlack, const std::strin
 
     m_Engine.Engine().NewGame();
     m_Analysis.NewGame();
+    m_Readings.clear();
     m_EvalBar.SetEval(0.5f, "0.0");
 
     m_DrawPending = false;
@@ -880,6 +881,8 @@ void Application::answerUndo(bool accept) {
 #pragma region Engine and game end
 
 void Application::afterPositionChanged() {
+    m_PonderPending = false;
+
     if (m_Game.Over() || m_Game.Inspecting() || m_Mode != GameMode::Engine) {
         m_Engine.StopPonder();
         return;
@@ -888,20 +891,35 @@ void Application::afterPositionChanged() {
     // engine's turn, else ponder on theirs
     if (m_Game.SideToMove() == engineColor()) {
         startSearch(false);
-    } else if (m_Settings.Ponder && !m_Engine.Thinking()) {
-        m_Engine.Engine().SetEngineColor(engineColor());
-        m_Engine.Ponder(m_Game.Position(), searchLimit());
+    } else {
+        m_PonderPending = m_Settings.Ponder;
     }
+}
+
+void Application::startPonderWhenFree() {
+    if (!m_PonderPending || m_Engine.Thinking() || m_Analysis.Busy()) return;
+
+    m_PonderPending = false;
+
+    if (m_Game.Over() || m_Game.Inspecting() || m_Mode != GameMode::Engine || m_Game.SideToMove() == engineColor()) return;
+
+    m_Engine.Engine().SetEngineColor(engineColor());
+    m_Engine.Ponder(m_Game.Position(), searchLimit());
 }
 
 void Application::startSearch(bool suggestion) {
     if (m_Game.Over() || m_Engine.Thinking() || !engineAssist()) return;
 
     const Chess::PieceColor side = m_Game.SideToMove();
+    const bool ownMove = !suggestion && m_Mode == GameMode::Engine && side == engineColor();
+
+    // the engine gets the CPU to itself, its own scores feed the bar meanwhile
+    m_Analysis.Stop();
+    m_PonderPending = false;
 
     m_Engine.Engine().SetEngineColor(side);
 
-    m_Engine.Search(m_Game.Position(), searchLimit(), suggestion);
+    m_Engine.Search(m_Game.Position(), searchLimit(), suggestion, ownMove);
 }
 
 SearchLimit Application::searchLimit() const {
@@ -1020,7 +1038,23 @@ void Application::endGame() {
     concludeIfOver();
 }
 
+void Application::recordReading(const PositionReading& reading) {
+    const auto [entry, added] = m_Readings.try_emplace(reading.Key, reading.Value);
+
+    if (!added && (reading.Value.Done || reading.Value.Depth >= entry->second.Depth)) entry->second = reading.Value;
+}
+
 void Application::syncEvaluation() {
+    // against the engine the bar scores the way the engine plays
+    if (m_Analysis.SetRules(m_Settings.CatchAll && m_Mode == GameMode::Engine, engineColor())) m_Readings.clear();
+
+    // the engine's own search reports live
+    if (const std::optional<PositionReading> reading = m_Engine.TakeReading()) {
+        recordReading(*reading);
+    }
+
+    if (const std::optional<PositionReading> reading = m_Analysis.Latest()) recordReading(*reading);
+
     // a pending draw lapses once the position moves on
     if (m_DrawPending && (m_Game.Over() || m_Game.Inspecting() || m_Game.History().size() != m_DrawPly)) m_DrawPending = false;
 
@@ -1040,16 +1074,23 @@ void Application::syncEvaluation() {
     }
 
     // a draw is judged on the live position, even while looking back
-    m_Analysis.Analyse(m_DrawPending ? m_Game.Position() : m_Game.ViewPosition());
+    const Chess::Game& game = m_DrawPending ? m_Game.Position() : m_Game.ViewPosition();
+    const int depth = m_DrawPending ? std::max(m_Settings.EvalDepth, Tables::Analysis::DrawDepth) : m_Settings.EvalDepth;
 
-    const std::optional<AnalysisRunner::Reading> reading = m_Analysis.Latest();
-    if (!reading) return;
+    const auto it = m_Readings.find(PositionKey(game));
+    const Reading* reading = it == m_Readings.end() ? nullptr : &it->second;
 
-    if (reading->Depth >= Tables::Analysis::ShowDepth || reading->Done || reading->Eval.Mate) {
+    if (reading) {
         m_EvalBar.SetEval(reading->Eval.Confidence, FormatEvaluation(reading->Eval));
     }
 
-    if (m_DrawPending && (reading->Depth >= Tables::Analysis::DrawDepth || reading->Done)) decideDraw(reading->Eval);
+    // only what is still missing, and never beside the engine's search
+    const bool needed = (!reading || (!reading->Done && reading->Depth < depth)) && !m_Engine.Thinking();
+
+    if (needed) m_Analysis.Analyse(game, depth);
+    else m_Analysis.Stop();
+
+    if (m_DrawPending && reading && (reading->Depth >= Tables::Analysis::DrawDepth || reading->Done)) decideDraw(reading->Eval);
 }
 
 std::string Application::buildPgn() const {
@@ -1708,12 +1749,15 @@ void Application::Update(float deltaTime, sf::Vector2i mousePosition) {
 
     // engine result
     if (const std::optional<EngineRunner::Result> result = m_Engine.Take()) {
+        // the search is over, keep its last score
+        if (const std::optional<PositionReading> reading = m_Engine.TakeReading()) {
+            recordReading(*reading);
+        }
+
         if (result->Move && !m_Game.Over()) {
             if (result->Suggestion) {
                 snapToLive();
                 m_BoardView.AddMarker(result->Move.StartingSquare);
-                // the hint took the engine away from pondering
-                afterPositionChanged();
             } else if (!online()) {
                 applyMove(result->Move, true);
             } else if (!m_Game.Inspecting() && m_Net.Connected() && m_Takeback != Takeback::Sent && m_Game.SideToMove() == m_PlayerColor) {
@@ -1753,8 +1797,9 @@ void Application::Update(float deltaTime, sf::Vector2i mousePosition) {
         notify("Draw offer expired");
     }
 
-    // evaluation, then board
+    // evaluation, then pondering once it is done, then board
     syncEvaluation();
+    startPonderWhenFree();
 
     m_BoardView.SetInteractive(humanCanMove());
     m_BoardView.SetInspection(m_Game.Inspecting());
@@ -1801,17 +1846,15 @@ bool Application::HandleKeyPressed(sf::Keyboard::Scancode key, bool control) {
         return true;
     }
 
-    using Scancode = sf::Keyboard::Scancode;
-
     const std::size_t ply = m_Game.ViewPly();
 
-    if (key == Scancode::Left && ply) browseTo(ply - 1);
-    else if (key == Scancode::Right) browseTo(ply + 1);
-    else if (key == Scancode::Home) browseTo(0);
-    else if (key == Scancode::End) browseTo(m_Game.History().size());
-    else if (key == Scancode::Z && control) requestUndo();
+    if (key == sf::Keyboard::Scancode::Left && ply) browseTo(ply - 1);
+    else if (key == sf::Keyboard::Scancode::Right) browseTo(ply + 1);
+    else if (key == sf::Keyboard::Scancode::Home) browseTo(0);
+    else if (key == sf::Keyboard::Scancode::End) browseTo(m_Game.History().size());
+    else if (key == sf::Keyboard::Scancode::Z && control) requestUndo();
 
-    return key != Scancode::Escape;
+    return key != sf::Keyboard::Scancode::Escape;
 }
 
 void Application::HandleTextEntered(char32_t unicode) {

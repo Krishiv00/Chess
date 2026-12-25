@@ -41,6 +41,7 @@ static void VisitFields(Self& self, Visitor&& visit) {
     visit("Theme", self.Theme);
     visit("PieceSet", self.PieceSet);
     visit("ShowEvalBar", self.ShowEvalBar);
+    visit("EvalDepth", self.EvalDepth);
     visit("ShowMoveList", self.ShowMoveList);
     visit("ShowCoordinates", self.ShowCoordinates);
     visit("SoundEnabled", self.SoundEnabled);
@@ -62,9 +63,7 @@ static void FromText(const std::string& text, T& value) {
     } else if constexpr (std::is_same_v<T, bool>) {
         value = text == "true";
     } else {
-        using Integer = std::conditional_t<std::is_enum_v<T>, int, T>;
-
-        Integer parsed{};
+        std::conditional_t<std::is_enum_v<T>, int, T> parsed{};
         const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), parsed);
 
         if (error == std::errc() && end == text.data() + text.size()) value = static_cast<T>(parsed);
@@ -138,11 +137,9 @@ void Settings::clamp() {
     }
 
     ActiveProfile = std::min(ActiveProfile, ProfileCount - 1);
-
     Threads = std::clamp(Threads, 1, static_cast<int>(Platform::TotalThreads()));
-
     PonderFactor = std::clamp(PonderFactor, 0, Chess::MaxPonderFactor);
-
+    EvalDepth = std::clamp(EvalDepth, Tables::Analysis::MinDepth, Tables::Analysis::MaxDepth);
     Volume = std::clamp(Volume, Limits::VolumeMin, Limits::VolumeMax);
 
     const auto printable = [](std::string& text, std::size_t maxLength) {
@@ -160,11 +157,11 @@ void Settings::ResetEngine() {
     const Settings defaults{};
 
     Profiles = defaults.Profiles;
-    ActiveProfile = defaults.ActiveProfile;
     CatchAll = defaults.CatchAll;
     Ponder = defaults.Ponder;
     PonderFactor = defaults.PonderFactor;
     Threads = defaults.Threads;
+    EvalDepth = defaults.EvalDepth;
 
     clamp();
 }

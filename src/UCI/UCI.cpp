@@ -275,7 +275,7 @@ void UciHandler::commandSetOption(const std::string& command) {
 
     // apply options
     if (name == "Hash") {
-        m_Engine.SetHashSize(Utils::ParseInt(value, 128));
+        m_Engine.SetHashSize(static_cast<unsigned int>(std::clamp(Utils::ParseInt(value, 128), 1, 1024)));
     }
 
     else if (name == "Threads") {

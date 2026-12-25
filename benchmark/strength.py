@@ -51,12 +51,7 @@ ENGINE_OPTIONS = {
     "OwnBook": "false",
 }
 
-MAX_MOVES = 200
-SHOW_BOARD = False # render board in TUI
 CONFIDENCE = 0.95
-
-SEARCH_MIN_NODES = 1000
-SEARCH_MIN_DEPTH = 4
 BOOTSTRAP_ITERS = 2000
 
 UNICODE_PIECES = {
@@ -119,7 +114,7 @@ def sample_from_info(info: dict) -> Optional[MoveSearchSample]:
     depth = info.get("depth")
     nodes = info.get("nodes")
 
-    if not depth or not nodes or depth < SEARCH_MIN_DEPTH or nodes < SEARCH_MIN_NODES:
+    if not depth or not nodes:
         return None
 
     time_s = info.get("time") or 0
@@ -285,9 +280,6 @@ def play_one_game(
         if STOP.is_set():
             return abort()
 
-        if board.fullmove_number > MAX_MOVES:
-            return finish("1/2-1/2")
-
         white_to_move = board.turn == chess.WHITE
         engine = engine_white if white_to_move else engine_black
         try:
@@ -401,24 +393,6 @@ class SearchStats:
         with self.lock:
             diffs = {k: list(v) for k, v in self.pair_diffs.items()}
         return compute_search_efficiency(diffs, CONFIDENCE)
-
-
-def render_board(board: chess.Board, white_name: str, black_name: str) -> Text:
-    t = Text()
-    t.append(f"{black_name}\n", style="bold red")
-    for rank in range(7, -1, -1):
-        t.append(f"{rank + 1} ", style="dim")
-        for file in range(8):
-            piece = board.piece_at(chess.square(file, rank))
-            light = (file + rank) % 2 == 1
-            bg = "on grey35" if light else "on grey15"
-            ch = UNICODE_PIECES.get(piece.symbol(), " ") if piece else " "
-            style = (("bold white " if piece.color else "bold black ") + bg) if piece else bg
-            t.append(f" {ch} ", style=style)
-        t.append("\n")
-    t.append("   a  b  c  d  e  f  g  h\n", style="dim")
-    t.append(f"{white_name}", style="bold cyan")
-    return t
 
 
 def elo_panel(est: EloEstimate, name_a: str, name_b: str) -> Panel:
@@ -574,7 +548,6 @@ class Dashboard:
                 candidates = sorted(wid for wid in states.keys() if wid not in done)
                 if candidates:
                     self.focus_worker_id = candidates[0]
-            focus_id = self.focus_worker_id
 
         est = self.stats.snapshot()
         elapsed = time.time() - self.start
@@ -591,14 +564,6 @@ class Dashboard:
             search_panel(search_est, ENGINE_A_NAME, ENGINE_B_NAME),
             progress_panel(self.stats.completed, self.total, elapsed),
         ]
-
-        if SHOW_BOARD and states:
-            focus = states.get(focus_id) or next(iter(states.values()))
-            parts.append(Panel(
-                Align.center(render_board(focus.board, focus.white_name, focus.black_name), width=30),
-                title=f"Board (worker #{focus.worker_id}, game #{focus.game_index})",
-                border_style="cyan",
-            ))
 
         parts.append(workers_table(states))
         return Group(*parts)

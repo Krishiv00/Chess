@@ -24,10 +24,21 @@ static constexpr inline const float MaxScale = 2.5f;
 static constexpr inline const double MoveHorizon = 50.51;
 // stockfish score units per centipawn, roughly
 static constexpr inline const double ScoreUnit = 3.5;
-// share of stockfish's base budget, lower keeps more clock in reserve
-static constexpr inline const double SoftShare = 0.35;
+// share of stockfish's base budget to aim for, lower keeps more clock in reserve
+static constexpr inline const double SoftShare = 0.5;
+// share the hard limit is a multiple of, apart so the longest think doesn't grow with the target
+static constexpr inline const double StretchShare = 0.35;
+// low on the clock one move gets at most this share of it, plus most of the increment
+static constexpr inline const double LowClockShare = 0.05;
+static constexpr inline const double LowClockIncrement = 0.75;
+// ms, the cap is full below this and gone at twice this
+static constexpr inline const int LowClockMs = 60000;
 // lag samples kept
 static constexpr inline const std::size_t LagWindow = 5;
+
+// least share of its normal time a ponder hit still searches
+static constexpr inline const float ClockHitShare = 0.25f;
+static constexpr inline const float ThinkTimeHitShare = 0.75f;
 
 [[nodiscard]]
 static double PhaseFactor(const Board& board) noexcept {
@@ -162,17 +173,58 @@ float SoftLimit::target(const TimeBudget& budget) const noexcept {
     return soft * m_Scale * TargetCalibration;
 }
 
-bool SoftLimit::ShouldStop(const TimeBudget& budget) const noexcept {
-    if (budget.Clock) return m_Depth > 0 && static_cast<float>(m_LastElapsedMs) >= target(budget);
+bool SoftLimit::ShouldStop(const TimeBudget& budget, int64_t floor) const noexcept {
+    const float goal = std::max(target(budget), static_cast<float>(floor));
+
+    if (budget.Clock) return m_Depth > 0 && static_cast<float>(m_LastElapsedMs) >= goal;
 
     if (m_Depth < 6) return false;
 
     // don't start an iteration that would mostly run past the target
-    return static_cast<float>(m_LastElapsedMs) + 0.5f * m_NextIterationMs >= target(budget);
+    return static_cast<float>(m_LastElapsedMs) + 0.5f * m_NextIterationMs >= goal;
 }
 
-bool SoftLimit::Expired(const TimeBudget& budget, int64_t elapsedMs) const noexcept {
-    return m_Depth >= (budget.Clock ? 1 : 6) && static_cast<float>(elapsedMs) >= target(budget);
+int64_t SoftLimit::Allowance(const TimeBudget& budget) const noexcept {
+    // a plain move time has nothing to judge
+    if (budget.Hard <= budget.Soft) return budget.Hard;
+    // too shallow to judge the move yet
+    if (m_Depth < 6) return budget.Soft;
+
+    return std::min(static_cast<int64_t>(target(budget)), static_cast<int64_t>(budget.Hard));
+}
+
+MoveTimer::MoveTimer(TimeBudget budget, std::chrono::steady_clock::time_point start, bool pondering) noexcept
+    : m_Budget(budget), m_Anchor(start), m_Pondering(pondering) {}
+
+int64_t MoveTimer::Elapsed() const noexcept {
+    return m_Credit + std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - m_Anchor).count();
+}
+
+void MoveTimer::Hit(const TimeBudget& budget, std::chrono::steady_clock::time_point when) noexcept {
+    // the work done while pondering
+    m_Credit = std::max<int64_t>(0, std::chrono::duration_cast<std::chrono::milliseconds>(when - m_Anchor).count());
+
+    m_Budget = budget;
+    m_Anchor = when;
+    m_Pondering = false;
+    m_Hit = true;
+}
+
+int64_t MoveTimer::floor() const noexcept {
+    if (!m_Hit) return 0;
+
+    const float share = m_Budget.Clock ? ClockHitShare : ThinkTimeHitShare;
+
+    return m_Credit + static_cast<int64_t>(share * static_cast<float>(m_Limit.Allowance(m_Budget)));
+}
+
+bool MoveTimer::ShouldStop() const noexcept {
+    return !m_Pondering && m_Limit.ShouldStop(m_Budget, floor());
+}
+
+bool MoveTimer::PonderLimitReached(int factor) const noexcept {
+    // the factor is a multiple of a think time, a game on the clock has none
+    return m_Pondering && !m_Budget.Clock && factor > 0 && Elapsed() >= static_cast<int64_t>(m_Budget.Soft) * factor;
 }
 
 void ClockTracker::Reset() noexcept {
@@ -252,7 +304,7 @@ TimeBudget TimeManager::FromClock(const Board& board, const TimeControl& timeCon
     const auto timeLeft = [&](int clock) {
         const double paid = std::min(overhead * (2.0 + horizon), clock / 2.0);
         return std::max(1.0, clock + increment * std::max(0.0, horizon - 1.0) - paid);
-    };
+        };
 
     const double left = timeLeft(remaining);
 
@@ -277,7 +329,15 @@ TimeBudget TimeManager::FromClock(const Board& board, const TimeControl& timeCon
 
     // soft is what we aim for, hard is how far a difficult position can stretch
     double soft = optScale * left * SoftShare;
-    const double hard = std::min(0.825 * remaining - overhead, maxScale * soft) - 10.0;
+    double hard = std::min(0.825 * remaining - overhead, maxScale * optScale * left * StretchShare) - 10.0;
+
+    // sudden death and running low: no long thinks, fades in from twice the threshold
+    if (movestogo <= 0) {
+        const double cap = remaining * LowClockShare + increment * LowClockIncrement;
+        const double blend = std::clamp(static_cast<double>(remaining - LowClockMs) / LowClockMs, 0.0, 1.0);
+
+        if (hard > cap) hard = cap + (hard - cap) * blend;
+    }
 
     // ponder hits give time back, so spend a bit more
     if (timeControl.Ponder) soft += soft / 4.0;

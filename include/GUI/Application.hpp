@@ -6,6 +6,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "SFML/Graphics.hpp"
@@ -85,6 +86,9 @@ private:
     void concludeIfOver();
     void endGame();
     void syncEvaluation();
+    void recordReading(const PositionReading& reading);
+    // the engine's score for the position it moved from also holds after that move
+    void startPonderWhenFree();
     void decideDraw(const Chess::Evaluation& evaluation);
     void playMoveSound(Chess::Move move, Chess::PieceColor mover);
 
@@ -166,6 +170,11 @@ private:
 
     // separate analyser engine so the game search state stays clean
     AnalysisRunner m_Analysis;
+
+    // best score seen per position of this game, so none is searched twice
+    std::unordered_map<uint64_t, Reading> m_Readings;
+    // waits for the analysis to leave the CPU free
+    bool m_PonderPending{false};
 
     // a draw offer to the engine, waiting for the analysis
     bool m_DrawPending{false};

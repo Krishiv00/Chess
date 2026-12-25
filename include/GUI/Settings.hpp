@@ -6,6 +6,7 @@
 #include <string>
 
 #include "Chess/TimeManager.hpp"
+#include "GUI/Tables.hpp"
 
 namespace Platform {
     [[nodiscard]]
@@ -51,6 +52,7 @@ struct Settings {
     bool Ponder{true};
     int PonderFactor{Chess::DefaultPonderFactor};
     int Threads{1};
+    int EvalDepth{Tables::Analysis::DefaultDepth};
 
     // display
     std::string Theme;

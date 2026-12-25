@@ -43,9 +43,10 @@ namespace Tables {
 
     // background evaluation
     namespace Analysis {
-        constexpr inline const int ShowDepth = 10; // shallower scores jump around
         constexpr inline const int DrawDepth = 18; // enough to answer a draw offer
-        constexpr inline const int MaxDepth = 25;
+        constexpr inline const int MinDepth = 10;
+        constexpr inline const int DefaultDepth = 20; // where the bar stops, unless set otherwise
+        constexpr inline const int MaxDepth = 40;
         constexpr inline const unsigned int HashMB = 32;
     }
 

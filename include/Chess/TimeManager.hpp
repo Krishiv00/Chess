@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <deque>
 #include <optional>
@@ -115,13 +116,72 @@ namespace Chess {
         // call after every finished iteration
         void Observe(const IterationResult& result) noexcept;
 
-        // don't start another iteration
+        // don't start another iteration. floor: never aim for less than this
         [[nodiscard]]
-        bool ShouldStop(const TimeBudget& budget) const noexcept;
+        bool ShouldStop(const TimeBudget& budget, int64_t floor) const noexcept;
 
-        // target already passed, abandon even a running iteration
+        // how long a move with a fixed think time may search, as judged so far
         [[nodiscard]]
-        bool Expired(const TimeBudget& budget, int64_t elapsedMs) const noexcept;
+        int64_t Allowance(const TimeBudget& budget) const noexcept;
+
+    };
+
+    // How long a move has been searched.
+    // Every method must be called from the search thread
+    class MoveTimer {
+    private:
+        TimeBudget m_Budget;
+        SoftLimit m_Limit;
+
+        // time counts from here: the request, or the ponder hit
+        std::chrono::steady_clock::time_point m_Anchor;
+
+        bool m_Pondering;
+        bool m_Hit{false};
+        // searching done before the hit
+        int64_t m_Credit{0};
+
+        // a ponder hit still owes a share of its normal time, however long it pondered
+        [[nodiscard]]
+        int64_t floor() const noexcept;
+
+    public:
+        MoveTimer(TimeBudget budget, std::chrono::steady_clock::time_point start, bool pondering) noexcept;
+
+        [[nodiscard]]
+        inline SoftLimit& Limit() noexcept {
+            return m_Limit;
+        }
+
+        [[nodiscard]]
+        inline const TimeBudget& Budget() const noexcept {
+            return m_Budget;
+        }
+
+        [[nodiscard]]
+        inline bool Pondering() const noexcept {
+            return m_Pondering;
+        }
+
+        // ms of search so far
+        [[nodiscard]]
+        int64_t Elapsed() const noexcept;
+
+        // the ponder turns into the real search, budget is the real one
+        void Hit(const TimeBudget& budget, std::chrono::steady_clock::time_point when) noexcept;
+
+        // time spent asleep isn't searching
+        inline void Exclude(std::chrono::steady_clock::duration paused) noexcept {
+            m_Anchor += paused;
+        }
+
+        // between iterations only, a running one is cut by the hard limit alone
+        [[nodiscard]]
+        bool ShouldStop() const noexcept;
+
+        // pondered as much as it is allowed to, 0 = no limit
+        [[nodiscard]]
+        bool PonderLimitReached(int factor) const noexcept;
     };
 
     // learns lag from the clocks of successive moves

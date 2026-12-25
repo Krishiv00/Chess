@@ -116,16 +116,20 @@ void Application::openMenu(std::size_t tab) {
             addToggle(*page, "Opening book", "Use the engine's own opening book", profile.OwnBook).ShowIf(shown);
         });
 
-        addToggle(*page, "Ponder", "Keep thinking while it's your turn", m_Settings.Ponder, [this]() {
+        addToggle(*page, "Ponder", "Keeps thinking while it's your turn", m_Settings.Ponder, [this]() {
             m_Engine.StopPonder();
             afterPositionChanged();
         });
 
-        addRow(*page, "Ponder limit", "Longest ponder, as a multiple of think time", MakeIntStepper(
+        addRow(*page, "Ponder limit", "How much engine ponders for", MakeIntStepper(
             m_Ctx, m_Settings.PonderFactor, 0, Chess::MaxPonderFactor, PlusMinusOne,
             [](int value) { return value == 0 ? std::string("Infinite") : std::to_string(value) + "x"; },
             [this]() { scheduleEngineConfig(); }
         )).ShowIf([this]() { return m_Settings.Ponder; });
+
+        addRow(*page, "Evaluation depth", "How far the evaluation bar looks into the position", MakeIntStepper(
+            m_Ctx, m_Settings.EvalDepth, Tables::Analysis::MinDepth, Tables::Analysis::MaxDepth, PlusMinusOne, Plain, {}
+        )).ShowIf([this]() { return m_Settings.ShowEvalBar; });
 
         addToggle(*page, "Gotta Catch'em All!", "Captures all your pieces before mating", m_Settings.CatchAll, [this]() { scheduleEngineConfig(); });
 
