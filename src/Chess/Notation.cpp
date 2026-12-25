@@ -164,7 +164,7 @@ std::optional<Placement> Notation::ParseFen(std::string_view text) {
 }
 
 bool Notation::IsPlausible(const Placement& placement) {
-    const auto IsPiece = [&](int sq, PieceType type, PieceColor color) -> bool {
+    const auto isPiece = [&](int sq, PieceType type, PieceColor color) -> bool {
         const Piece piece = placement.Squares[sq];
         return piece.Type == type && piece.Color == color;
         };
@@ -177,10 +177,11 @@ bool Notation::IsPlausible(const Placement& placement) {
 
     const uint8_t rights = placement.CastlingRights;
 
-    if ((rights & CastlingRights::WhiteKingSideBit) && !(IsPiece(60, PieceType::King, PieceColor::White) && IsPiece(63, PieceType::Rook, PieceColor::White))) return false;
-    if ((rights & CastlingRights::WhiteQueenSideBit) && !(IsPiece(60, PieceType::King, PieceColor::White) && IsPiece(56, PieceType::Rook, PieceColor::White))) return false;
-    if ((rights & CastlingRights::BlackKingSideBit) && !(IsPiece(4, PieceType::King, PieceColor::Black) && IsPiece(7, PieceType::Rook, PieceColor::Black))) return false;
-    if ((rights & CastlingRights::BlackQueenSideBit) && !(IsPiece(4, PieceType::King, PieceColor::Black) && IsPiece(0, PieceType::Rook, PieceColor::Black))) return false;
+    // castling rights need king and rook at home
+    if ((rights & CastlingRights::WhiteKingSideBit) && !(isPiece(60, PieceType::King, PieceColor::White) && isPiece(63, PieceType::Rook, PieceColor::White))) return false;
+    if ((rights & CastlingRights::WhiteQueenSideBit) && !(isPiece(60, PieceType::King, PieceColor::White) && isPiece(56, PieceType::Rook, PieceColor::White))) return false;
+    if ((rights & CastlingRights::BlackKingSideBit) && !(isPiece(4, PieceType::King, PieceColor::Black) && isPiece(7, PieceType::Rook, PieceColor::Black))) return false;
+    if ((rights & CastlingRights::BlackQueenSideBit) && !(isPiece(4, PieceType::King, PieceColor::Black) && isPiece(0, PieceType::Rook, PieceColor::Black))) return false;
 
     if (placement.EnPassantSquare != NullPos) {
         const bool whiteToMove = placement.SideToMove == PieceColor::White;
@@ -193,7 +194,7 @@ bool Notation::IsPlausible(const Placement& placement) {
         const int origin = target + (whiteToMove ? -Files : Files);
 
         if (placement.Squares[target].Type != PieceType::None || placement.Squares[origin].Type != PieceType::None) return false;
-        if (!IsPiece(pawn, PieceType::Pawn, whiteToMove ? PieceColor::Black : PieceColor::White)) return false;
+        if (!isPiece(pawn, PieceType::Pawn, whiteToMove ? PieceColor::Black : PieceColor::White)) return false;
     }
 
     // side that just moved can't leave its king attacked
@@ -209,7 +210,7 @@ std::string Notation::ToFen(const Placement& placement) {
     std::string fen;
     fen.reserve(80); // avg fen length
 
-    // serialize pieces
+    // pieces
     {
         for (int rank = 0; rank < Ranks; ++rank) {
             int empty = 0;
@@ -223,14 +224,14 @@ std::string Notation::ToFen(const Placement& placement) {
                 }
 
                 if (empty) {
-                    fen.push_back('0' + empty);
+                    fen.push_back(static_cast<char>('0' + empty));
                     empty = 0;
                 }
 
                 fen.push_back(PieceToChar(piece));
             }
 
-            if (empty) fen.push_back('0' + empty);
+            if (empty) fen.push_back(static_cast<char>('0' + empty));
             if (rank != Ranks - 1) fen.push_back('/');
         }
     }
@@ -239,7 +240,7 @@ std::string Notation::ToFen(const Placement& placement) {
     fen.push_back(sep);
     fen.push_back(placement.SideToMove == PieceColor::White ? 'w' : 'b');
 
-    // serialize Castling rights
+    // castling rights
     {
         fen.push_back(sep);
 
@@ -373,6 +374,7 @@ std::string Notation::ToSan(const Board& board, Move move) {
         }
     }
 
+    // check / mate suffix
     Board after = board;
     after.DoMove(move);
 
@@ -403,6 +405,7 @@ std::string Notation::ToPgn(const PgnGame& game) {
         "[Result \"" + game.Result + "\"]\n"
     );
 
+    // non standard start needs SetUp + FEN
     if (game.StartFen != DefaultFEN) pgn += "[SetUp \"1\"]\n[FEN \"" + game.StartFen + "\"]\n";
 
     pgn += "\n";
@@ -411,7 +414,7 @@ std::string Notation::ToPgn(const PgnGame& game) {
 
     std::string line;
 
-    const auto Emit = [&](const std::string& token) {
+    const auto emit = [&](const std::string& token) {
         if (!line.empty() && line.size() + 1 + token.size() > WrapThreshold) {
             pgn += line + "\n";
             line.clear();
@@ -426,13 +429,13 @@ std::string Notation::ToPgn(const PgnGame& game) {
         const bool whiteMove = blackFirst != (ply % 2 == 0);
         const unsigned int number = game.FirstMoveNumber + static_cast<unsigned int>((ply + (blackFirst ? 1 : 0)) / 2);
 
-        if (whiteMove) Emit(std::to_string(number) + ".");
-        else if (ply == 0) Emit(std::to_string(number) + "...");
+        if (whiteMove) emit(std::to_string(number) + ".");
+        else if (ply == 0) emit(std::to_string(number) + "...");
 
-        Emit(game.Moves[ply]);
+        emit(game.Moves[ply]);
     }
 
-    Emit(game.Result);
+    emit(game.Result);
 
     return pgn + line + "\n";
 }

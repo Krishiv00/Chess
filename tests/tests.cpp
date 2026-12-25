@@ -2,6 +2,8 @@
 #include <functional>
 #include <iostream>
 #include <limits>
+#include <optional>
+#include <string>
 #include <thread>
 #include <tuple>
 #include <vector>
@@ -327,10 +329,10 @@ static void RegisterTests() {
     // black pawn direct check
     RegisterTest("CheckFlag: Black pawn direct check", []() {
         Chess::Game b; load(b, "8/8/8/3p4/8/2K5/8/3k4 b - - 0 1");
-        // d4 -> d3 attacks c2, checks the white king there
+        // d5 -> d4 attacks c3, checks the white king there
         return findMove(b, Chess::PieceColor::Black,
-            Chess::To2DIndex(3, 3), // d4
-            Chess::To2DIndex(4, 3), // d3
+            Chess::To2DIndex(3, 3), // d5
+            Chess::To2DIndex(4, 3), // d4
             true
         );
     });
@@ -379,7 +381,7 @@ static void RegisterTests() {
 
     RegisterTest("CheckFlag: Rook blocked no check", []() {
         Chess::Game b; load(b, "2N4k/8/8/8/8/8/8/R3K3 w - - 0 1");
-        // c8 pawn blocks rank 8, Ra1->a8 is no check
+        // c8 knight blocks rank 8, Ra1->a8 is no check
         return findMove(b, Chess::PieceColor::White,
             Chess::To2DIndex(7, 0), // a1
             Chess::To2DIndex(0, 0), // a8
@@ -554,7 +556,7 @@ static void RegisterTests() {
         return false;
     });
 
-    // check count in a position must match the total
+    // check move counts
     RegisterTest("CheckCount: Starting position has 0 check moves", []() {
         Chess::Game b; auto s = load(b, "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1");
         return countCheckMoves(b, s) == 0;
@@ -585,7 +587,7 @@ static void RegisterTests() {
 
     // pins: a pinned piece can't expose the king
     RegisterTest("Pin: Pinned piece moves are legal only along pin", []() {
-        // bishop pinned along rank 1 by Ra1, only moves along the rank
+        // bishop on e1 is pinned by the rook on a1, it has no moves
         Chess::Game b; load(b, "4k3/8/8/8/8/8/8/r3BK2 w - - 0 1");
         unsigned int n = countMoves(b, Chess::PieceColor::White);
         return n >= 1;
@@ -614,7 +616,7 @@ static void RegisterTests() {
     });
 
     RegisterTest("Edge: Castling not allowed through attacked square", []() {
-        // Rf8 attacks f1, no kingside castle through it
+        // Rf7 attacks f1, no kingside castle through it
         Chess::Game b; load(b, "4k3/5r2/8/8/8/8/8/4K2R w K - 0 1");
         Chess::Move moves[Chess::MaxLegalMoves];
         unsigned int n = 0;
@@ -641,7 +643,7 @@ static void RegisterTests() {
 
     RegisterTest("Edge: EP pin detection (horizontal) - illegal if exposes king", []() {
         // ep capture exposing the king to a rook horizontally must be illegal
-        // king e5, white pawn d5, black pawn c5 (ep target c6)
+        // king d5, white pawn b5, black pawn c5 (ep target c6)
         Chess::Game b; load(b, "8/8/8/rPpK4/8/8/8/4k3 w - c6 0 1");
         Chess::Move moves[Chess::MaxLegalMoves];
         unsigned int n = 0;
@@ -693,7 +695,7 @@ static void RegisterTests() {
         return b.GetBoard().FiftyMoveRule();
     });
 
-    // pawn move resets the clock, not a draw
+    // fresh game, clock at 0
     RegisterTest("Draw: FiftyMove clock=0 is not draw", []() {
         Chess::Game b;
         load(b, Chess::DefaultFEN);
@@ -856,7 +858,7 @@ static void RegisterTests() {
         return true;
     });
 
-    // full tree check, every capture generated or missed, depth 3, position dense with ep and promotions
+    // full tree check, no capture missed or made up, depth 3
     RegisterTest("CaptureGen: full consistency vs legal gen, pos4 d3", []() {
         Chess::Game b; auto s = load(b, "r3k2r/Pppp1ppp/1b6/8/8/1B6/pPPP1PPP/R3K2R b KQkq - 0 1");
         return captureGenConsistentAtDepth(b, s, 3);
@@ -869,10 +871,9 @@ static void RegisterTests() {
 
 #pragma region En-passant
 
-    // a7's only legal reply is exd6 ep, its normal pushes must still be generated (guards a continue that skips pushes)
+    // a pawn with an ep capture keeps its normal push (guards a continue that skips pushes)
     RegisterTest("EnPassant: normal pushes survive alongside a legal EP capture", []() {
         Chess::Game b; load(b, "8/8/8/2pP4/8/8/8/k3K3 w - c6 0 1");
-        // d5 still has its push to d6, the ep branch must not eat it
         return findMove(b, Chess::PieceColor::White,
             Chess::To2DIndex(3, 3), // d5
             Chess::To2DIndex(2, 3), // d6

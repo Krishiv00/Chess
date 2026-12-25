@@ -79,8 +79,8 @@ static void InitPawnShieldTable() {
 static void InitPawnHelperTables() {
     for (int f = 0; f < Files; ++f) {
         uint64_t m = 0ull;
-        if (f > 0) m |= 0x0101010101010101ull << (f - 1);
-        if (f < Files - 1) m |= 0x0101010101010101ull << (f + 1);
+        if (f > 0) m |= FileMask(f - 1);
+        if (f < Files - 1) m |= FileMask(f + 1);
         EvalLUTs::AdjacentFiles[f] = m;
     }
 
@@ -227,20 +227,21 @@ static Score EvalPawnsAndKing(const Board& b, int c, uint64_t& passedOut) noexce
     for (uint64_t tmp = pawns; tmp; tmp &= tmp - 1) {
         const int sq = MaskToIndex(tmp);
         const int f = ToFile(sq);
-        const int r = ToRank(sq);
-        const int adv = black ? r : (Ranks - 1 - r);
+        const int adv = Advance(c, sq);
 
         ++fileCounts[f];
 
         // material + piece square table
         s += PieceValue[0] + Score(Tables::Pst::Mg(0, sq, black), Tables::Pst::Eg(0, sq, black));
 
+        // passed
         const bool isPassed = !(EvalLUTs::PassedPawn[c][sq] & enemyPawns);
         if (isPassed) {
             passed |= IndexToMask(sq);
             ++passedOnFile[f];
         }
 
+        // opposed, isolated, supported, phalanx
         const uint64_t frontFile = EvalLUTs::PassedPawn[c][sq] & FileMask(f);
         const bool opposed = (frontFile & enemyPawns) != 0;
         const bool isolated = !(EvalLUTs::AdjacentFiles[f] & pawns);
@@ -252,9 +253,11 @@ static Score EvalPawnsAndKing(const Board& b, int c, uint64_t& passedOut) noexce
         const bool phalanx = (sameRankNeighbours & pawns) != 0;
 
         if (isolated) {
+            // isolated pawn penalty
             s += Isolated;
             if (!opposed) s += IsolatedOpen; // isolated on a half open file = target
         } else if (!(EvalLUTs::BackSupport[c][sq] & pawns)) {
+            // backward: no pawn can come up beside it and the stop square is attacked
             const int stop = sq + (black ? Files : -Files);
             if (MoveGen::LUTs::PawnAttacks[c][stop] & enemyPawns) {
                 s += Backward;
@@ -278,6 +281,7 @@ static Score EvalPawnsAndKing(const Board& b, int c, uint64_t& passedOut) noexce
         if (isPassed) s += PassedFile[f];
     }
 
+    // doubled pawns
     for (int f = 0; f < Files; ++f) {
         const int count = fileCounts[f];
         if (count < 2) continue;
@@ -304,12 +308,14 @@ static Score EvalPawnsAndKing(const Board& b, int c, uint64_t& passedOut) noexce
 
         s += Score(Tables::Pst::Mg(5, kingSq, black), Tables::Pst::Eg(5, kingSq, black));
 
+        // pawn shield
         const int missing1 = NumBitsOn(EvalLUTs::PawnShield[c][kingSq] & ~pawns);
         const int missing2 = NumBitsOn(EvalLUTs::PawnShield2[c][kingSq] & ~pawns);
 
         s += ShieldMissing1 * missing1 + ShieldMissing2 * missing2;
 
         const int kf = ToFile(kingSq);
+        // open files next to the king
         for (int f = std::max(0, kf - 1); f <= std::min(Files - 1, kf + 1); ++f) {
             const uint64_t fm = FileMask(f);
             if (!(fm & pawns)) s += (fm & enemyPawns) ? KingFileSemi : KingFileOpen;
@@ -366,13 +372,12 @@ static Score EvalPassers(
     for (uint64_t tmp = passed; tmp; tmp &= tmp - 1) {
         const int sq = MaskToIndex(tmp);
         const int f = ToFile(sq);
-        const int r = ToRank(sq);
-        const int adv = black ? r : (Ranks - 1 - r);
+        const int adv = Advance(c, sq);
 
         const uint64_t front = EvalLUTs::PassedPawn[c][sq] & FileMask(f);
         const int stop = sq + (black ? Files : -Files);
 
-        // less bonus if a piece blocks the path, much less on the stop square
+        // smaller if something sits on the path ahead
         int pct = 100;
         if (occ & IndexToMask(stop)) pct = PassedBlockedPct;
         else if (front & occ) pct = PassedBehindPct;
@@ -431,13 +436,14 @@ static Score EvalPieces(
     const uint64_t colorOcc[2] = {occW, occB};
     const uint64_t allPawns = pm[0] | pm[6];
 
-    am.byPiece[0][0] = ((pm[0] & ~FileA) >> 9) | ((pm[0] & ~FileH) >> 7);
-    am.byPiece[1][0] = ((pm[6] & ~FileA) << 7) | ((pm[6] & ~FileH) << 9);
+    am.byPiece[0][0] = PawnAttacksBB(0, pm[0]);
+    am.byPiece[1][0] = PawnAttacksBB(1, pm[6]);
 
     int kingSq[2];
     // everything attacked so far by a color
     uint64_t running[2];
 
+    // attack maps start with pawns and kings
     for (int c = 0; c < 2; ++c) {
         kingSq[c] = MaskToIndex(pm[c * 6 + 5]);
         am.byPiece[c][5] = MoveGen::LUTs::KingAttacks[kingSq[c]];
@@ -461,6 +467,7 @@ static Score EvalPieces(
 
     Score total;
 
+    // piece terms for both sides
     for (int c = 0; c < 2; ++c) {
         const int off = c * 6;
         const int e = c ^ 1;
@@ -479,6 +486,7 @@ static Score EvalPieces(
 
         Score s;
 
+        // attack counts are kept for the king danger and threats below
         const auto addAttacks = [&](int pt, uint64_t atk) {
             am.byPiece[c][pt] |= atk;
             am.twice[c] |= running[c] & atk;
@@ -541,6 +549,7 @@ static Score EvalPieces(
 
             s += MobilityScore(0, NumBitsOn(atk & area));
 
+            // knight fork
             if (NumBitsOn(atk & forkTargets) >= 2 && !(enemyPawnAttacks & IndexToMask(sq))) s += KnightFork;
 
             minorTerms(sq, atk, false);
@@ -614,6 +623,9 @@ static Score EvalPieces(
 
         Score s; // positive = good for c
 
+        // king safety
+        // collect attack units against their king, then scale by how many
+        // pieces joined in, a lone attacker counts for little
         {
             // safe checks: squares one of our pieces could check from that the enemy
             // doesn't control
@@ -648,6 +660,7 @@ static Score EvalPieces(
             }
         }
 
+        // king danger
         int danger = units[e] * AttackerScale[std::min(attackers[e], 8)] / 100 + zoneHits[e] * ZoneHitUnit;
 
         // no queen = much weaker king attack
@@ -657,6 +670,7 @@ static Score EvalPieces(
 
         total += (c == 0) ? Score(danger, 0) : Score(-danger, 0);
 
+        // threats
         {
             const uint64_t eMinors = pm[eoff + 1] | pm[eoff + 2];
             const uint64_t eRooks = pm[eoff + 3];
@@ -748,9 +762,9 @@ static Score PositionalTerms(const uint64_t* pm, int c) noexcept {
     const uint64_t queens = pm[c * 6 + 4];
     const int king = MaskToIndex(pm[c * 6 + 5]);
 
-    const auto relRank = [c](int sq) { return c == 0 ? 7 - sq / 8 : sq / 8; };
+    // all squares on the ranks in front of sq
     const auto ahead = [c](int sq) {
-        const int row = sq / 8;
+        const int row = ToRank(sq);
         const uint64_t rows = c == 0 ? (1ull << (row * 8)) - 1ull : (row == 7 ? 0ull : ~0ull << ((row + 1) * 8));
 
         return rows;
@@ -759,10 +773,11 @@ static Score PositionalTerms(const uint64_t* pm, int c) noexcept {
     Score score{0, 0};
     unsigned int files = 0u;
 
+    // passers, blocked pawns
     for (uint64_t m = pawns; m; m &= m - 1) {
         const int sq = MaskToIndex(m);
-        const int file = sq % 8;
-        const int rank = relRank(sq);
+        const int file = ToFile(sq);
+        const int rank = Advance(c, sq);
         const uint64_t fileMask = FileA << file;
         const uint64_t adjacent = (file > 0 ? FileA << (file - 1) : 0ull) | (file < 7 ? FileA << (file + 1) : 0ull);
 
@@ -785,14 +800,16 @@ static Score PositionalTerms(const uint64_t* pm, int c) noexcept {
         }
     }
 
+    // rook on 7th
     for (uint64_t m = rooks; m; m &= m - 1) {
-        if (relRank(MaskToIndex(m)) == 6) score += RookOnSeventh;
+        if (Advance(c, MaskToIndex(m)) == 6) score += RookOnSeventh;
     }
 
+    // connected rooks
     if (rooks & (rooks - 1)) {
         const int a = MaskToIndex(rooks), b = MaskToIndex(rooks & (rooks - 1));
         const uint64_t occupied = pawns | enemyPawns;
-        const int step = a / 8 == b / 8 ? 1 : (a % 8 == b % 8 ? 8 : 0);
+        const int step = ToRank(a) == ToRank(b) ? 1 : (ToFile(a) == ToFile(b) ? Files : 0);
 
         bool clear = step != 0;
         for (int s = a + step; clear && s < b; s += step) clear = !(occupied & (1ull << s));
@@ -800,26 +817,27 @@ static Score PositionalTerms(const uint64_t* pm, int c) noexcept {
         if (clear) score += ConnectedRooks;
     }
 
+    // pawn islands
     score += PawnIsland * NumBitsOn(static_cast<uint64_t>(files & ~(files << 1)));
 
     // central squares behind the front that enemy pawns don't cover
+    // space
     const uint64_t centre = (FileA << 2) | (FileA << 3) | (FileA << 4) | (FileA << 5);
     const uint64_t zone = centre & (c == 0 ? 0x00FFFFFF00000000ull : 0x00000000FFFFFF00ull);
-    const uint64_t covered = c == 0
-        ? ((enemyPawns & ~FileA) << 7) | ((enemyPawns & ~FileH) << 9)
-        : ((enemyPawns & ~FileA) >> 9) | ((enemyPawns & ~FileH) >> 7);
+    const uint64_t covered = PawnAttacksBB(them, enemyPawns);
 
     if (pm[them * 6 + 4]) score += Space * NumBitsOn(zone & ~pawns & ~covered);
 
-    const int kingFile = king % 8;
+    // pawn storm on the files around the king
+    const int kingFile = ToFile(king);
     const int centreFile = std::clamp(kingFile, 1, 6);
 
     for (int file = centreFile - 1; file <= centreFile + 1; ++file) {
         for (uint64_t m = enemyPawns & (FileA << file); m; m &= m - 1) {
             const int sq = MaskToIndex(m);
-            const int rank = relRank(sq);
+            const int rank = Advance(c, sq);
 
-            if (rank > 5 || rank <= relRank(king)) continue;
+            if (rank > 5 || rank <= Advance(c, king)) continue;
 
             const int down = c == 0 ? sq + 8 : sq - 8;
             const int index = std::max(rank - 1, 0);
@@ -828,23 +846,27 @@ static Score PositionalTerms(const uint64_t* pm, int c) noexcept {
         }
     }
 
+    // pawnless flank
     const uint64_t flank = kingFile < 4
         ? FileA | (FileA << 1) | (FileA << 2) | (FileA << 3)
         : FileH | (FileH >> 1) | (FileH >> 2) | (FileH >> 3);
 
     if (!((pawns | enemyPawns) & flank)) score += PawnlessFlank;
 
+    // queen infiltration
     for (uint64_t m = queens; m; m &= m - 1) {
-        if (relRank(MaskToIndex(m)) >= 4) score += QueenInfiltration;
+        if (Advance(c, MaskToIndex(m)) >= 4) score += QueenInfiltration;
     }
 
     const uint64_t bishops = pm[c * 6 + 1];
+    // bishop pair, worth more with pawns on
     if ((bishops & LightSquaresMask) && (bishops & ~LightSquaresMask)) score += BishopPairPawns * NumBitsOn(pawns | enemyPawns);
 
     return score;
 }
 
 static Eval::PawnTable::Entry GetPawnData(const Board& board, Eval::PawnTable& pawnTable) noexcept {
+    // pawn terms are cached
     if (const auto* cached = pawnTable.Probe(board.GetPawnAndKingHash())) {
         return *cached;
     }
@@ -869,10 +891,13 @@ int Eval::Evaluate(const Board& b, PawnTable& pawnTable, float endgameWeight) no
 
     const bool whiteToMove = sideToMove == PieceColor::White;
 
+    // material + piece squares are kept by the board
     Score total(pawnData.Mg + b.GetIncrementalMg(), pawnData.Eg + b.GetIncrementalEg());
 
     AttackMaps am;
+    // pieces, king safety, threats
     total += EvalPieces(b, occW, occB, occ, pawnData.Passed, am);
+    // passed pawns
     total += EvalPassers(b, 0, pawnData.Passed[0], occ, !whiteToMove, am);
     total -= EvalPassers(b, 1, pawnData.Passed[1], occ, whiteToMove, am);
 
@@ -889,6 +914,7 @@ int Eval::Evaluate(const Board& b, PawnTable& pawnTable, float endgameWeight) no
         }
     }
 
+    // smaller leftovers
     for (int c = 0; c < 2; ++c) {
         const Score terms = PositionalTerms(pm, c);
 
@@ -964,6 +990,7 @@ int Eval::Evaluate(const Board& b, PawnTable& pawnTable, float endgameWeight) no
         }
     }
 
+    // middlegame and endgame blended by material left
     // blend mg and (scaled) eg
     const int egScaled = total.eg * scale / 64;
     int v = static_cast<int>(static_cast<float>(total.mg) + static_cast<float>(egScaled - total.mg) * endgameWeight);
@@ -1007,5 +1034,6 @@ int Eval::Evaluate(const Board& b, PawnTable& pawnTable, float endgameWeight) no
         }
     }
 
-    return Tempo + (whiteToMove ? v : -v); // tempo
+    // side to move pov
+    return Tempo + (whiteToMove ? v : -v);
 }

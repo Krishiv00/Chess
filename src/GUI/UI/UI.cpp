@@ -1,12 +1,17 @@
 #include "GUI/UI/UI.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <sstream>
 
 #include "GUI/UI/Widgets.hpp"
+#include "GUI/Tables.hpp"
+
+using namespace Tables::Widgets;
 
 #pragma region Context
 
+// sRGB to linear, for WCAG contrast
 static float Linear(uint8_t channel) {
     const float c = channel / 255.f;
     return c <= 0.03928f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
@@ -26,8 +31,6 @@ static sf::Color Lighten(sf::Color c, float amount) {
     return sf::Color(mix(c.r), mix(c.g), mix(c.b), c.a);
 }
 
-static constexpr inline const float DisplayTracking = 1.6f;
-
 static sf::Text MakeText(const sf::Font& font, const std::string& text, unsigned int size, bool bold, bool display = false) {
     sf::Text result(font, sf::String::fromUtf8(text.begin(), text.end()), size);
 
@@ -40,6 +43,7 @@ static sf::Text MakeText(const sf::Font& font, const std::string& text, unsigned
 UI::Palette UI::Palette::FromAccent(sf::Color base) {
     Palette palette;
 
+    // lighten until readable on panels
     sf::Color accent = base;
     for (int i = 0; i < 24 && Contrast(accent, palette.Panel) < 3.f; ++i) {
         accent = Lighten(accent, 0.08f);
@@ -149,6 +153,7 @@ std::string UI::Context::Fit(const std::string& text, unsigned int size, float m
 static sf::Vector2f Pos(sf::FloatRect r) {
     return r.position;
 }
+
 static sf::Vector2f Size(sf::FloatRect r) {
     return r.size;
 }
@@ -305,14 +310,6 @@ void Container::OnReleased(sf::Vector2f position) {
     captured->OnReleased(position);
 }
 
-CursorKind Container::CursorAt(sf::Vector2f position) const {
-    for (auto it = m_Children.rbegin(); it != m_Children.rend(); ++it) {
-        if (it->Item->Visible() && it->Item->Rect().contains(position)) return it->Item->CursorAt(position);
-    }
-
-    return CursorKind::Arrow;
-}
-
 bool Container::OnScroll(sf::Vector2f position, float delta) {
     for (Child& child : m_Children) {
         if (child.Item->Visible() && child.Item->OnScroll(position, delta)) return true;
@@ -333,6 +330,14 @@ bool Container::OnKey(sf::Keyboard::Scancode key, bool control) {
     }
 
     return false;
+}
+
+CursorKind Container::CursorAt(sf::Vector2f position) const {
+    for (auto it = m_Children.rbegin(); it != m_Children.rend(); ++it) {
+        if (it->Item->Visible() && it->Item->Rect().contains(position)) return it->Item->CursorAt(position);
+    }
+
+    return CursorKind::Arrow;
 }
 
 float Column::PreferredHeight(float width) const {
@@ -559,6 +564,7 @@ void Label::Render(const Painter& painter) const {
     if (m_Tone == Tone::Normal) color = pal.Text;
     else if (m_Tone == Tone::Danger) color = pal.Danger;
     else if (m_Tone == Tone::Warning) color = pal.WarningText;
+
     const float lineHeight = m_Ctx.Px(m_Size * 1.5f);
     const float offset = m_Middle ? (m_Rect.size.y - lineHeight * static_cast<float>(m_Lines.size())) * 0.5f : 0.f;
 
@@ -713,10 +719,9 @@ void Stepper::Update(float deltaTime, sf::Vector2f mouse) {
         return;
     }
 
-    constexpr float RepeatInterval = 0.075f;
-
     m_RepeatTimer -= deltaTime;
 
+    // capped so a long frame can't run away
     for (int burst = 0; m_RepeatTimer <= 0.f && burst < 4; ++burst) {
         step(m_Held > 0);
         m_RepeatTimer += RepeatInterval;
@@ -757,7 +762,7 @@ bool Stepper::OnPressed(sf::Vector2f position) {
     else return false;
 
     step(m_Held > 0);
-    m_RepeatTimer = 0.4f;
+    m_RepeatTimer = 0.4f; // delay before repeating
 
     return true;
 }
@@ -1506,10 +1511,6 @@ void Dialog::OnPressed(sf::Vector2f position) {
     m_Root->OnPressed(position);
 }
 
-CursorKind Dialog::CursorAt(sf::Vector2f position) const {
-    return m_Frame.contains(position) ? m_Root->CursorAt(position) : CursorKind::Arrow;
-}
-
 void Dialog::OnReleased(sf::Vector2f position) {
     m_Root->OnReleased(position);
 }
@@ -1524,4 +1525,8 @@ void Dialog::OnText(char32_t unicode) {
 
 void Dialog::OnKey(sf::Keyboard::Scancode key, bool control) {
     if (!m_Root->OnKey(key, control) && key == sf::Keyboard::Scancode::Escape) Close();
+}
+
+CursorKind Dialog::CursorAt(sf::Vector2f position) const {
+    return m_Frame.contains(position) ? m_Root->CursorAt(position) : CursorKind::Arrow;
 }

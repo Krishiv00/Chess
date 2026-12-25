@@ -35,7 +35,7 @@ public:
         unsigned int WindowStyle;
     };
 
-    Launcher(const Config& config);
+    explicit Launcher(const Config& config);
 
     [[nodiscard]]
     bool LoadResources(const std::filesystem::path& root);
@@ -45,7 +45,7 @@ public:
     void Render() const;
 
     [[nodiscard]]
-    inline bool isRunning() const noexcept {
+    inline bool IsRunning() const noexcept {
         return m_Window.isOpen();
     }
 };

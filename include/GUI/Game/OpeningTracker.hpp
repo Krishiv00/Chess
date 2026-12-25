@@ -6,8 +6,8 @@
 
 class OpeningTracker final {
 private:
-    std::string_view m_Name;
-    bool m_Open{true};
+    std::string_view m_Name; // last opening passed through
+    bool m_Open{true}; // a listed one is still reachable
 
 public:
     inline void Reset(const Chess::Board& board) noexcept {

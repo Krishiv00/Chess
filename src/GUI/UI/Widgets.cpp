@@ -2,13 +2,18 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <numbers>
+#include "GUI/Tables.hpp"
 
-static constexpr inline const float Pi = 3.14159265f;
+using namespace Tables::Widgets;
+
+static constexpr inline const float Pi = std::numbers::pi_v<float>;
 
 static int SegmentsFor(float radius) {
     return std::clamp(static_cast<int>(radius * 0.5f) + 3, 4, 12);
 }
 
+// unit quarter circle, cached per segment count
 static const std::vector<sf::Vector2f>& ArcTable(int segments) {
     static std::vector<sf::Vector2f> tables[13];
 
@@ -48,6 +53,7 @@ static void AppendRoundedPath(
     }
 }
 
+// scratch buffers, reused to avoid allocations
 static std::vector<sf::Vector2f>& Path() {
     static thread_local std::vector<sf::Vector2f> path;
     path.clear();
@@ -197,7 +203,7 @@ void ParticleSystem::Spawn(std::size_t count, sf::FloatRect area) {
         );
 
         const float angle = -60.f - (std::rand() / static_cast<float>(RAND_MAX)) * 60.f;
-        const float angleRad = angle * 3.14159265f / 180.f;
+        const float angleRad = angle * Pi / 180.f;
         const float speed = 220.f + (std::rand() / static_cast<float>(RAND_MAX)) * 500.f;
 
         p.Velocity = sf::Vector2f(
@@ -223,9 +229,6 @@ void ParticleSystem::Spawn(std::size_t count, sf::FloatRect area) {
 }
 
 void ParticleSystem::Update(float deltaTime) {
-    constexpr float Gravity = 400.f;
-    constexpr float AirResistance = 0.98f;
-
     for (auto it = m_Particles.begin(); it != m_Particles.end(); ) {
         Particle& p = *it;
 
@@ -304,8 +307,6 @@ void ParticleSystem::Render(
 
 #pragma region Evaluation Bar
 
-static constexpr inline const float LabelScale = 0.45f;
-
 void EvaluationBar::SetEval(float eval, std::string label) {
     m_LatestEvaluation = eval;
     m_Label = std::move(label);
@@ -321,12 +322,12 @@ void EvaluationBar::Render(
     const UI::Painter& painter, sf::Vector2f position, sf::Vector2f size,
     bool flipped, const std::array<sf::Color, 2>& colors
 ) const {
-    const float padding_y = size.y * 0.006f;
-    const float padding_x = size.x * 0.11f;
+    const float paddingY = size.y * 0.006f;
+    const float paddingX = size.x * 0.11f;
 
     const sf::Vector2u barSize(
-        static_cast<unsigned int>(size.x - 2.f * padding_x),
-        static_cast<unsigned int>(size.y - 2.f * padding_y)
+        static_cast<unsigned int>(size.x - 2.f * paddingX),
+        static_cast<unsigned int>(size.y - 2.f * paddingY)
     );
 
     if (barSize.x == 0 || barSize.y == 0) return;
@@ -368,7 +369,7 @@ void EvaluationBar::Render(
     }
 
     sf::Sprite bar(m_Texture->getTexture());
-    bar.setPosition(sf::Vector2f(padding_x, padding_y) + position);
+    bar.setPosition(sf::Vector2f(paddingX, paddingY) + position);
     painter.Target.draw(bar);
 
     if (m_Label.empty()) return;
@@ -384,11 +385,11 @@ void EvaluationBar::Render(
 
     const bool atBottom = whiteLeads != flipped;
     const float y = atBottom
-        ? position.y + padding_y + static_cast<float>(barSize.y) - inset - boxHeight
-        : position.y + padding_y + inset;
+        ? position.y + paddingY + static_cast<float>(barSize.y) - inset - boxHeight
+        : position.y + paddingY + inset;
 
     painter.Text(
-        m_Label, sf::FloatRect({position.x + padding_x, y}, {barWidth, boxHeight}),
+        m_Label, sf::FloatRect({position.x + paddingX, y}, {barWidth, boxHeight}),
         textSize, colors[whiteLeads ? 1 : 0], UI::Align::Center, true
     );
 }

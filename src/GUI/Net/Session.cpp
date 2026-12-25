@@ -9,11 +9,14 @@
 #include <mutex>
 #include <random>
 #include <thread>
+#include "GUI/Tables.hpp"
+
+using namespace Tables::Network;
 
 // no I, L, O, 0 or 1
 static constexpr inline const std::string_view Alphabet = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 
-// bigger than this = not from this app
+// bigger than this = not from this app, sizes in bytes
 static constexpr inline const std::size_t MaxLine = 256;
 static constexpr inline const std::size_t MaxBuffered = 1024;
 static constexpr inline const std::size_t MaxQueuedOutput = 8192;
@@ -21,23 +24,10 @@ static constexpr inline const std::size_t ReadBudget = 4096; // per frame
 static constexpr inline const int LineBudget = 32;
 
 static constexpr inline const std::size_t MaxPending = 8;
-static constexpr inline const float PendingTimeout = 5.f;
 
-static constexpr inline const float PingInterval = 4.f;
-static constexpr inline const float SilenceLimit = 12.f;
-static constexpr inline const float ResumeWindow = 60.f;
-static constexpr inline const float ResumeHandshake = 5.f;
-
-static constexpr inline const float RelayDelay = 1.5f; // prefer local play till this timer
-static constexpr inline const float LanOnlyJoinTime = 6.f;
-static constexpr inline const float RelayJoinTime = 60.f;
-static constexpr inline const float RelayRetryDelay = 3.f;
-static constexpr inline const int RelayPollSeconds = 15;
-static constexpr inline const int RelayHttpTimeout = 25;
-static constexpr inline const float RelayDeadAfter = 20.f;
 static constexpr inline const std::size_t MaxRelayLines = 256;
 
-static constexpr inline const unsigned MaxNameLength = 20;
+static constexpr inline const std::size_t MaxNameLength = 20;
 
 static std::string RandomText(std::size_t length) {
     std::random_device device;
@@ -89,6 +79,27 @@ static bool IsMoveToken(const std::string& text) {
     if (!file(text[0]) || !rank(text[1]) || !file(text[2]) || !rank(text[3])) return false;
 
     return text.size() == 4 || std::string_view("qrbn").find(text[4]) != std::string_view::npos;
+}
+
+// digits only, a few of them, separated by single spaces
+static bool IsNumbers(const std::string& text, int count) {
+    int fields = 0;
+    std::size_t length = 0;
+
+    for (std::size_t i = 0; i <= text.size(); ++i) {
+        if (i == text.size() || text[i] == ' ') {
+            if (length == 0 || length > 5) return false;
+
+            ++fields;
+            length = 0;
+        } else if (text[i] >= '0' && text[i] <= '9') {
+            ++length;
+        } else {
+            return false;
+        }
+    }
+
+    return fields == count;
 }
 
 #pragma region Codes
@@ -225,6 +236,7 @@ void Net::Connector::Start(sf::IpAddress address, unsigned short port, float tim
     auto state = std::make_shared<State>();
     m_State = state;
 
+    // connect blocks, the shared state lets a cancel abandon it
     std::thread([state, address, port, timeoutSeconds]() {
         auto socket = std::make_unique<sf::TcpSocket>();
 
@@ -248,6 +260,8 @@ std::optional<std::unique_ptr<sf::TcpSocket>> Net::Connector::Poll() {
 #pragma region RelayLink
 
 struct Net::RelayLink::State {
+    // two threads per link, one long polls for their lines, one posts ours
+    // they share this and are detached, so dropping the link never blocks the ui
     std::mutex Mutex;
     std::condition_variable Wake;
     std::deque<std::string> In, Out;
@@ -266,6 +280,7 @@ struct Net::RelayLink::State {
     };
 
     static bool FromRelay(int status, const std::string& body) {
+        // tells the relay's own answers from proxy or host error pages
         switch (status) {
         case 200:
         case 204: return true;
@@ -320,6 +335,7 @@ struct Net::RelayLink::State {
     bool Register(Client& client) {
         const Reply reply = IsHost ? Ask(client, "/host", Code + " " + Owner, RelayHttpTimeout) : Ask(client, "/join", Code, RelayHttpTimeout);
 
+        // "OK " + 16 char key
         if (reply.Status != 200 || reply.Body.size() != 19 || reply.Body.compare(0, 3, "OK ") != 0) {
             Sleep(RelayRetryDelay);
             return false;
@@ -338,6 +354,7 @@ struct Net::RelayLink::State {
         float failedFor = 0.f;
 
         while (!Stop) {
+            // register, then long poll
             if (!registered) {
                 registered = Register(client);
                 continue;
@@ -348,6 +365,7 @@ struct Net::RelayLink::State {
             if (Stop) return;
 
             if (reply.Status == 0) {
+                // unreachable is only fatal once paired, and for too long
                 failedFor += 1.f;
 
                 if (Current == Phase::Paired && failedFor > RelayDeadAfter) return Finish(Phase::Dead);
@@ -368,13 +386,16 @@ struct Net::RelayLink::State {
 
                     if (line.empty()) continue;
 
+                    // the host learns a joiner arrived
                     if (IsHost && Current == Phase::Waiting && line == "PAIRED") Current = Phase::Paired;
                     else if (Current == Phase::Paired) In.push_back(line);
 
                     if (line.size() > MaxLine || In.size() > MaxRelayLines) return Finish(Phase::Dead);
                 }
+            // 204 = nothing new
             } else if (reply.Status == 204) {
                 failedFor = 0.f;
+            // relay forgot our room, register again
             } else if (IsHost && Current != Phase::Paired) {
                 registered = false;
                 Current = Phase::Connecting;
@@ -399,6 +420,7 @@ struct Net::RelayLink::State {
 
                 if (!pending()) return;
 
+                // lines stay queued until the relay confirms them
                 body = Code + " " + Key;
                 for (std::size_t i = 0; i < 16 && i < Out.size(); ++i) body += "\n" + Out[i];
             }
@@ -408,7 +430,7 @@ struct Net::RelayLink::State {
             if (reply.Status == 200) {
                 std::lock_guard lock(Mutex);
 
-                std::size_t sent = std::count(body.begin(), body.end(), '\n');
+                const std::size_t sent = static_cast<std::size_t>(std::count(body.begin(), body.end(), '\n'));
                 Out.erase(Out.begin(), Out.begin() + static_cast<std::ptrdiff_t>(std::min(sent, Out.size())));
                 failedFor = 0.f;
             } else if (Stop) {
@@ -452,6 +474,7 @@ Net::RelayLink::RelayLink(const std::string& url, Mode mode, const std::string& 
     state.Owner = owner;
     state.IsHost = mode == Mode::Host;
 
+    // detached, they share the state and leave once stopped
     std::thread([s = m_State] { s->Poll(); }).detach();
     std::thread([s = m_State] { s->Push(); }).detach();
 }
@@ -585,6 +608,8 @@ std::optional<Net::Event> Net::Session::Poll() {
 }
 
 void Net::Session::adopt(LineSocket&& socket, bool viaRelay) {
+    // moved out first, closing would destroy its owner
+    // lan and relay both end up here, after this the route doesn't matter
     LineSocket peer = std::move(socket);
 
     closeSockets();
@@ -614,6 +639,7 @@ void Net::Session::startRelay() {
 }
 
 bool Net::Session::openHosting() {
+    // tcp for lan, udp to be found, relay for online
     if (m_Listener.listen(sf::Socket::AnyPort) != sf::Socket::Status::Done) return false;
 
     m_Listener.setBlocking(false);
@@ -632,6 +658,7 @@ void Net::Session::openJoining() {
 
     m_Udp.setBlocking(false);
 
+    // this machine, broadcast and the subnet broadcast
     m_FindTargets = {sf::IpAddress::LocalHost, sf::IpAddress::Broadcast};
 
     if (const std::optional<sf::IpAddress> local = sf::IpAddress::getLocalAddress(); local && IsLocalAddress(*local)) {
@@ -675,6 +702,10 @@ void Net::Session::lostPeer(const std::string& reason) {
         return;
     }
 
+    // reconnect
+    // both sides redo hosting / joining with the same code
+    // the joiner then sends RESUME with the token from HELLO, the host answers RESUMED
+    // so someone else who has the code can't take the seat
     closeSockets();
 
     if (!m_Resuming) {
@@ -694,26 +725,7 @@ void Net::Session::lostPeer(const std::string& reason) {
     }
 }
 
-// digits only, a few of them, separated by single spaces
-static bool IsNumbers(const std::string& text, int count) {
-    int fields = 0;
-    std::size_t length = 0;
-
-    for (std::size_t i = 0; i <= text.size(); ++i) {
-        if (i == text.size() || text[i] == ' ') {
-            if (length == 0 || length > 5) return false;
-
-            ++fields;
-            length = 0;
-        } else if (text[i] >= '0' && text[i] <= '9') {
-            ++length;
-        } else {
-            return false;
-        }
-    }
-
-    return fields == count;
-}
+#pragma region Sending
 
 void Net::Session::Send(EventType type, const std::string& text, bool flag, bool option, bool assist) {
     if (!Connected()) return;
@@ -753,6 +765,7 @@ void Net::Session::Update(float dt) {
 void Net::Session::updateHosting(float dt) {
     m_Elapsed += dt;
 
+    // answer lan searches
     for (int i = 0; i < 16 && m_UdpBound; ++i) {
         char buffer[64];
         std::size_t size = 0;
@@ -770,6 +783,7 @@ void Net::Session::updateHosting(float dt) {
         }
     }
 
+    // new connections wait as pending until they say the code
     for (int i = 0; i < 4; ++i) {
         auto socket = std::make_unique<sf::TcpSocket>();
 
@@ -789,8 +803,7 @@ void Net::Session::updateHosting(float dt) {
             if (*line == "JOIN " + m_Code) {
                 pending.Socket.Send("PAIRED");
 
-                LineSocket peer = std::move(pending.Socket);
-                adopt(std::move(peer), false);
+                adopt(std::move(pending.Socket), false);
                 return;
             }
 
@@ -827,6 +840,7 @@ void Net::Session::hostRelay(float dt) {
 void Net::Session::updateJoining(float dt) {
     m_Elapsed += dt;
 
+    // lan first, relay after a delay and only while lan has nothing
     joinLan(dt);
 
     if (m_State == State::Connected) return;
@@ -849,6 +863,7 @@ void Net::Session::updateJoining(float dt) {
 }
 
 void Net::Session::joinLan(float dt) {
+    // connected over tcp, waiting for PAIRED
     if (m_Lan.Valid()) {
         m_Lan.Pump();
         m_LanAge += dt;
@@ -871,6 +886,7 @@ void Net::Session::joinLan(float dt) {
         return;
     }
 
+    // tcp connect in progress
     if (m_LanConnector.Busy()) {
         if (auto result = m_LanConnector.Poll()) {
             if (*result) {
@@ -888,6 +904,7 @@ void Net::Session::joinLan(float dt) {
 
     m_LanRetry -= dt;
 
+    // replies to our search
     for (int i = 0; i < 16; ++i) {
         char buffer[64];
         std::size_t size = 0;
@@ -920,6 +937,7 @@ void Net::Session::joinLan(float dt) {
 
     m_FindTimer -= dt;
 
+    // search again
     if (m_FindTimer <= 0.f && m_LanRetry <= 0.f) {
         const std::string query = "CHESS1 FIND " + m_Code;
 
@@ -953,6 +971,7 @@ void Net::Session::updateConnected(float dt) {
     m_SinceReceive += dt;
     m_SincePing += dt;
 
+    // reconnect window also covers the handshake
     if (m_Resuming && (m_ResumeLeft -= dt) <= 0.f) {
         fail("Your opponent disconnected.");
         return;
@@ -963,6 +982,7 @@ void Net::Session::updateConnected(float dt) {
         return;
     }
 
+    // at most LineBudget lines a frame
     for (int budget = LineBudget;; --budget) {
         const std::optional<std::string> line = budget > 0 ? m_Peer.NextLine() : std::nullopt;
 
@@ -979,6 +999,7 @@ void Net::Session::updateConnected(float dt) {
 
     if (m_State != State::Connected) return;
 
+    // gone silent, or ping to keep it alive
     if (m_SinceReceive > SilenceLimit) {
         lostPeer("Lost the connection to your opponent.");
     } else if (m_SincePing >= PingInterval && !m_AwaitResume) {
@@ -1002,6 +1023,7 @@ void Net::Session::handleLine(const std::string& line) {
     const std::string command = line.substr(0, space);
     const std::string argument = space == std::string::npos ? std::string() : line.substr(space + 1);
 
+    // after a reconnect the first line has to prove it is the same game
     if (m_AwaitResume) {
         const bool proven = m_IsHost ? command == "RESUME" && argument == m_Token : command == "RESUMED";
 
@@ -1020,6 +1042,7 @@ void Net::Session::handleLine(const std::string& line) {
         return;
     }
 
+    // "HELLO version token name", only the host's token counts
     if (command == "HELLO") {
         const std::size_t first = argument.find(' ');
         const std::size_t second = first == std::string::npos ? first : argument.find(' ', first + 1);
@@ -1042,6 +1065,7 @@ void Net::Session::handleLine(const std::string& line) {
             m_PeerName = CleanName(argument.substr(second + 1));
         }
     } else if (command == "START") {
+        // "w|b options fen", color is the host's, options: 1 eval bar, 2 assist
         if (argument.size() > 4 && argument[1] == ' ' && (argument[0] == 'w' || argument[0] == 'b') && argument[2] >= '0' && argument[2] <= '3' && argument[3] == ' ' && IsFenText(argument.substr(4))) {
             queue(EventType::Start, argument.substr(4), argument[0] == 'w');
             m_Events.back().Option = (argument[2] - '0') & 1;

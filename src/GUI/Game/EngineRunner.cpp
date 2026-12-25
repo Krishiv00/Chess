@@ -1,7 +1,5 @@
 #include "GUI/Game/EngineRunner.hpp"
 
-#include <limits>
-
 EngineRunner::~EngineRunner() {
     stopAll();
 }
@@ -39,6 +37,7 @@ void EngineRunner::Search(const Chess::Game& game, const SearchLimit& limit, boo
     // a suggestion is marked, not played, so it never takes over a ponder
     if (!suggestion && adoptPonder(game, limit)) return;
 
+    // wrong guess or no ponder, start over
     stopAll();
 
     m_Thinking = true;
@@ -95,6 +94,7 @@ void EngineRunner::StopPonder() {
 }
 
 void EngineRunner::Skip() {
+    // move now
     if (m_Thinking) m_Thread.request_stop();
 }
 
@@ -132,7 +132,7 @@ void AnalysisRunner::Analyse(const Chess::Game& game) {
     m_Side = game.GetBoard().GetSideToMove();
 
     m_Thread = std::jthread([this, game](std::stop_token stop) {
-        (void)m_Engine.FindBestMoveByDepth(game, MaxDepth, false, stop);
+        (void)m_Engine.FindBestMoveByDepth(game, Tables::Analysis::MaxDepth, false, stop);
 
         std::lock_guard lock(m_Mutex);
 

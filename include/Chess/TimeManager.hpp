@@ -29,9 +29,9 @@ namespace Chess {
     };
 
     struct TimeBudget {
-        int Soft;
-        int Hard;
-        int Extra{0};
+        int Soft; // ms to aim for
+        int Hard; // ms never to pass
+        int Extra{0}; // ms of banked lead a critical move may add
         // a game on the clock
         bool Clock{false};
     };
@@ -60,6 +60,7 @@ namespace Chess {
         MoveTraits Traits{};
     };
 
+    // adjusts the soft target as the search goes
     class SoftLimit {
     private:
         bool m_HasPrevious{false};
@@ -75,10 +76,10 @@ namespace Chess {
 
         float m_Changes{0.f};
         float m_ScoreAverage{0.f};
-        float m_Need{0.f};
+        float m_Need{0.f}; // 0..1, how much of Extra to use
 
         std::optional<int> m_LastMoveScore;
-        bool m_Flat{false};
+        bool m_Flat{false}; // drawn looking
         // obvious or already won, not worth finishing a long iteration for
         bool m_Easy{false};
 

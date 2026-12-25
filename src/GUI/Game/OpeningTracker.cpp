@@ -11,6 +11,7 @@ struct Line {
     uint8_t Pieces[2]; // material of each side, king included
 };
 
+// sorted by hash
 static constexpr inline const Line Lines[] = {
 #include "Chess/Data/Openings.inc"
 };
@@ -21,6 +22,7 @@ static uint64_t PawnReach(uint64_t pawns, bool white) noexcept {
     constexpr uint64_t notFileA = ~0x0101010101010101ull;
     constexpr uint64_t notFileH = ~0x8080808080808080ull;
 
+    // every square the pawns could still get to, ignoring blockers
     for (int i = 0; i < 6; ++i) {
         pawns |= white
             ? (pawns >> 8) | ((pawns & notFileA) >> 9) | ((pawns & notFileH) >> 7)
@@ -42,6 +44,7 @@ static bool CanReachAny(const Board& board) noexcept {
         pieces[color] = NumBitsOn(board.GetOccupancyMap(static_cast<PieceColor>(color)));
     }
 
+    // any line still possible
     return std::any_of(Lines, Lines + NumLines, [&](const Line& line) -> bool {
         for (int color = 0; color < 2; ++color) {
             if (line.Pawns[color] & ~reach[color]) return false;
@@ -62,5 +65,6 @@ void OpeningTracker::Update(const Board& board) noexcept {
     );
 
     if (line != Lines + NumLines && line->Hash == board.GetHash()) m_Name = line->Name;
+    // only a capture or pawn move can rule lines out
     if (board.GetHalfMoveClock() == 0) m_Open = CanReachAny(board);
 }

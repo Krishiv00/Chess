@@ -96,6 +96,7 @@ void Game::BeginInspection() {
     // the side line starts from the position on screen
     const std::size_t ply = ViewPly();
 
+    // keep the live line to come back to
     m_Inspection = Snapshot{m_Timeline, m_History, ply, m_Result, m_Winner};
 
     m_History.resize(ply);

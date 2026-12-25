@@ -134,7 +134,7 @@ The GUI is built using **SFML 3** and plays against the engine, between two peop
 Everything that isn't needed during a game lives in the menu (scrollable, tabbed):
 
 * **Game:** new game, copy FEN, switch the side to move
-* **Engine:** three editable profiles that each keep their own search limit (time or depth), think time, search depth, opening book, pondering and hash size. Evaluation time, catch-all mode and thread count are shared by all profiles. Steppers repeat while held, and the think time step grows with the value
+* **Engine:** three editable profiles that each keep their own search limit (time or depth), think time, search depth, opening book and hash size. Pondering, catch-all mode and thread count are shared by all profiles. Steppers repeat while held, and the think time step grows with the value
 * **Online:** your player name
 * **Display:** board theme, piece set, evaluation bar, move list and coordinate labels
 * **Sound:** sound effects and volume
@@ -209,7 +209,7 @@ The engine implements all **mandatory UCI commands** plus additional configurati
 * `go` - start search (supports time controls, depth, movetime, perft, infinite)
 * `stop` - halt search
 * `quit` - terminate engine
-* `setoption` - configure engine parameters (Hash, Threads, Ponder, OwnBook, Move Overhead, Minimum Thinking Time, Contempt, CatchAll)
+* `setoption` - configure engine parameters (Hash, Threads, Ponder, OwnBook, Move Overhead, Minimum Thinking Time, Clear Hash, CatchAll)
 
 ---
 

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <functional>
 #include <optional>
 #include <string>
@@ -67,7 +68,7 @@ private:
 
     void select(int idx);
     void clearSelection();
-    void signal(int idx, bool released);
+    void handleSquare(int idx, bool released);
 
     void drop(int idx, bool animate, bool reportIllegal);
     void commitPromotion(Chess::MoveFlag flag);
@@ -123,11 +124,11 @@ private:
     bool m_Interactive{false};
     bool m_ShowCoordinates{true};
 
-    // only valid when != Chess::NullPos
+    // NullPos when nothing is selected
     uint8_t m_Selected{Chess::NullPos};
     std::vector<Chess::Move> m_LegalMoves;
 
-    bool m_PressedSelected{false};
+    bool m_PressedSelected{false}; // last press was on the selected square
 
     Utils::Stopwatch m_SelectWatch;
 
@@ -172,6 +173,7 @@ private:
     float m_InspectionT{0.f};
     bool m_Inspection{false};
 
+    // timers count up while shown, 0 = hidden
     float m_VersusTimer{0.f};
     std::string m_VersusTop;
     std::string m_VersusBottom;
@@ -227,9 +229,8 @@ public:
 
     void AnimateMove(Chess::Move move, bool animate);
 
-    // glides the pieces from an earlier shown board to the one shown now,
-    // turned if the board was flipped in between
-    void AnimateJump(const Chess::Board& before, bool turned = false);
+    // glides pieces from an earlier board to the shown one, in the current orientation
+    void AnimateJump(const Chess::Board& before);
 
     void ShowGameOver(BannerTone tone, std::string title, std::string subtitle, bool confetti);
 

@@ -1,7 +1,10 @@
 #pragma once
 
+#include <cstdint>
 #include <optional>
+#include <string>
 #include <string_view>
+#include <vector>
 
 #include "Chess/Chess.hpp"
 #include "GUI/Game/OpeningTracker.hpp"
@@ -41,8 +44,6 @@ private:
         std::optional<Chess::PieceColor> Winner;
     };
 
-    void updateResult();
-
     // one entry more than the history, the first is the start
     std::vector<Ply> m_Timeline = std::vector<Ply>(1);
 
@@ -53,19 +54,21 @@ private:
     // set while looking back, the live game is never touched by it
     std::optional<std::size_t> m_View;
 
-    [[nodiscard]]
-    inline const Ply& viewed() const noexcept {
-        return m_Timeline[ViewPly()];
-    }
-
     GameResult m_Result{GameResult::None};
     std::optional<Chess::PieceColor> m_Winner;
     std::optional<Chess::PieceColor> m_DrawOfferedBy;
 
     std::optional<Snapshot> m_Inspection;
 
+    [[nodiscard]]
+    inline const Ply& viewed() const noexcept {
+        return m_Timeline[ViewPly()];
+    }
+
+    void updateResult();
+
 public:
-    // plays it if the position allows, else no-op
+    // false and unchanged if the fen is invalid or unplayable
     [[nodiscard]]
     bool Reset(const std::string& fen = Chess::DefaultFEN);
 

@@ -7,6 +7,10 @@
 
 #include "GUI/Settings.hpp"
 
+#include "GUI/Tables.hpp"
+
+using namespace Tables::Window;
+
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -17,10 +21,8 @@
 #define CHESS_X11_WINDOWS
 #endif
 
-static constexpr inline const float MinAspect = 1.39f;
-static constexpr inline const unsigned int MinHeight = 480;
-static constexpr inline const float StateDelay = 0.15f;
 
+// sheet holds two cursors side by side
 [[nodiscard]]
 static std::optional<sf::Cursor> CursorFromSheet(const sf::Image& sheet, unsigned int column) {
     const unsigned int width = sheet.getSize().x / 2, height = sheet.getSize().y;
@@ -75,9 +77,10 @@ static void Maximize(sf::WindowHandle handle) {
     ShowWindow(static_cast<HWND>(handle), SW_MAXIMIZE);
 }
 #elif defined(CHESS_X11_WINDOWS)
+// loaded at runtime, so there is no link dependency
 class X11 final {
 private:
-    using OpenDisplayFn = Display * (*)(const char*);
+    using OpenDisplayFn = Display*(*)(const char*);
     using InternAtomFn = Atom(*)(Display*, const char*, Bool);
     using GetPropertyFn = int (*)(Display*, Window, Atom, long, long, Bool, Atom, Atom*, int*, unsigned long*, unsigned long*, unsigned char**);
     using SendEventFn = Status(*)(Display*, Window, Bool, long, XEvent*);
@@ -154,10 +157,10 @@ public:
         event.xclient.window = window;
         event.xclient.message_type = m_InternAtom(m_Display, "_NET_WM_STATE", False);
         event.xclient.format = 32;
-        event.xclient.data.l[0] = 1;
+        event.xclient.data.l[0] = 1; // _NET_WM_STATE_ADD
         event.xclient.data.l[1] = static_cast<long>(m_InternAtom(m_Display, "_NET_WM_STATE_MAXIMIZED_HORZ", False));
         event.xclient.data.l[2] = static_cast<long>(m_InternAtom(m_Display, "_NET_WM_STATE_MAXIMIZED_VERT", False));
-        event.xclient.data.l[3] = 1;
+        event.xclient.data.l[3] = 1; // source: application
 
         m_SendEvent(m_Display, m_RootWindow(m_Display), False, SubstructureNotifyMask | SubstructureRedirectMask, &event);
         m_Flush(m_Display);
@@ -181,7 +184,7 @@ static void Maximize(sf::WindowHandle) {}
 
 Launcher::Launcher(const Config& config) {
     Settings saved;
-    saved.Load(SettingsFile);
+    saved.Load(Tables::App::SettingsFile);
 
     const sf::Vector2u defaultSize(
         static_cast<unsigned int>(std::ceil(MinAspect * static_cast<float>(config.WindowSize))), config.WindowSize
@@ -214,6 +217,7 @@ Launcher::Launcher(const Config& config) {
 }
 
 void Launcher::Update() {
+    // capped, a stall must not skip animations
     const float deltaTime = std::min(1.f / 60.f, m_Clock.restart().asSeconds());
 
     if (m_StateTimer > 0.f && (m_StateTimer -= deltaTime) <= 0.f) commitWindowState();

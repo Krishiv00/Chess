@@ -10,11 +10,12 @@ namespace Chess::Eval {
     // call after MoveGen::Init
     void Init();
 
+    // pawn structure cache, keyed by the pawn and king hash
     class PawnTable {
     public:
         struct Entry {
             uint64_t Key{0};
-            uint64_t Passed[2]{0, 0};
+            uint64_t Passed[2]{0, 0}; // per color
             int16_t Mg{0};
             int16_t Eg{0};
         };
@@ -54,6 +55,7 @@ namespace Chess::Eval {
         }
     };
 
+    // 0 opening .. 1 bare endgame
     [[nodiscard]]
     inline float EndgameWeight(const Board& board) noexcept {
         return 1.f - std::clamp(static_cast<float>(board.GetPhase()) / Tables::Eval::MaxPhase, 0.f, 1.f);

@@ -12,11 +12,10 @@ static void RenderRing(
     static sf::CircleShape ring = []() {
         sf::CircleShape shape;
         shape.setFillColor(sf::Color::Transparent);
-        shape.setOutlineThickness(-7.f);
         return shape;
         }();
 
-    static float builtRadius = -1.f;
+    static float builtRadius = -1.f; // rebuild points only on size change
 
     if (builtRadius != radius) {
         ring.setRadius(radius);
@@ -82,13 +81,13 @@ void Chesscom::RenderCaptureOverlay(sf::RenderTarget& target, sf::Vector2f posit
     RenderRing(target, m_LegalMoveHighlight, position, squareSize, grow);
 }
 
-sf::Color Chesscom::GetSelectedPiece() const {
+sf::Color Chesscom::GetSelectedHighlight() const {
     return m_LastMoveHighlight;
 }
 
-#pragma region Chesscom Variants
+#pragma region Chess.com Variants
 
-Themes::ChesscomGlass::ChesscomGlass() {
+ChesscomGlass::ChesscomGlass() {
     m_Name = "Chess.com Glass";
     m_Checkerboard = {
         sf::Color(105, 114, 131),
@@ -111,7 +110,7 @@ Themes::ChesscomGlass::ChesscomGlass() {
     m_LastMoveHighlight = sf::Color(40, 86, 114, 127);
 }
 
-Themes::ChesscomBrown::ChesscomBrown() {
+ChesscomBrown::ChesscomBrown() {
     m_Name = "Chess.com Brown";
     m_Checkerboard = {
         sf::Color(237, 214, 176),
@@ -134,7 +133,7 @@ Themes::ChesscomBrown::ChesscomBrown() {
     m_LastMoveHighlight = sf::Color(255, 255, 51, 128);
 }
 
-Themes::ChesscomSky::ChesscomSky() {
+ChesscomSky::ChesscomSky() {
     m_Name = "Chess.com Sky";
     m_Checkerboard = {
         sf::Color(240, 241, 240),
@@ -157,7 +156,7 @@ Themes::ChesscomSky::ChesscomSky() {
     m_LastMoveHighlight = sf::Color(104, 217, 248, 129);
 }
 
-Themes::Chesscom8Bit::Chesscom8Bit() {
+Chesscom8Bit::Chesscom8Bit() {
     m_Name = "Chess.com 8-Bit";
     m_Checkerboard = {
         sf::Color(243, 243, 244),
@@ -178,7 +177,7 @@ Themes::Chesscom8Bit::Chesscom8Bit() {
     };
 }
 
-Themes::ChesscomPurple::ChesscomPurple() {
+ChesscomPurple::ChesscomPurple() {
     m_Name = "Chess.com Purple";
     m_Checkerboard = {
         sf::Color(240, 241, 240),
@@ -201,7 +200,7 @@ Themes::ChesscomPurple::ChesscomPurple() {
     m_LastMoveHighlight = sf::Color(126, 171, 202, 128);
 }
 
-Themes::ChesscomLight::ChesscomLight() {
+ChesscomLight::ChesscomLight() {
     m_Name = "Chess.com Light";
     m_Checkerboard = {
         sf::Color(216, 217, 216),
@@ -224,7 +223,7 @@ Themes::ChesscomLight::ChesscomLight() {
     m_LastMoveHighlight = sf::Color(131, 142, 149, 127);
 }
 
-Themes::ChesscomDark::ChesscomDark() {
+ChesscomDark::ChesscomDark() {
     m_Name = "Chess.com Dark";
     m_Checkerboard = {
         sf::Color(144, 143, 141),
@@ -247,7 +246,7 @@ Themes::ChesscomDark::ChesscomDark() {
     m_LastMoveHighlight = sf::Color(92, 145, 181, 128);
 }
 
-Themes::ChesscomDarkBlue::ChesscomDarkBlue() {
+ChesscomDarkBlue::ChesscomDarkBlue() {
     m_Name = "Chess.com Dark Blue";
     m_Checkerboard = {
         sf::Color(234, 233, 210),
@@ -270,7 +269,7 @@ Themes::ChesscomDarkBlue::ChesscomDarkBlue() {
     m_LastMoveHighlight = sf::Color(0, 165, 255, 127);
 }
 
-Themes::ChesscomBubblegum::ChesscomBubblegum() {
+ChesscomBubblegum::ChesscomBubblegum() {
     m_Name = "Chess.com Bubblegum";
     m_Checkerboard = {
         sf::Color(254, 255, 254),
@@ -293,7 +292,7 @@ Themes::ChesscomBubblegum::ChesscomBubblegum() {
     m_LastMoveHighlight = sf::Color(218, 71, 92, 112);
 }
 
-Themes::ChesscomCheckers::ChesscomCheckers() {
+ChesscomCheckers::ChesscomCheckers() {
     m_Name = "Chess.com Checkers";
     m_Checkerboard = {
         sf::Color(199, 76, 81),
@@ -316,7 +315,7 @@ Themes::ChesscomCheckers::ChesscomCheckers() {
     m_LastMoveHighlight = sf::Color(248, 224, 136, 129);
 }
 
-Themes::ChesscomOrange::ChesscomOrange() {
+ChesscomOrange::ChesscomOrange() {
     m_Name = "Chess.com Orange";
     m_Checkerboard = {
         sf::Color(250, 228, 174),
@@ -337,7 +336,7 @@ Themes::ChesscomOrange::ChesscomOrange() {
     };
 }
 
-Themes::ChesscomRed::ChesscomRed() {
+ChesscomRed::ChesscomRed() {
     m_Name = "Chess.com Red";
     m_Checkerboard = {
         sf::Color(245, 219, 195),
@@ -360,7 +359,7 @@ Themes::ChesscomRed::ChesscomRed() {
     m_LastMoveHighlight = sf::Color(255, 255, 95, 128);
 }
 
-Themes::ChesscomTan::ChesscomTan() {
+ChesscomTan::ChesscomTan() {
     m_Name = "Chess.com Tan";
     m_Checkerboard = {
         sf::Color(237, 203, 165),
@@ -381,7 +380,7 @@ Themes::ChesscomTan::ChesscomTan() {
     };
 }
 
-Themes::ChesscomBlue::ChesscomBlue() {
+ChesscomBlue::ChesscomBlue() {
     m_Name = "Chess.com Blue";
     m_Checkerboard = {
         sf::Color(242, 246, 250),
@@ -404,7 +403,7 @@ Themes::ChesscomBlue::ChesscomBlue() {
     m_LastMoveHighlight = sf::Color(0, 255, 242, 127);
 }
 
-Themes::ChesscomPink::ChesscomPink() {
+ChesscomPink::ChesscomPink() {
     m_Name = "Chess.com Pink";
     m_Checkerboard = {
         sf::Color(245, 240, 241),
@@ -427,7 +426,7 @@ Themes::ChesscomPink::ChesscomPink() {
     m_LastMoveHighlight = sf::Color(255, 115, 58, 128);
 }
 
-Themes::ChesscomTheMusical::ChesscomTheMusical() {
+ChesscomTheMusical::ChesscomTheMusical() {
     m_Name = "Chess.com The Musical";
     m_Checkerboard = {
         sf::Color(215, 212, 212),
@@ -518,13 +517,13 @@ void Lichess::RenderCaptureOverlay(sf::RenderTarget& target, sf::Vector2f positi
     target.draw(bottomRight, 3, sf::PrimitiveType::Triangles);
 }
 
-sf::Color Lichess::GetSelectedPiece() const {
+sf::Color Lichess::GetSelectedHighlight() const {
     return m_LegalMoveHighlight;
 }
 
 #pragma region Lichess Variants
 
-Themes::LichessBlue::LichessBlue() {
+LichessBlue::LichessBlue() {
     m_Name = "Lichess Blue";
     m_Checkerboard = {
         sf::Color(222, 227, 230),
@@ -547,7 +546,7 @@ Themes::LichessBlue::LichessBlue() {
     m_LastMoveHighlight = sf::Color(156, 200, 0, 104);
 }
 
-Themes::LichessGreen::LichessGreen() {
+LichessGreen::LichessGreen() {
     m_Name = "Lichess Green";
     m_Checkerboard = {
         sf::Color(255, 255, 221),
@@ -570,7 +569,7 @@ Themes::LichessGreen::LichessGreen() {
     m_LastMoveHighlight = sf::Color(1, 156, 199, 105);
 }
 
-Themes::LichessDark::LichessDark() {
+LichessDark::LichessDark() {
     m_Name = "Lichess Dark";
     m_Checkerboard = {
         sf::Color(167, 167, 167),
@@ -593,7 +592,7 @@ Themes::LichessDark::LichessDark() {
     m_LastMoveHighlight = sf::Color(155, 208, 0, 88);
 }
 
-Themes::LichessPurple::LichessPurple() {
+LichessPurple::LichessPurple() {
     m_Name = "Lichess Purple";
     m_Checkerboard = {
         sf::Color(159, 144, 176),

@@ -54,7 +54,7 @@ static std::optional<Chess::Move> ParseMove(const Chess::Board& board, const std
 }
 
 // how far ahead to look for a forced mate, counted in the attacker's moves
-static constexpr int kMateDepth = 3;
+static constexpr int MateDepth = 3;
 
 [[nodiscard]]
 static bool IsMate(const Chess::Board& board, const Chess::Move move) {
@@ -107,7 +107,7 @@ static void AddLine(std::string_view name, const std::string& moves) {
     bool endsInMate = false;
 
     while (iss >> token) {
-        if (std::isdigit(static_cast<unsigned char>(token[0]))) continue;
+        if (std::isdigit(static_cast<unsigned char>(token[0]))) continue; // move number
 
         const std::optional<Chess::Move> move = ParseMove(game.GetBoard(), token);
 
@@ -129,9 +129,10 @@ static void AddLine(std::string_view name, const std::string& moves) {
 
         game.DoMove(*move);
 
-        allowsMate.push_back(HasForcedMate(game, kMateDepth));
+        allowsMate.push_back(HasForcedMate(game, MateDepth));
     }
 
+    // skip moves that allow a forced mate and, in mated lines, the loser's moves
     for (std::size_t i = 0; i < lineEntries.size(); ++i) {
         const bool loserMove = endsInMate && (i % 2u) != ((lineEntries.size() - 1u) % 2u);
         if (!loserMove && !allowsMate[i]) s_BookEntries.push_back(lineEntries[i]);
@@ -245,11 +246,11 @@ static void WriteMoves(std::ostream& out) {
         [](const BookEntry& a, const BookEntry& b) -> bool {
             if (a.Hash != b.Hash) return a.Hash < b.Hash;
             if (a.StartSquare != b.StartSquare) return a.StartSquare < b.StartSquare;
-            else return a.TargetSquare < b.TargetSquare;
+            return a.TargetSquare < b.TargetSquare;
         }
     );
 
-    auto last = std::unique(s_BookEntries.begin(), s_BookEntries.end(),
+    const auto last = std::unique(s_BookEntries.begin(), s_BookEntries.end(),
         [](const BookEntry& a, const BookEntry& b) -> bool {
             return (
                 a.Hash == b.Hash &&
@@ -263,11 +264,11 @@ static void WriteMoves(std::ostream& out) {
 
     const std::size_t numEntries = s_BookEntries.size();
 
-    // entry 0 is metadata, not a move: Flag holds the longest line in plies.
+    // entry 0 is metadata, not a move: Flag holds the longest line in plies
     out << "{0x0, 0, 0, " << s_MaxPly << "},\n";
 
     for (std::size_t i = 0; i < numEntries; ++i) {
-        const auto& e = s_BookEntries[i];
+        const BookEntry& e = s_BookEntries[i];
 
         out << "{0x" << std::hex << e.Hash << std::dec
             << ", " << +e.StartSquare

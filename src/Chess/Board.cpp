@@ -11,6 +11,8 @@ using namespace Chess;
 
 #pragma region Hashing
 
+// zobrist hashing: a random key per feature of a position, xored together
+// xoring a key again removes it, so moves update the hash cheaply
 namespace Zobrist {
     static uint64_t PieceHash[12][Ranks * Files];
     static uint64_t SideHash;
@@ -41,6 +43,7 @@ namespace Zobrist {
 uint64_t Board::ZobristPieceKey(int pieceIdx, int sq) noexcept {
     return Zobrist::PieceHash[pieceIdx][sq];
 }
+
 uint64_t Board::ZobristSideKey() noexcept {
     return Zobrist::SideHash;
 }
@@ -52,7 +55,8 @@ void Board::Init() {
     std::seed_seq seed{0x517CC1B727220A95ull, 0x3C6EF372FE94F82Aull};
     std::mt19937_64 gen(seed);
 
-    const auto GetUniqueRandomHash = [&]() -> uint64_t {
+    const auto uniqueHash = [&]() -> uint64_t {
+        // same order every run
         uint64_t hash;
 
         do {
@@ -66,22 +70,22 @@ void Board::Init() {
 
     // order matters, book hashes depend on it
     for (auto& pieceHashes : Zobrist::PieceHash) {
-        for (uint64_t& hash : pieceHashes) hash = GetUniqueRandomHash();
+        for (uint64_t& hash : pieceHashes) hash = uniqueHash();
     }
 
-    Zobrist::SideHash = GetUniqueRandomHash();
+    Zobrist::SideHash = uniqueHash();
 
-    for (uint64_t& hash : Zobrist::CastlingHash) hash = GetUniqueRandomHash();
-    for (uint64_t& hash : Zobrist::EnPassantHash) hash = GetUniqueRandomHash();
+    for (uint64_t& hash : Zobrist::CastlingHash) hash = uniqueHash();
+    for (uint64_t& hash : Zobrist::EnPassantHash) hash = uniqueHash();
 }
 
 #pragma region Incremental Eval
 
-// sign 1 adds, -1 removes, from the material / pst sums
 static inline void UpdateIncremental(int& mg, int& eg, int& phase, PieceType type, bool black, int sq, int sign) noexcept {
     if (type == PieceType::Pawn || type == PieceType::King) return;
 
     const int t = static_cast<int>(type);
+    // sign 1 adds, -1 removes
     const int s = black ? -sign : sign;
 
     mg += s * (Tables::Eval::PieceValue[t].mg + Tables::Pst::Mg(t, sq, black));
@@ -217,12 +221,14 @@ void Board::DoMove(Move move) {
     const bool isCapture = HasFlag(move.Flag, MoveFlag::Capture);
     const bool isEnPassant = HasFlag(move.Flag, MoveFlag::EnPassant);
 
+    // lift the mover
     m_Hash = Zobrist::HashPiece(m_Hash, mover, move.StartingSquare);
 
     if (mover.Type == PieceType::Pawn || mover.Type == PieceType::King) {
         m_PawnAndKingHash = Zobrist::HashPiece(m_PawnAndKingHash, mover, move.StartingSquare);
     }
 
+    // captured piece
     if (isCapture && !isEnPassant) {
         const Piece captured = m_Mailbox[move.TargetSquare];
 
@@ -238,22 +244,24 @@ void Board::DoMove(Move move) {
         }
     }
 
+    // side and move number
     m_Hash = Zobrist::HashSideToMove(m_Hash);
     m_SideToMove = InvertColor(m_SideToMove);
 
     if (moverIsBlack) ++m_FullMoveNumber;
 
+    // old ep key out
     if (m_EnPassantHashed) {
         m_Hash = Zobrist::HashEnPassantSquare(m_Hash, m_EnPassantSquare);
         m_EnPassantHashed = false;
     }
 
+    // castling rights
     if (m_CastlingRights) {
         // to see if rights changed
         const uint8_t prevCastlingRights = m_CastlingRights;
 
         if (mover.Type == PieceType::King) {
-            // king moved
             if (moverIsBlack) {
                 m_CastlingRights &= ~(CastlingRights::BlackKingSideBit | CastlingRights::BlackQueenSideBit);
             } else {
@@ -287,11 +295,11 @@ void Board::DoMove(Move move) {
 
         if (m_CastlingRights != prevCastlingRights) {
             m_Hash = Zobrist::HashCastlingRights(m_Hash, prevCastlingRights);
-
             m_Hash = Zobrist::HashCastlingRights(m_Hash, m_CastlingRights);
         }
     }
 
+    // move the piece
     m_PieceMask[srcIdx] &= ~fromMask;
 
     m_ColorOcc[myColor] = (m_ColorOcc[myColor] & ~fromMask) | toMask;
@@ -312,6 +320,7 @@ void Board::DoMove(Move move) {
 
     PieceType landingType = mover.Type;
 
+    // castling, the rook moves too
     if (IsCastle(move.Flag)) {
         const Move rookMove = CastleRookMove(move);
         const int rookIdx = 3 + srcColorOff;
@@ -339,6 +348,7 @@ void Board::DoMove(Move move) {
         m_EnPassantSquare = move.StartingSquare + dir;
     }
 
+    // en passant
     else if (isEnPassant) {
         const Piece enemyPawn(PieceType::Pawn, InvertColor(mover.Color));
         const int enemyPawnIdx = (!moverIsBlack) * 6;
@@ -352,10 +362,12 @@ void Board::DoMove(Move move) {
         m_Mailbox[capturedPos].Type = PieceType::None;
     }
 
+    // promotion
     else if (IsPromotion(move.Flag)) {
         landingType = PromotionPiece(move.Flag);
     }
 
+    // put it down
     m_PieceMask[static_cast<int>(landingType) + srcColorOff] |= toMask;
     m_Mailbox[move.TargetSquare].Type = landingType;
 
@@ -369,6 +381,7 @@ void Board::DoMove(Move move) {
         m_PawnAndKingHash = Zobrist::HashPiece(m_PawnAndKingHash, lander, move.TargetSquare);
     }
 
+    // ep key goes in last, legality needs the finished board
     if (m_EnPassantSquare != NullPos) refreshEnPassantHash();
 }
 
@@ -399,7 +412,7 @@ bool Board::IsThreefoldRepetition(std::span<const uint64_t> history) const noexc
     const int histSize = static_cast<int>(history.size());
     const int lookback = std::min<int>(histSize - 1, m_HalfMoveClock);
 
-    // last entry is the search root, skipped on purpose
+    // last entry is skipped: the current position, or the root which search checks itself
     for (int i = histSize - 2; i >= histSize - 1 - lookback; --i) {
         if (history[i] == m_Hash && ++count >= 3) return true;
     }

@@ -36,7 +36,7 @@ namespace Themes {
         virtual void RenderCaptureOverlay(sf::RenderTarget& target, sf::Vector2f position, float squareSize, float grow) const = 0;
 
         [[nodiscard]]
-        virtual sf::Color GetSelectedPiece() const = 0;
+        virtual sf::Color GetSelectedHighlight() const = 0;
 
         [[nodiscard]]
         inline bool DrawLastMoveTargetIfCapturable() const noexcept {
@@ -123,7 +123,7 @@ namespace Themes {
         void RenderCaptureOverlay(sf::RenderTarget& target, sf::Vector2f position, float squareSize, float grow) const override;
 
         [[nodiscard]]
-        sf::Color GetSelectedPiece() const override;
+        sf::Color GetSelectedHighlight() const override;
     };
 
     class ChesscomGlass final : public Chesscom {
@@ -215,7 +215,7 @@ namespace Themes {
         void RenderCaptureOverlay(sf::RenderTarget& target, sf::Vector2f position, float squareSize, float grow) const override;
 
         [[nodiscard]]
-        sf::Color GetSelectedPiece() const override;
+        sf::Color GetSelectedHighlight() const override;
     };
 
     class LichessBlue final : public Lichess {
@@ -245,6 +245,7 @@ namespace Themes {
         return std::make_unique<T>();
     }
 
+    // in the order the settings show them
     constexpr inline const Factory Factories[] = {
         Make<Chesscom>,
         Make<Lichess>,

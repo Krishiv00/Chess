@@ -12,7 +12,7 @@ int main() {
         return 1;
     }
 
-    while (launcher.isRunning()) {
+    while (launcher.IsRunning()) {
         launcher.HandleEvents();
         launcher.Update();
         launcher.Render();

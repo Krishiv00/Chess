@@ -1,7 +1,11 @@
 #include <cstdio>
 
 #include "GUI/Application.hpp"
+#include "GUI/Tables.hpp"
 
+namespace Limits = Tables::Limits;
+
+// the step grows 5x with every decade past 20 * base
 static UI::StepFunction ScaledStep(int base) {
     return [base](int value, bool up) {
         const int probe = up ? value : value - 1;
@@ -17,7 +21,7 @@ static std::string FormatTime(int ms) {
     if (ms < 1000) return std::to_string(ms) + " ms";
 
     char buffer[32];
-    std::snprintf(buffer, sizeof(buffer), "%.2f", static_cast<double>(ms) / 1000.0);
+    (void)std::snprintf(buffer, sizeof(buffer), "%.2f", static_cast<double>(ms) / 1000.0);
 
     std::string seconds = buffer;
     while (seconds.back() == '0') seconds.pop_back();
@@ -85,6 +89,7 @@ void Application::openMenu(std::size_t tab) {
 
         page->Add<Spacer>(8.f);
 
+        // builds a row per profile, only the active one shows
         const auto forProfiles = [this](const auto& build) {
             for (std::size_t i = 0; i < ProfileCount; ++i) {
                 build(m_Settings.Profiles[i], [this, i]() { return m_Settings.ActiveProfile == i; });
@@ -109,11 +114,11 @@ void Application::openMenu(std::size_t tab) {
 
         forProfiles([&](EngineProfile& profile, const auto& shown) {
             addToggle(*page, "Opening book", "Use the engine's own opening book", profile.OwnBook).ShowIf(shown);
+        });
 
-            addToggle(*page, "Ponder", "Keep thinking while it's your turn", profile.Ponder, [this]() {
-                m_Engine.StopPonder();
-                afterPositionChanged();
-            }).ShowIf(shown);
+        addToggle(*page, "Ponder", "Keep thinking while it's your turn", m_Settings.Ponder, [this]() {
+            m_Engine.StopPonder();
+            afterPositionChanged();
         });
 
         addToggle(*page, "Gotta Catch'em All!", "Captures all your pieces before mating", m_Settings.CatchAll, [this]() { scheduleEngineConfig(); });
@@ -242,7 +247,7 @@ void Application::openMenu(std::size_t tab) {
     };
 
     std::vector<Section> sections = {
-        {"Engine", "All three profiles and the evaluation time go back to their defaults.", [this]() {
+        {"Engine", "All three profiles and the other engine options go back to their defaults.", [this]() {
             m_Settings.ResetEngine();
             m_Engine.StopPonder();
             scheduleEngineConfig();
@@ -295,7 +300,7 @@ void Application::openNewGame() {
             {"Engine", "Play the computer", Icon::Cpu},
             {"Local", "Two players, one screen", Icon::Users},
             {"Online", "Play a friend with a code", Icon::Globe}
-    },
+        },
         [this]() { return static_cast<int>(m_NewGameMode); },
         [this](int index) { m_NewGameMode = static_cast<GameMode>(index); }
     );
@@ -335,7 +340,7 @@ void Application::openNewGame() {
     content->Add<FormRow>("Evaluation bar", "Shown to both players during the game", std::make_unique<Toggle>(m_Ctx, m_NewGameEval)).ShowIf(hosting);
     content->Add<FormRow>("Use engine", "Turns on Hint and Best Move for both players", std::make_unique<Toggle>(m_Ctx, m_NewGameAssist)).ShowIf(hosting);
 
-    // one position, edited from either place by mode
+    // one position in two fields, the mode decides which one shows
     content->Add<Label>("STARTING POSITION", 11.5f, Tone::Dim, true).ShowIf(plainPosition);
 
     Row& plain = content->Add<Row>(8.f);
@@ -380,7 +385,7 @@ void Application::openNewGame() {
 
         closeDialog();
         (void)startNewGame(m_NewGameMode, m_NewGameBlack, m_NewGameFen);
-    }).ShowIf([this]() { return m_NewGameMode != GameMode::Online; });
+    }).ShowIf(plainPosition);
 
     footer.Add<Button>("Host Game", ButtonKind::Primary, std::nullopt, [this, &error]() {
         const std::optional<Chess::Placement> placement = m_NewGameFen.empty() ? std::nullopt : Chess::Notation::ParseFen(m_NewGameFen);
@@ -452,7 +457,7 @@ void Application::openNotation() {
 
     content->Add<Header>("Notation", [this]() { closeDialog(); });
 
-    // titled box with a copy button, shared
+    // titled box with a copy button
     const auto addSection = [&](const std::string& title, std::string text, float height) {
         Row& heading = content->Add<Row>(8.f);
         heading.Add<Label>(title, 11.5f, Tone::Dim, true).Middle();

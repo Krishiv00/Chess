@@ -74,7 +74,7 @@ namespace Utils {
 }
 
 struct PieceMoveAnim {
-    float Timer{0.f};
+    float Timer{0.f}; // 1 -> 0
     uint8_t Start{0}, End{0};
 
     PieceMoveAnim() = default;
@@ -88,7 +88,7 @@ struct Arrow {
     uint8_t End{NullPos};
 
     [[nodiscard]]
-    inline operator bool() const noexcept {
+    inline explicit operator bool() const noexcept {
         return Start != NullPos && End != NullPos && Start != End;
     }
 };
@@ -137,6 +137,7 @@ private:
 
     std::string m_Label;
 
+    // bar is redrawn only when one of these changes
     mutable std::optional<sf::RenderTexture> m_Texture;
     mutable sf::Vector2u m_TextureSize;
     mutable float m_DrawnMid{-1.f};

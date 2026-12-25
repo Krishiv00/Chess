@@ -33,7 +33,7 @@ namespace Chess {
     struct Evaluation {
         int Score;
         std::optional<int> Mate;
-        float Confidence;
+        float Confidence; // 0..1, white winning
     };
 
     class PonderControl {
@@ -90,6 +90,7 @@ namespace Chess {
         void NewGame();
         void ClearHash();
 
+        // apply pending changes now if no search is running
         void Prepare();
 
         // searches a position that may come up, on the opponent's time.

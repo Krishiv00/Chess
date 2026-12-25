@@ -3,6 +3,9 @@
 #include <algorithm>
 #include <cmath>
 #include <iterator>
+#include "GUI/Tables.hpp"
+
+using namespace Tables::Board;
 
 using Utils::EaseOut;
 using Utils::Pop;
@@ -10,46 +13,8 @@ using Utils::Smooth;
 using Utils::Smoother;
 using Utils::TwoPi;
 
-static constexpr inline const float AnimationDuration = 0.16f;
-static constexpr inline const float GameOverFadeIn = 0.45f;
-static constexpr inline const std::size_t GameOverParticles = 150;
-
-static constexpr inline const float FillDuration = 0.17f;
-
-// picking piece
-static constexpr inline const float SelectPopDuration = 0.2f;
-static constexpr inline const float SelectPopAmount = 0.12f;
-static constexpr inline const float HintGrowSpeed = 22.f;
-
-// dragged piece shadow
-static constexpr inline const int ShadowLayers = 4;
-static constexpr inline const float ShadowSpread = 0.025f;
-static constexpr inline const uint8_t ShadowAlpha = 24;
-static constexpr inline const float ShadowOffsetX = 0.02f;
-static constexpr inline const float ShadowOffsetY = 0.035f;
-
-// illegal move
-static constexpr inline const float IllegalFlashDuration = 0.25f;
-static constexpr inline const float IllegalCircleStart = 0.29f;
-static constexpr inline const float IllegalCircleGrowth = 0.21f;
-static const sf::Color IllegalCircleColor(0, 0, 0, 40);
-
-// captured ghost
-static constexpr inline const float GhostDuration = 0.3f;
-static constexpr inline const float GhostRise = 0.3f;
-static constexpr inline const float GhostGrowth = 0.35f;
-static constexpr inline const uint8_t GhostAlpha = 180;
-
 // promotion
 static constexpr inline const int PromotionSlots = 4;
-static constexpr inline const float PromotionDuration = 0.18f;
-static constexpr inline const float PromotionPopDuration = 0.3f;
-static constexpr inline const float PromotionPopAmount = 0.3f;
-
-static constexpr inline const float VersusIn = 0.70f;
-static constexpr inline const float VersusHold = 1.60f;
-static constexpr inline const float VersusOut = 0.70f;
-static constexpr inline const float VersusTotal = VersusIn + VersusHold + VersusOut;
 
 static sf::Color ToneColor(const UI::Context& ctx, BannerTone tone) {
     switch (tone) {
@@ -60,6 +25,7 @@ static sf::Color ToneColor(const UI::Context& ctx, BannerTone tone) {
     }
 }
 
+// circle growing from the center, clipped to the square
 static void RenderCircleFill(sf::RenderTarget& target, sf::Color color, sf::Vector2f position, float size, float t) {
     if (t >= 1.f) {
         Utils::RenderQuad(target, color, position, {size, size});
@@ -69,7 +35,7 @@ static void RenderCircleFill(sf::RenderTarget& target, sf::Color color, sf::Vect
     constexpr int Segments = 48;
 
     const sf::Vector2f center = position + sf::Vector2f(size, size) * 0.5f;
-    const float radius = size * 0.7072f * t;
+    const float radius = size * 0.7072f * t; // half diagonal reaches the corners
 
     sf::Vertex fan[Segments + 2];
     fan[0] = sf::Vertex(center, color);
@@ -88,12 +54,12 @@ static void RenderCircleFill(sf::RenderTarget& target, sf::Color color, sf::Vect
     target.draw(fan, Segments + 2, sf::PrimitiveType::TriangleFan);
 }
 
-static sf::Vector2f Normalized(sf::Vector2f v, float length) {
-    return sf::Vector2f(v.x / length, v.y / length);
-}
-
 static float Length(sf::Vector2f v) {
     return std::sqrt(v.x * v.x + v.y * v.y);
+}
+
+static sf::Vector2f Normalized(sf::Vector2f v, float length) {
+    return sf::Vector2f(v.x / length, v.y / length);
 }
 
 #pragma region Geometry and state
@@ -114,6 +80,26 @@ sf::Vector2f BoardView::squarePosition(int idx) const noexcept {
         m_Origin.x + static_cast<float>(mapFile(Chess::ToFile(idx))) * m_Square,
         m_Origin.y + static_cast<float>(mapRank(Chess::ToRank(idx))) * m_Square
     );
+}
+
+bool BoardView::promotionOpensDown() const noexcept {
+    return mapRank(Chess::ToRank(m_PromotionTarget)) < Chess::Ranks / 2;
+}
+
+sf::Vector2f BoardView::promotionSlot(int slot) const noexcept {
+    const float offset = static_cast<float>(promotionOpensDown() ? slot : -slot) * m_Square;
+
+    return squarePosition(m_PromotionTarget) + sf::Vector2f(0.f, offset);
+}
+
+int BoardView::hitTestPromotionMenu(sf::Vector2i position) const noexcept {
+    if (!m_PromotionActive) return 0;
+
+    for (int slot = 0; slot < PromotionSlots; ++slot) {
+        if (sf::FloatRect(promotionSlot(slot), squareExtent()).contains(sf::Vector2f(position))) return slot + 1;
+    }
+
+    return 0;
 }
 
 void BoardView::SetGeometry(sf::Vector2f origin, float squareSize) {
@@ -256,12 +242,7 @@ void BoardView::AnimateMove(Chess::Move move, bool animate) {
     if (animate) m_Animations.emplace_back(move.StartingSquare, move.TargetSquare);
 }
 
-void BoardView::AnimateJump(const Chess::Board& before, bool turned) {
-    // where each old piece was on screen, in terms of the current orientation
-    const auto old = [&](int idx) {
-        return before.GetPieceAt(turned ? Chess::NullPos - 1 - idx : idx);
-        };
-
+void BoardView::AnimateJump(const Chess::Board& before) {
     const Chess::Board& after = m_Game.ViewBoard();
 
     const auto same = [](Chess::Piece a, Chess::Piece b) {
@@ -272,7 +253,7 @@ void BoardView::AnimateJump(const Chess::Board& before, bool turned) {
     std::vector<uint8_t> left, arrived;
 
     for (int idx = 0; idx < Chess::NullPos; ++idx) {
-        const Chess::Piece was = old(idx), now = after.GetPieceAt(idx);
+        const Chess::Piece was = before.GetPieceAt(idx), now = after.GetPieceAt(idx);
 
         if (same(was, now)) continue;
 
@@ -292,7 +273,7 @@ void BoardView::AnimateJump(const Chess::Board& before, bool turned) {
 
             for (auto from = left.begin(); from != left.end(); ++from) {
                 for (auto to = arrived.begin(); to != arrived.end(); ++to) {
-                    const Chess::Piece was = old(*from), now = after.GetPieceAt(*to);
+                    const Chess::Piece was = before.GetPieceAt(*from), now = after.GetPieceAt(*to);
 
                     const bool matches = promotion
                         ? was.Color == now.Color && (was.Type == Chess::PieceType::Pawn || now.Type == Chess::PieceType::Pawn)
@@ -327,7 +308,7 @@ void BoardView::AnimateJump(const Chess::Board& before, bool turned) {
         SquareEffect effect;
         effect.Start(square);
 
-        m_Ghosts.push_back({old(square), effect});
+        m_Ghosts.push_back({before.GetPieceAt(square), effect});
     }
 }
 
@@ -345,10 +326,16 @@ void BoardView::ShowGameOver(BannerTone tone, std::string title, std::string sub
     m_GameOverTimer = 0.0001f;
 
     if (confetti) {
-        m_Particles.Spawn(GameOverParticles, sf::FloatRect(m_Origin, sf::Vector2f(Chess::Files * m_Square, Chess::Ranks * m_Square)));
+        m_Particles.Spawn(GameOverParticles, sf::FloatRect(m_Origin, {boardSide(), boardSide()}));
     } else {
         m_Particles.RemoveAll();
     }
+}
+
+bool BoardView::isSliding(int idx) const noexcept {
+    return std::any_of(m_Animations.begin(), m_Animations.end(), [idx](const PieceMoveAnim& anim) {
+        return anim.End == idx;
+    });
 }
 
 void BoardView::Update(float deltaTime) {
@@ -402,6 +389,20 @@ void BoardView::updatePromotion(float deltaTime) {
     if (!isSliding(m_PromotionPop.Square)) m_PromotionPop.Update(deltaTime, PromotionPopDuration);
 }
 
+uint8_t BoardView::findCheckedKing() const {
+    const Chess::Board& board = m_Game.ViewBoard();
+
+    if (!board.IsUnderCheck()) return Chess::NullPos;
+
+    for (int idx = 0; idx < Chess::NullPos; ++idx) {
+        const Chess::Piece piece = board.GetPieceAt(idx);
+
+        if (piece.Type == Chess::PieceType::King && piece.Color == board.GetSideToMove()) return static_cast<uint8_t>(idx);
+    }
+
+    return Chess::NullPos;
+}
+
 void BoardView::updateKingAlert(float deltaTime) {
     const uint8_t king = findCheckedKing();
     const bool mate = king != Chess::NullPos && m_Game.ViewResult() == GameResult::Checkmate;
@@ -436,18 +437,9 @@ void BoardView::select(int idx) {
     m_SelectWatch.Restart();
 }
 
-uint8_t BoardView::findCheckedKing() const {
-    const Chess::Board& board = m_Game.ViewBoard();
-
-    if (!board.IsUnderCheck()) return Chess::NullPos;
-
-    for (int idx = 0; idx < Chess::NullPos; ++idx) {
-        const Chess::Piece piece = board.GetPieceAt(idx);
-
-        if (piece.Type == Chess::PieceType::King && piece.Color == board.GetSideToMove()) return static_cast<uint8_t>(idx);
-    }
-
-    return Chess::NullPos;
+void BoardView::clearSelection() {
+    m_Selected = Chess::NullPos;
+    m_LegalMoves.clear();
 }
 
 UI::CursorKind BoardView::CursorAt(sf::Vector2i position) const {
@@ -470,11 +462,6 @@ UI::CursorKind BoardView::CursorAt(sf::Vector2i position) const {
     if (m_GameOverTimer > GameOverFadeIn && m_Particles.GetParticles().empty()) return UI::CursorKind::Hand;
 
     return UI::CursorKind::Arrow;
-}
-
-void BoardView::clearSelection() {
-    m_Selected = Chess::NullPos;
-    m_LegalMoves.clear();
 }
 
 void BoardView::drop(int idx, bool animate, bool reportIllegal) {
@@ -535,48 +522,23 @@ void BoardView::commitPromotion(Chess::MoveFlag flag) {
     }
 }
 
-void BoardView::signal(int idx, bool released) {
+void BoardView::handleSquare(int idx, bool released) {
     const bool onSelected = idx == m_Selected;
 
     if (!released) m_PressedSelected = onSelected;
 
+    // a second click on the selected square deselects it
     if (hasSelection() && (!onSelected || (released && m_PressedSelected))) {
         const bool switching = !released && canGrab(idx);
-        drop(idx, !released, !switching);
+        drop(idx, !released, !switching); // dragged pieces don't glide
     }
 
     if (!released) select(idx);
 }
 
-bool BoardView::promotionOpensDown() const noexcept {
-    return mapRank(Chess::ToRank(m_PromotionTarget)) < Chess::Ranks / 2;
-}
-
-sf::Vector2f BoardView::promotionSlot(int slot) const noexcept {
-    const float offset = static_cast<float>(promotionOpensDown() ? slot : -slot) * m_Square;
-
-    return squarePosition(m_PromotionTarget) + sf::Vector2f(0.f, offset);
-}
-
-int BoardView::hitTestPromotionMenu(sf::Vector2i position) const noexcept {
-    if (!m_PromotionActive) return 0;
-
-    for (int slot = 0; slot < PromotionSlots; ++slot) {
-        if (sf::FloatRect(promotionSlot(slot), squareExtent()).contains(sf::Vector2f(position))) return slot + 1;
-    }
-
-    return 0;
-}
-
-bool BoardView::isSliding(int idx) const noexcept {
-    return std::any_of(m_Animations.begin(), m_Animations.end(), [idx](const PieceMoveAnim& anim) {
-        return anim.End == idx;
-    });
-}
-
 void BoardView::HandlePressed(sf::Mouse::Button button, sf::Vector2i position) {
     if (button == sf::Mouse::Button::Left) {
-        // click by the side to move removes the banner instantly
+        // a click by the player to move dismisses the versus card
         if (m_Interactive) m_VersusTimer = 0.f;
 
         if (m_PromotionActive) {
@@ -590,9 +552,9 @@ void BoardView::HandlePressed(sf::Mouse::Button button, sf::Vector2i position) {
             return;
         }
 
-        if (const std::optional<int> idx = squareAt(position)) signal(*idx, false);
+        if (const std::optional<int> idx = squareAt(position)) handleSquare(*idx, false);
 
-        // game over card closes on click after fade in and confetti settle
+        // game over card closes on click once it faded in and confetti is gone
         if (m_GameOverTimer > GameOverFadeIn && m_Particles.GetParticles().empty()) m_GameOverTimer = 0.f;
     } else if (button == sf::Mouse::Button::Right) {
         m_DrawingArrow = Arrow();
@@ -605,7 +567,7 @@ void BoardView::HandleReleased(sf::Mouse::Button button, sf::Vector2i position) 
     if (button == sf::Mouse::Button::Left) {
         if (m_PromotionActive) return;
 
-        if (const std::optional<int> idx = squareAt(position)) signal(*idx, true);
+        if (const std::optional<int> idx = squareAt(position)) handleSquare(*idx, true);
     } else if (button == sf::Mouse::Button::Right) {
         const std::optional<int> idx = squareAt(position);
 
@@ -631,7 +593,6 @@ void BoardView::HandleMoved(sf::Vector2i position) {
         const float speed = Length(delta);
 
         if (speed > 0.5f) {
-            constexpr float MaxTilt = 0.45f; // ~26 degrees
             m_DragTilt = (delta.x / speed) * std::min(speed / 18.f, 1.f) * MaxTilt;
         }
     }
@@ -727,6 +688,7 @@ PieceTransform BoardView::pieceTransform(int idx) const {
 void BoardView::appendPiece(
     std::vector<sf::Vertex>& out, Chess::Piece piece, sf::Vector2f position, const PieceTransform& transform
 ) const {
+    // sprite sheet: piece types in columns, colors in rows
     const float cellWidth = static_cast<float>(m_Pieces.getSize().x) / 6.f;
     const float cellHeight = static_cast<float>(m_Pieces.getSize().y) / 2.f;
 
@@ -822,19 +784,19 @@ void BoardView::renderPieces(const UI::Painter& painter, bool mouseHeld) const {
     }
 
     for (const PieceMoveAnim& anim : m_Animations) {
-        const sf::Vector2f from(
+        const sf::Vector2f end(
             static_cast<float>(mapFile(Chess::ToFile(anim.End))), static_cast<float>(mapRank(Chess::ToRank(anim.End)))
         );
 
-        const sf::Vector2f to(
+        const sf::Vector2f start(
             static_cast<float>(mapFile(Chess::ToFile(anim.Start))), static_cast<float>(mapRank(Chess::ToRank(anim.Start)))
         );
 
-        const sf::Vector2f direction = to - from;
-        const sf::Vector2f position = (from + direction * anim.Timer) * m_Square;
+        const sf::Vector2f back = start - end; // timer runs from 1 to 0
+        const sf::Vector2f position = (end + back * anim.Timer) * m_Square;
 
-        const float length = Length(direction);
-        const float tilt = length ? -direction.x / length * 1.2f * anim.Timer * (1.f - anim.Timer) : 0.f;
+        const float length = Length(back);
+        const float tilt = length ? -back.x / length * 1.2f * anim.Timer * (1.f - anim.Timer) : 0.f;
 
         appendPiece(batch, board.GetPieceAt(anim.End), m_Origin + position, {.Angle = tilt});
     }
@@ -942,7 +904,7 @@ void BoardView::renderHighlights(const UI::Painter& painter, sf::Vector2i mouse)
     if (hasSelection()) {
         if (m_Theme->DrawSelectedPieceGhost()) renderPiece(target, m_Game.ViewBoard().GetPieceAt(m_Selected), squarePosition(m_Selected));
 
-        highlightSquare(target, m_Selected, m_Theme->GetSelectedPiece(), EaseOut(m_SelectWatch.Progress(FillDuration)));
+        highlightSquare(target, m_Selected, m_Theme->GetSelectedHighlight(), EaseOut(m_SelectWatch.Progress(FillDuration)));
     }
 
     renderHints(target, hovered);
@@ -1178,17 +1140,17 @@ void BoardView::renderVersus(const UI::Painter& painter) const {
     Utils::RenderRoundedQuad(target, Utils::ConvertAlpha(ctx.Pal.Border, eased), cardPosition - sf::Vector2f(border, border), card + sf::Vector2f(border, border) * 2.f, 0.1f);
     Utils::RenderRoundedQuad(target, Utils::ConvertAlpha(ctx.Pal.Panel, eased), cardPosition, card, 0.1f);
 
-    const float topY0 = cardPosition.y + padV;
-    const float vsY = topY0 + topCap + gap;
-    const float bottomY0 = vsY + vsCap + gap;
+    const float topNameY = cardPosition.y + padV;
+    const float vsY = topNameY + topCap + gap;
+    const float bottomNameY = vsY + vsCap + gap;
 
     painter.Display(
-        m_VersusTop, sf::FloatRect({cardPosition.x, topY0}, {card.x, topCap}),
+        m_VersusTop, sf::FloatRect({cardPosition.x, topNameY}, {card.x, topCap}),
         topSize, Utils::ConvertAlpha(ctx.Pal.Text, eased), UI::Align::Center
     );
 
     painter.Display(
-        m_VersusBottom, sf::FloatRect({cardPosition.x, bottomY0}, {card.x, bottomCap}),
+        m_VersusBottom, sf::FloatRect({cardPosition.x, bottomNameY}, {card.x, bottomCap}),
         bottomSize, Utils::ConvertAlpha(ctx.Pal.Text, eased), UI::Align::Center
     );
 

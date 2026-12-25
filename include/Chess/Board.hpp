@@ -255,7 +255,7 @@ namespace Chess {
         }
     };
 
-    // rook target square for this castle
+    // rook's half of a castle
     [[nodiscard]]
     constexpr inline Move CastleRookMove(Move king) noexcept {
         const bool kingSide = HasFlag(king.Flag, MoveFlag::CastleKingSide);

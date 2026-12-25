@@ -42,7 +42,7 @@ ENGINE_OPTIONS = {
     "OwnBook": "false",
 }
 
-# --- Board generation ---
+# --- board generation ---
 BALANCED_FRACTION = 0.0
 SKIP_FORCED_MOVES = True
 
@@ -708,20 +708,20 @@ if __name__ == "__main__":
     ENGINE_B_PATH = input("Engine B: ") or "old"
 
     while True:
-        usr_inpt = input().lower().strip()
+        command = input().lower().strip()
 
-        if not usr_inpt or usr_inpt == "start":
+        if not command or command == "start":
             break
 
         try:
-            if usr_inpt.startswith("depth "):
-                DEPTH = int(usr_inpt.removeprefix("depth "))
+            if command.startswith("depth "):
+                DEPTH = int(command.removeprefix("depth "))
                 print(f"set engine depth to {DEPTH}")
-            elif usr_inpt.startswith("ref "):
-                REF_DEPTH = int(usr_inpt.removeprefix("ref "))
+            elif command.startswith("ref "):
+                REF_DEPTH = int(command.removeprefix("ref "))
                 print(f"set Stockfish reference depth to {REF_DEPTH}")
-            elif usr_inpt.startswith("positions "):
-                NUM_POSITIONS = int(usr_inpt.removeprefix("positions "))
+            elif command.startswith("positions "):
+                NUM_POSITIONS = int(command.removeprefix("positions "))
                 print(f"set positions to {NUM_POSITIONS}")
             else:
                 print("unknown command")

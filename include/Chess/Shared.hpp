@@ -13,8 +13,9 @@ namespace Chess {
     constexpr inline const int Ranks = 8;
     constexpr inline const int Files = 8;
 
-    constexpr inline const int NullPos = Ranks * Files;
+    constexpr inline const int NullPos = Ranks * Files; // no square
 
+    // most legal moves any position can have
     constexpr inline const int MaxLegalMoves = 218;
 
     constexpr inline const char* DefaultFEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
@@ -36,7 +37,7 @@ namespace Chess {
         CastleQueenSide = 6 << 4,
     };
 
-    // the 3 bits that pick promotion / castle
+    // upper bits are one value, not separate flags: promotion or castle
     constexpr inline const uint8_t FlagGroupMask = 0b1110000;
 
     enum class PieceType : uint8_t {
@@ -93,6 +94,7 @@ namespace Chess {
         MoveFlag Flag{MoveFlag::None};
 
         [[nodiscard]]
+        // besides the squares, only the promotion piece matters
         inline bool operator==(Move other) const noexcept {
             if (StartingSquare != other.StartingSquare || TargetSquare != other.TargetSquare) return false;
             if (!IsPromotion(Flag) || !IsPromotion(other.Flag)) return true;
@@ -101,6 +103,7 @@ namespace Chess {
         }
 
         [[nodiscard]]
+        // from == to is no move
         constexpr inline operator bool() const noexcept {
             return StartingSquare != TargetSquare;
         }
@@ -171,6 +174,7 @@ namespace Chess {
         constexpr inline bool HasFlag(MoveFlag value, MoveFlag flag) noexcept {
         const uint8_t f = static_cast<uint8_t>(flag);
 
+        // group values compare whole, single bits with and
         if (f & FlagGroupMask) {
             return (static_cast<uint8_t>(value) & FlagGroupMask) == f;
         }

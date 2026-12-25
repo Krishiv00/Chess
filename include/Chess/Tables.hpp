@@ -199,19 +199,20 @@ namespace Chess::Tables {
         constexpr inline const int ScalePerPawn = 8;
         constexpr inline const int ScaleLastPawnMinors = 16;
 
-        constexpr inline const Score EnemyRookBehindPasser = {-6, -14};
-        constexpr inline const Score RookTrapsRookPawn = {3, 15};
-        constexpr inline const Score RookOnSeventh = {5, -6};
-        constexpr inline const Score ConnectedRooks = {15, 13};
-        constexpr inline const Score PawnIsland = {-5, 11};
-        constexpr inline const Score Space = {0, -14};
-        constexpr inline const Score PawnlessFlank = {-4, -59};
-        constexpr inline const Score QueenInfiltration = {-1, -17};
-        constexpr inline const Score BishopPairPawns = {2, 1};
-        constexpr inline const Score RookAheadOfPasser[] = {{-3, -2}, {3, 6}, {7, 29}};
-        constexpr inline const Score PawnStorm[] = {{-1, 16}, {-8, 25}, {4, 3}, {4, -3}, {12, -11}};
-        constexpr inline const Score BlockedStorm[] = {{0, 0}, {-6, -21}, {5, -13}, {14, -16}, {12, -13}};
-        constexpr inline const Score BlockedPawnAdvanced[] = {{-13, -1}, {-11, 1}};
+        // positional extras
+        constexpr inline const Score EnemyRookBehindPasser{-6, -14};
+        constexpr inline const Score RookTrapsRookPawn{3, 15};
+        constexpr inline const Score RookOnSeventh{5, -6};
+        constexpr inline const Score ConnectedRooks{15, 13};
+        constexpr inline const Score PawnIsland{-5, 11};
+        constexpr inline const Score Space{0, -14};
+        constexpr inline const Score PawnlessFlank{-4, -59};
+        constexpr inline const Score QueenInfiltration{-1, -17};
+        constexpr inline const Score BishopPairPawns{2, 1};
+        constexpr inline const Score RookAheadOfPasser[]{{-3, -2}, {3, 6}, {7, 29}};
+        constexpr inline const Score PawnStorm[]{{-1, 16}, {-8, 25}, {4, 3}, {4, -3}, {12, -11}};
+        constexpr inline const Score BlockedStorm[]{{0, 0}, {-6, -21}, {5, -13}, {14, -16}, {12, -13}};
+        constexpr inline const Score BlockedPawnAdvanced[]{{-13, -1}, {-11, 1}};
         constexpr inline const int Tempo = 34;
 
         // how much a piece counts towards the game phase, indexed by piece type
@@ -449,6 +450,11 @@ namespace Chess::Tables {
         constexpr inline const int SeeQuietMaxDepth = 6;
         constexpr inline const int SeeQuietPerDepth = 60;
 
+        constexpr inline const int HistoryPruneMaxDepth = 4;
+        constexpr inline const int HistoryPrunePerDepth = 4000;
+        constexpr inline const int RazorMaxDepth = 3;
+        constexpr inline const int RazorPerDepth = 280;
+
     #pragma region Extensions
 
         constexpr inline const int SingularMinDepth = 6;
@@ -468,6 +474,8 @@ namespace Chess::Tables {
         constexpr inline const unsigned int RootLmrMinMoveIndex = 3;
         constexpr inline const int LmrHistoryDiv = 5098;
         constexpr inline const int LmrHistoryClamp = 2;
+        constexpr inline const int LmrDeeperMargin = 60;
+        constexpr inline const int LmrShallowerMargin = 10;
 
     #pragma region History
 
@@ -481,12 +489,6 @@ namespace Chess::Tables {
         constexpr inline const int UnderPromotion = -30000;
         constexpr inline const int BadCapture = -20000;
         constexpr inline const int QuietOrderDiv = 8;
-        constexpr inline const int HistoryPruneMaxDepth = 4;
-        constexpr inline const int HistoryPrunePerDepth = 4000;
-        constexpr inline const int RazorMaxDepth = 3;
-        constexpr inline const int RazorPerDepth = 280;
-        constexpr inline const int LmrDeeperMargin = 60;
-        constexpr inline const int LmrShallowerMargin = 10;
         constexpr inline const int WinningCapture = 20000;
         constexpr inline const int EqualCapture = 14000;
         constexpr inline const int LosingCapture = 6000;

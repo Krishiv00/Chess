@@ -8,6 +8,10 @@
 #include <type_traits>
 #include <unordered_map>
 
+#include "GUI/Tables.hpp"
+
+namespace Limits = Tables::Limits;
+
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -17,13 +21,13 @@
 #include <unistd.h>
 #endif
 
+// Self is const when saving, so load and save share one field list
 template <class Self, class Visitor>
 static void VisitProfile(Self& self, const std::string& prefix, Visitor&& visit) {
     visit(prefix + "LimitByDepth", self.LimitByDepth);
     visit(prefix + "ThinkTimeMs", self.ThinkTimeMs);
     visit(prefix + "SearchDepth", self.SearchDepth);
     visit(prefix + "OwnBook", self.OwnBook);
-    visit(prefix + "Ponder", self.Ponder);
     visit(prefix + "HashMB", self.HashMB);
 }
 
@@ -31,6 +35,7 @@ template <class Self, class Visitor>
 static void VisitFields(Self& self, Visitor&& visit) {
     visit("ActiveProfile", self.ActiveProfile);
     visit("CatchAll", self.CatchAll);
+    visit("Ponder", self.Ponder);
     visit("Threads", self.Threads);
     visit("Theme", self.Theme);
     visit("PieceSet", self.PieceSet);
@@ -115,14 +120,15 @@ void Settings::Save(const std::filesystem::path& path) const {
     }
 }
 
-constexpr inline int clampTime(int value, int min, int max, int stepSize = 1) {
+// clamps and rounds down to a whole step
+static constexpr inline int ClampTime(int value, int min, int max, int stepSize = 1) {
     value = std::clamp(value, min, max);
     return std::max(value - value % stepSize, min);
 }
 
 void Settings::clamp() {
     for (EngineProfile& profile : Profiles) {
-        profile.ThinkTimeMs = clampTime(
+        profile.ThinkTimeMs = ClampTime(
             profile.ThinkTimeMs, Limits::ThinkTimeMin, Limits::ThinkTimeMax, Limits::ThinkTimeStep
         );
 
@@ -153,6 +159,7 @@ void Settings::ResetEngine() {
     Profiles = defaults.Profiles;
     ActiveProfile = defaults.ActiveProfile;
     CatchAll = defaults.CatchAll;
+    Ponder = defaults.Ponder;
     Threads = defaults.Threads;
 
     clamp();
@@ -199,7 +206,7 @@ static uint64_t PhysicalMemoryMB() noexcept {
         return static_cast<uint64_t>(pages) * static_cast<uint64_t>(pageSize) / (1024ull * 1024ull);
     }
 #endif
-    return 2048;
+    return 2048; // guess when the query fails
 }
 
 unsigned int Platform::TotalThreads() noexcept {

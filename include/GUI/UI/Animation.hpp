@@ -2,11 +2,13 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <numbers>
 
 #include "SFML/Graphics/Color.hpp"
 
 #include "Chess/Chess.hpp"
+#include "GUI/Tables.hpp"
 
 namespace Utils {
     constexpr inline const float Pi = std::numbers::pi_v<float>;
@@ -30,6 +32,7 @@ namespace Utils {
         return 1.f - t * t;
     }
 
+    // quick rise to 1 + amount, slower return to 1
     [[nodiscard]]
     constexpr inline float Pop(float t, float amount) noexcept {
         constexpr float Peak = 0.2f;
@@ -71,6 +74,7 @@ struct PieceTransform {
     float Scale{1.f};
     sf::Color Tint{255, 255, 255};
 
+    // keeps own tint
     [[nodiscard]]
     constexpr PieceTransform Then(const PieceTransform& other) const noexcept {
         return {Angle + other.Angle, Scale * other.Scale, Tint};
@@ -110,25 +114,7 @@ struct SquareEffect {
 };
 
 namespace KingEffects {
-    constexpr inline sf::Color AlertColor(235, 75, 60);
-    constexpr inline const float PeakAlpha = 0.7f;
-
-    constexpr inline const float PulsePeriod = 1.f;
-    constexpr inline const float MatePulseIn = 0.5f;
-
-    constexpr inline const float WiggleDuration = 0.9f;
-    constexpr inline const float WiggleHz = 5.f;
-    constexpr inline const float WiggleAngle = 0.08f;
-    constexpr inline const float Swell = 0.1f;
-    constexpr inline const float SwellRise = 0.05f;
-    constexpr inline const float SwellFall = 0.13f;
-
-    constexpr inline const float Rear = 0.15f;
-    constexpr inline const float RearAngle = 0.15f;
-    constexpr inline const float Fall = 0.75f;
-    constexpr inline const float Landing = 0.7f;
-    constexpr inline const float Rebound = 0.25f;
-    constexpr inline const float RestScale = 0.92f;
+    using namespace Tables::KingEffects;
 
     [[nodiscard]]
     inline sf::Color Pulse(float seconds, bool mate) noexcept {

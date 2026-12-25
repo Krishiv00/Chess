@@ -5,6 +5,6 @@
 void Chess::Init() {
     Board::Init();
     MoveGen::Init();
-    Eval::Init();
+    Eval::Init(); // needs movegen tables
     Engine::Init();
 }

@@ -7,7 +7,9 @@
 #include <cstring>
 #include <limits>
 #include <mutex>
+#include <span>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "Chess/Book.hpp"
@@ -20,6 +22,8 @@ using namespace Chess::Tables::Search;
 
 #pragma region Transposition Table
 
+// lock free hash table keyed by zobrist hash
+// an entry is packed into 64 bits: score, eval, move, depth, bound, pv, age
 class TranspositionTable {
 public:
     enum class Flag : uint8_t {
@@ -39,7 +43,7 @@ public:
     };
 
 private:
-    // key is xored with data so torn writes never match
+    // xor with data, torn writes won't match
     struct alignas(16) Slot {
         std::atomic<uint64_t> Check{0};
         std::atomic<uint64_t> Data{0};
@@ -71,6 +75,7 @@ private:
         return Move(from, to, static_cast<MoveFlag>(((bits >> 12) & 7u) << 4));
     }
 
+    // mate scores don't fit 16 bits, remapped to just under 32000
     static constexpr inline const int MateBase = 32000;
     static constexpr inline const int ScoreLimit = 31400;
 
@@ -128,6 +133,11 @@ private:
         return e;
     }
 
+    [[nodiscard]]
+    inline std::size_t bucketStart(uint64_t key) const noexcept {
+        return FastRange(key, m_Count / Ways) * Ways;
+    }
+
 public:
     void Clear() {
         for (std::size_t i = 0; i < m_Count; ++i) {
@@ -136,19 +146,14 @@ public:
         }
     }
 
-    // once per search, makes old entries replaceable
     void NewSearch() noexcept {
+        // old entries become replaceable
         m_Age = static_cast<uint8_t>((m_Age + 1) & 31u);
     }
 
     inline void Prefetch(uint64_t key) const noexcept {
         if (!m_Count) return;
         PrefetchAddress(&m_Slots[bucketStart(key)]);
-    }
-
-    [[nodiscard]]
-    inline std::size_t bucketStart(uint64_t key) const noexcept {
-        return FastRange(key, m_Count / Ways) * Ways;
     }
 
     bool Peek(uint64_t key, Entry& out) const noexcept {
@@ -213,6 +218,7 @@ public:
         e.Age = m_Age;
         e.Eval = eval;
         e.Pv = pv;
+        // don't lose a known eval or move
         if (eval == NoEval && samePosition) e.Eval = targetEntry.Eval;
         e.BestMove = (!bestMove && samePosition) ? targetEntry.BestMove : bestMove;
 
@@ -242,6 +248,7 @@ struct ScoredMove {
 // lmr reductions by depth and move number, filled by Engine::Init
 static int Reduction[MaxPly][MaxMoves];
 
+// what a thread learns while searching, mostly for move ordering
 struct ThreadData {
     // per ply, touched every node
     uint64_t PositionHistory[MaxPly]{};
@@ -250,17 +257,18 @@ struct ThreadData {
     int ContKey[MaxPly];
     // plies since last null move or root, repetitions can't cross one
     int PliesFromNull[MaxPly];
-    Move KillerMoves[MaxPly][2];
+    Move KillerMoves[MaxPly][2]; // quiets that cut off at this ply
     Move ExcludedMove[MaxPly];
     // no null move right after a null move
     bool SkipNull[MaxPly];
 
-    // how well a move followed another
+    // how well a quiet followed an earlier move
     std::unique_ptr<int16_t[]> ContHist = std::make_unique<int16_t[]>(static_cast<std::size_t>(ContKeys) * ContKeys);
     Eval::PawnTable PawnTT;
 
-    // big tables
+    // how often a from-to quiet was good
     int32_t HistoryTable[2 * Ranks * Files * Ranks * Files]{};
+    // how far off the static eval was in similar positions
     int16_t PawnCorr[2][CorrSize]{};
     int16_t NonPawnCorr[2][2][CorrSize]{};
     int16_t MinorCorr[2][CorrSize]{};
@@ -287,8 +295,8 @@ struct ThreadData {
         std::memset(ContCorr, 0, sizeof(ContCorr));
     }
 
-    // history fades with every search
     void BeginSearch(uint64_t rootHash) {
+        // history fades with every search
         for (int32_t& h : HistoryTable) h /= 2;
 
         int16_t* ch = ContHist.get();
@@ -306,6 +314,7 @@ struct ThreadData {
     }
 };
 
+// what all threads of one search share: table, deadline, stop flag
 struct SearchState {
     SearchState(
         TranspositionTable& tt, std::span<const uint64_t> gameHistory,
@@ -370,7 +379,9 @@ static inline void PickBestMove(ScoredMove* moves, unsigned int count, unsigned 
     if (best != start) std::swap(moves[start], moves[best]);
 }
 
-// cuckoo tables of reversible moves, detects a forced repetition next move
+// cuckoo tables of reversible moves
+// the xor of two positions one move apart is that move's key,
+// so a repetition one move away is found without generating moves
 static uint64_t CuckooKey[8192];
 static uint16_t CuckooMove[8192];
 
@@ -408,11 +419,13 @@ static void InitCuckoo() {
 
                     if (!reach) continue;
 
+                    // the hash change this move makes
                     uint64_t key = Board::ZobristPieceKey(idx, s1) ^ Board::ZobristPieceKey(idx, s2) ^ Board::ZobristSideKey();
                     uint16_t mv = static_cast<uint16_t>(s1 | (s2 << 6));
 
                     int i = CuckooH1(key);
 
+                    // cuckoo insert: kick the occupant to its other slot until one is empty
                     while (true) {
                         std::swap(CuckooKey[i], key);
                         std::swap(CuckooMove[i], mv);
@@ -430,6 +443,7 @@ static void InitCuckoo() {
 void Engine::Init() {
     InitCuckoo();
 
+    // late move reductions
     for (int p = 1; p < MaxPly; ++p) {
         for (int m = 1; m < MaxMoves; ++m) {
             Reduction[p][m] = std::max(0, int(LmrBase + std::log(p) * std::log(m) / LmrDivisor));
@@ -439,6 +453,7 @@ void Engine::Init() {
 
 #pragma region Worker
 
+// one thread searching the tree
 class Worker {
 private:
     SearchState& m_State;
@@ -460,6 +475,7 @@ private:
         m_Nodes.store(nodes, std::memory_order_relaxed);
 
         if (ply > m_SelDepth.load(std::memory_order_relaxed)) m_SelDepth.store(ply, std::memory_order_relaxed);
+        // only the main thread watches the clock
         if (m_IsMain && (nodes & 2047u) == 0u) m_State.CheckDeadline();
     }
 
@@ -467,6 +483,7 @@ private:
 
     inline void updateHistory(PieceColor color, int from, int to, int bonus) noexcept {
         int32_t& h = m_Data.HistoryTable[HistoryIndex(color, from, to)];
+        // gravity: the closer to max, the less a bonus adds
         h += bonus - h * std::abs(bonus) / MaxHistory;
     }
 
@@ -484,13 +501,17 @@ private:
         return static_cast<unsigned int>((mix ^ (mix >> 29)) >> 32) & (CorrSize - 1);
     }
 
-    // every correction table that applies to this node
     inline unsigned int correctionEntries(const Board& b, int ply, int16_t** out) const noexcept {
         const int side = static_cast<int>(b.GetSideToMove());
+        // correction history
+        // static eval tends to be wrong the same way in similar positions,
+        // so remember the error under a few different features and add it back
         unsigned int count = 0u;
 
+        // pawn structure
         out[count++] = &m_Data.PawnCorr[side][b.GetPawnAndKingHash() & (CorrSize - 1)];
 
+        // each side's pieces
         for (int c = 0; c < 2; ++c) {
             const int off = c * 6;
             const unsigned int key = materialKey(
@@ -502,11 +523,13 @@ private:
             out[count++] = &m_Data.NonPawnCorr[side][c][key];
         }
 
+        // minor pieces
         out[count++] = &m_Data.MinorCorr[side][materialKey(
             b.GetPieceMask(1) | b.GetPieceMask(2), b.GetPieceMask(7) | b.GetPieceMask(8),
             b.GetPieceMask(5) | b.GetPieceMask(11)
         )];
 
+        // last two moves
         const int last = m_Data.ContKey[ply];
         const int before = ply >= 1 ? m_Data.ContKey[ply - 1] : -1;
 
@@ -519,6 +542,7 @@ private:
     inline int correction(const Board& b, int ply) const noexcept {
         int16_t* entries[5];
         const unsigned int count = correctionEntries(b, ply, entries);
+        // pawn entry counts double
         int sum = *entries[0] * 2;
 
         for (unsigned int i = 1u; i < count; ++i) sum += *entries[i];
@@ -534,19 +558,19 @@ private:
 
 #pragma region Rules
 
-    // 3 fold is the rule, 2 is used here to prune repetitive lines earlier
     [[nodiscard]]
-        bool isRepetition(const Board& b, int ply) const noexcept {
+    bool isRepetition(const Board& b, int ply) const noexcept {
         const int lowest = std::max(0, ply - static_cast<int>(b.GetHalfMoveClock()));
 
+        // once on the search path is enough, prunes repetitive lines early
         for (int i = ply - 2; i >= lowest; i -= 2) {
             if (m_Data.PositionHistory[i] == b.GetHash()) return true;
         }
 
+        // in the game itself it takes threefold
         return b.IsThreefoldRepetition(m_State.GameHistory);
     }
 
-    // side to move has a reversible move to a position already on the path
     [[nodiscard]]
     bool upcomingRepetition(const Board& b, int ply) const noexcept {
         const int end = std::min({static_cast<int>(b.GetHalfMoveClock()), m_Data.PliesFromNull[ply], ply});
@@ -556,6 +580,7 @@ private:
         const uint64_t occupied = b.GetOccupancyMap();
         const uint64_t key = b.GetHash();
 
+        // odd plies back, one reversible move could return there
         for (int i = 3; i <= end; i += 2) {
             const uint64_t moveKey = key ^ m_Data.PositionHistory[ply - i];
 
@@ -568,6 +593,7 @@ private:
             const int s1 = CuckooMove[j] & 63;
             const int s2 = CuckooMove[j] >> 6;
 
+            // path must be clear
             if (MoveGen::LUTs::RayBetween[s1][s2] & occupied) continue;
 
             // mover must belong to the side to move
@@ -583,7 +609,7 @@ private:
 #pragma region Move Ranking
 
     [[nodiscard]]
-        int see(const Board& b, Move move) const;
+    int see(const Board& b, Move move) const;
 
     [[nodiscard]]
     int scoreMove(const Board& b, Move move) const noexcept;
@@ -591,7 +617,7 @@ private:
 #pragma region Search
 
     [[nodiscard]]
-        int quiescence(const Board& b, int alpha, int beta, int ply);
+    int quiescence(const Board& b, int alpha, int beta, int ply);
 
     [[nodiscard]]
     int negamax(const Board& b, int depth, int alpha, int beta, int ply = 1, int ext = 0, bool cutNode = false);
@@ -619,18 +645,16 @@ public:
     }
 
     [[nodiscard]]
-    // material the exchange started by this move wins or loses
-    [[nodiscard]]
     inline int Exchange(const Board& board, Move move) const {
-        return see(board, move);
+        return see(board, move); // material won or lost
     }
 
-    // true if every other root move scores below the threshold at this depth
     [[nodiscard]]
     bool OthersBelow(const Board& root, const Move* moves, unsigned int numMoves, Move best, int depth, int threshold) {
         for (unsigned int i = 0u; i < numMoves; ++i) {
             if (moves[i] == best) continue;
 
+            // null window, only which side of the threshold matters
             const int score = evaluateMove(root, moves[i], depth, threshold - 1, threshold);
 
             if (m_State.IsCancelled() || score >= threshold) return false;
@@ -680,13 +704,10 @@ static uint64_t SeeAttackers(
         (MoveGen::LUTs::PawnAttacks[1][pos] & b.GetPieceMask(0)) |
         // black pawn attackers sit where a white pawn on pos would attack
         (MoveGen::LUTs::PawnAttacks[0][pos] & b.GetPieceMask(6)) |
-        // knights
+        // attackers of pos still on the board
         (MoveGen::LUTs::KnightAttacks[pos] & knights) |
-        // bishops / queens
         (MoveGen::MagicBitboard::DiagonalAttacks(pos, occupancy) & diagSliders) |
-        // rooks / queens
         (MoveGen::MagicBitboard::OrthogonalAttacks(pos, occupancy) & orthSliders) |
-        // king
         (MoveGen::LUTs::KingAttacks[pos] & kings)
     );
 }
@@ -699,6 +720,9 @@ int Worker::see(const Board& b, Move move) const {
 
     const PieceType capturedType = isEnPassant ? PieceType::Pawn : b.GetPieceAt(toSq).Type;
 
+    // static exchange evaluation
+    // play out every capture on this square, cheapest attacker first
+    // gain[d] is the balance for whoever made capture d, if it stopped there
     int gain[32];
     int depth = 0;
     gain[0] = capturedType == PieceType::None ? 0 : PieceValue[static_cast<int>(capturedType)];
@@ -734,6 +758,7 @@ int Worker::see(const Board& b, Move move) const {
 
         for (const PieceType pt : Order) {
             if (uint64_t candidates = attackers & b.GetPieceMask(static_cast<int>(pt) + colorOff)) {
+                // lowest set bit
                 attacker = candidates & ~(candidates - 1);
                 attackerType = pt;
 
@@ -748,12 +773,13 @@ int Worker::see(const Board& b, Move move) const {
 
         occ &= ~attacker;
         lastMoved = attackerType;
+        // recompute, a slider may be uncovered
         attackers = SeeAttackers(b, toSq, knightsMask, diagSliders, orthSliders, kingsMask, occ);
 
         side = InvertColor(side);
     }
 
-    // rollback
+    // walk back, each side only recaptures if it pays
     while (depth > 0) {
         gain[depth - 1] = -std::max(-gain[depth - 1], gain[depth]);
         --depth;
@@ -765,6 +791,7 @@ int Worker::see(const Board& b, Move move) const {
 #pragma region Move Ranking
 
 int Worker::scoreMove(const Board& b, Move move) const noexcept {
+    // ordering guess from the move itself, tt move and killers are added by the caller
     const bool isCapture = HasFlag(move.Flag, MoveFlag::Capture);
 
     // history is for quiet moves only
@@ -773,12 +800,12 @@ int Worker::scoreMove(const Board& b, Move move) const noexcept {
         : m_Data.HistoryTable[HistoryIndex(b.GetSideToMove(), move.StartingSquare, move.TargetSquare)] / QuietOrderDiv
     );
 
-    // 1. promotions, non queen almost never best
+    // promotions, non queen almost never best
     if (IsPromotion(move.Flag)) {
         score += IsUnderPromotion(move.Flag) ? UnderPromotion : PieceValue[static_cast<int>(PieceType::Queen)] * PromotionMult;
     }
 
-    // 2. captures, mvv-lva
+    // captures, by victim minus attacker
     if (isCapture) {
         const PieceType victimType = HasFlag(move.Flag, MoveFlag::EnPassant)
             ? PieceType::Pawn : b.GetPieceAt(move.TargetSquare).Type;
@@ -799,12 +826,10 @@ int Worker::scoreMove(const Board& b, Move move) const noexcept {
         }
     }
 
-    // 3. checks
     if (HasFlag(move.Flag, MoveFlag::Check)) {
         score += CheckBonus;
     }
 
-    // 4. castling
     if (IsCastle(move.Flag)) {
         score += CastleBonus;
     }
@@ -817,6 +842,8 @@ int Worker::scoreMove(const Board& b, Move move) const noexcept {
 int Worker::quiescence(const Board& b, int alpha, int beta, int ply) {
     countNode(ply);
 
+    // only captures and queen promotions, all moves in check,
+    // so eval is never taken in the middle of an exchange
     const int originalAlpha = alpha;
     const bool pvNode = beta - alpha > 1;
 
@@ -825,6 +852,7 @@ int Worker::quiescence(const Board& b, int alpha, int beta, int ply) {
     int ttBound = NoEval;
     TranspositionTable::Flag ttBoundFlag{};
 
+    // tt cutoff
     if (TranspositionTable::Entry tte; m_State.TT.Peek(b.GetHash(), tte)) {
         ttBound = tte.Score;
         ttBoundFlag = tte.NodeFlag;
@@ -854,6 +882,7 @@ int Worker::quiescence(const Board& b, int alpha, int beta, int ply) {
     Move bestMove;
     int deltaMargin = DeltaMargin;
 
+    // stand pat: not capturing is usually an option
     if (!inCheck) {
         standPat = ttEval != NoEval ? ttEval : Eval::Evaluate(b, m_Data.PawnTT);
         rawStandPat = standPat;
@@ -948,6 +977,7 @@ int Worker::quiescence(const Board& b, int alpha, int beta, int ply) {
         else if (bestScore > originalAlpha) flag = TranspositionTable::Flag::Exact;
         else flag = TranspositionTable::Flag::UpperBound;
 
+        // mate scores are stored relative to this node, not the root
         int ttStoreScore = bestScore;
         if (bestScore > MateThreshold) ttStoreScore = bestScore + ply;
         if (bestScore < -MateThreshold) ttStoreScore = bestScore - ply;
@@ -979,7 +1009,7 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
 
     if (alpha >= beta) return alpha;
 
-    // draw by game design
+    // draws
     {
         const bool fifty = b.FiftyMoveRule();
 
@@ -1014,6 +1044,7 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
     Move ttMove;
     const bool ttPv = pvNode || (ttHit && tte.Pv);
 
+    // tt cutoff
     if (ttHit) {
         ttMove = tte.BestMove;
 
@@ -1034,6 +1065,7 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
         }
     }
 
+    // static eval
     const uint64_t checkMask = MoveGen::CheckMask(b);
     const bool inCheck = checkMask != ~0ull;
     const float endgameWeight = Eval::EndgameWeight(b);
@@ -1057,6 +1089,7 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
         }
     }
 
+    // improving: eval is better than on our last turn
     // no earlier eval to compare = not punished
     bool improving = true;
     if (!inCheck) {
@@ -1072,11 +1105,12 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
     const int contKey2 = ply >= 1 ? td.ContKey[ply - 1] : -1;
 
     const auto contSum = [&](int key) noexcept {
-        int sum = contHistoryScore(contKey1, key) + contHistoryScore(contKey2, key);
-        return sum;
+        return contHistoryScore(contKey1, key) + contHistoryScore(contKey2, key);
         };
 
+    // whole node pruning
     // reverse futility pruning
+    // so far above beta that a shallow search won't drop below
     if (
         !pvNode && !inCheck && !excluded &&
         depth <= RfpMaxDepth &&
@@ -1089,7 +1123,6 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
         }
     }
 
-    // null move pruning
     // razoring: far below alpha, only tactics can help
     if (
         !pvNode && !inCheck && !excluded &&
@@ -1103,6 +1136,8 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
 
     const int myOff = sideToMove == PieceColor::Black ? 6 : 0;
 
+    // null move pruning
+    // give them a free move, if we still beat beta a real move will too
     if (
         !pvNode && !inCheck && !excluded &&
         !td.SkipNull[ply] &&
@@ -1110,7 +1145,7 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
         std::abs(beta) < MateThreshold &&
         pruneEval >= beta &&
         endgameWeight < NullMaxEndgameWeight &&
-        // zugzwang risk only with just pawns + king
+        // not with only pawns + king, zugzwang
         (b.GetPieceMask(myOff + 1) | b.GetPieceMask(myOff + 2) | b.GetPieceMask(myOff + 3) | b.GetPieceMask(myOff + 4))
     ) {
         Board copy = b;
@@ -1135,6 +1170,7 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
     }
 
     // probcut
+    // a capture that beats beta by a margin at low depth likely holds at full depth
     if (
         !pvNode && !inCheck && !excluded &&
         depth >= ProbcutMinDepth &&
@@ -1142,7 +1178,6 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
     ) {
         const int probcutBeta = beta + ProbcutMargin;
 
-        // captures only
         UninitArray<Move, MaxLegalMoves> captureMoves;
         unsigned int numCaptures = 0u;
         MoveGen::Captures(b, checkMask, captureMoves, numCaptures);
@@ -1176,12 +1211,15 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
     // reduced search can't see the mate, would look like a fail low
     const bool mateHunt = alpha >= MateThreshold;
 
-    // iir: no tt move = bad ordering, no full depth
+    // internal iterative reduction: no tt move, bad ordering, not worth full depth
     if (!inCheck && !mateHunt && depth >= IirMinDepth && !ttMove) {
         --depth;
     }
 
-    // singular ext: tt move much better than the rest gets more depth
+    // singular extension
+    // search again without the tt move, at lower depth
+    // if nothing else comes close, this move is carrying the position
+    // so it's worth looking deeper
     int singularExtension = 0;
 
     if (
@@ -1217,6 +1255,8 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
         }
     }
 
+    // generate and score
+
     UninitArray<ScoredMove, MaxLegalMoves> moves;
     unsigned int numMoves = 0u;
 
@@ -1251,8 +1291,7 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
                 }
             } else if (!IsPromotion(move.Flag)) {
                 const int key = ContinuationKey(b.GetPieceAt(move.StartingSquare), move.TargetSquare);
-                int quietExtra = contSum(key);
-                moveScore += quietExtra / QuietOrderDiv;
+                moveScore += contSum(key) / QuietOrderDiv;
 
                 // quiet killers
                 if (!HasFlag(move.Flag, MoveFlag::Check)) {
@@ -1265,12 +1304,14 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
         }
     }
 
+    // mate or stalemate
     if (numMoves == 0u) {
         if (excluded) {
             return alpha;
         }
 
         if (inCheck) {
+            // catch all: mating while they still have pieces scores badly for the engine
             if (
                 m_State.CatchAll &&
                 sideToMove != m_State.EngineColor
@@ -1299,6 +1340,7 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
     // lmp counts quiets only
     unsigned int quietsSeen = 0u;
 
+    // main loop
     for (unsigned int i = 0u; i < numMoves; ++i) {
         // order lazily, only reached moves
         PickBestMove(moves, numMoves, i);
@@ -1332,15 +1374,17 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
                 if (quietIndex >= static_cast<unsigned>(limit)) continue;
             }
 
-            // futility: static eval far below alpha, a quiet move cant recover
+            // history pruning: quiets that kept failing
             if (!pvNode && isQuiet && depth <= HistoryPruneMaxDepth && histScore < -HistoryPrunePerDepth * depth) continue;
 
+            // futility: static eval far below alpha, a quiet move cant recover
             if (isPrunable && depth <= FutilityMaxDepth) {
                 const int margin = static_cast<int>((FutilityBase + FutilityPerDepth * depth) * (1.f + ease * EaseMarginScale));
 
                 if (pruneEval + margin <= alpha) continue;
             }
 
+            // quiets that drop material
             if (isQuiet && !IsCastle(move.Flag) && depth <= SeeQuietMaxDepth && see(b, move) < -SeeQuietPerDepth * depth) continue;
 
             // low depth: skip moves that lose a lot by SEE
@@ -1351,6 +1395,7 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
             }
         }
 
+        // survived pruning, make it
         Board copy = b;
         copy.DoMove(move);
 
@@ -1360,6 +1405,7 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
         td.PliesFromNull[ply + 1] = td.PliesFromNull[ply] + 1;
         td.ContKey[ply + 1] = contKey;
 
+        // extensions: safe checks and a singular tt move
         int extension = 0;
         if (ext < MaxExt && HasFlag(move.Flag, MoveFlag::Check)) extension += see(b, move) >= 0;
         if (move == ttMove) extension += singularExtension;
@@ -1368,6 +1414,7 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
         const int newExt = ext + std::max(extension, 0);
         const int nextDepth = depth - 1 + extension;
 
+        // pvs: the first move is assumed best, the rest only have to be proven worse
         int score;
 
         if (i == 0) {
@@ -1382,6 +1429,7 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
                 !isCapture && !isCheckMove &&
                 !(isPromo && !IsUnderPromotion(move.Flag))
             ) {
+                // base from depth and move number, then nudged
                 int reduction = DepthReduction(depth, i + 1);
 
                 if (pvNode) --reduction;
@@ -1450,9 +1498,10 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
         }
 
         if (alpha >= beta) {
+            // beta cutoff
             const int bonus = std::min(depth * depth * HistoryBonusMult, HistoryBonusMax);
 
-            // looked quiet but is a killer
+            // a quiet move cut off, remember it
             if (isQuiet) {
                 updateHistory(sideToMove, move.StartingSquare, move.TargetSquare, bonus);
                 updateContHistory(contKey1, contKey, bonus);
@@ -1483,6 +1532,8 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
         }
     }
 
+    // learn from the result
+
     TranspositionTable::Flag flag;
     if (bestScore <= originalAlpha) flag = TranspositionTable::Flag::UpperBound;
     else if (bestScore >= beta) flag = TranspositionTable::Flag::LowerBound;
@@ -1492,6 +1543,9 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
     if (bestScore > MateThreshold) ttStoreScore = bestScore + ply;
     if (bestScore < -MateThreshold) ttStoreScore = bestScore - ply;
 
+    // correction history: remember how wrong the static eval was
+    // only where the score says something about the eval:
+    // no best capture, and a bound on the useful side of it
     if (
         !excluded && !inCheck && !(bestMove && bestIsCapture) &&
         std::abs(bestScore) < MateThreshold &&
@@ -1499,7 +1553,7 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
         !(flag == TranspositionTable::Flag::UpperBound && bestScore >= staticEval)
     ) {
         const int target = std::clamp((bestScore - rawEval) * CorrGrain, -CorrMax, CorrMax);
-        const int weight = std::min(depth + 1, 16);
+        const int weight = std::min(depth + 1, 16); // deeper results weigh more
 
         int16_t* entries[5];
         const unsigned int count = correctionEntries(b, ply, entries);
@@ -1509,6 +1563,7 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
         }
     }
 
+    // a singular search is missing a move, don't store it
     if (!excluded) {
         // fail low has no real best move, keep it out of ordering
         m_State.TT.Store(
@@ -1527,6 +1582,7 @@ int Worker::evaluateMove(const Board& root, Move move, int depth, int alpha, int
     copy.DoMove(move);
 
     m_Data.PositionHistory[1] = copy.GetHash();
+    // no null move behind the root
     m_Data.PliesFromNull[1] = 100;
     m_Data.ContKey[0] = -1;
     m_Data.ContKey[1] = ContinuationKey(root.GetPieceAt(move.StartingSquare), move.TargetSquare);
@@ -1550,8 +1606,10 @@ bool Worker::searchRoot(
     // compared against two plies down
     m_Data.StaticEval[0] = MoveGen::CheckMask(root) == ~0ull ? Eval::Evaluate(root, m_Data.PawnTT) : NoEval;
 
+    // 0..1, how badly we're losing
     m_Desperation = bestScore > -Inf ? std::clamp((static_cast<float>(-bestScore) - DesperationStart) / DesperationRange, 0.f, 1.f) : 0.f;
 
+    // aspiration window: narrow around the last score, widen and retry if outside
     int delta = AspirationDelta;
     int aspirationAlpha = (depth >= AspirationMinDepth && bestScore > -Inf) ? bestScore - delta : -Inf;
     int aspirationBeta = (depth >= AspirationMinDepth && bestScore < Inf) ? bestScore + delta : Inf;
@@ -1622,6 +1680,7 @@ bool Worker::searchRoot(
                 }
             }
 
+            // nodes per root move, for the effort share
             {
                 const uint64_t spent = m_Nodes.load(std::memory_order_relaxed) - nodesBefore;
                 unsigned int k = 0u;
@@ -1638,6 +1697,7 @@ bool Worker::searchRoot(
                 }
             }
 
+            // out of time, keep the best of what finished
             if (m_State.IsCancelled()) {
                 if (allowPartial && partialScore > -Inf) {
                     bestMove = partialBest;
@@ -1674,6 +1734,7 @@ bool Worker::searchRoot(
             continue;
         }
 
+        // fail low
         if (iterationScore <= aspirationAlpha && aspirationAlpha > -Inf) {
             aspirationAlpha = delta > AspirationMaxDelta ? -Inf : std::max<int>(-Inf, aspirationAlpha - delta);
             delta *= 2;
@@ -1750,6 +1811,7 @@ void Worker::RunHelper(const Board& root, int helperId) {
 
     if (numMoves <= 1u) return;
 
+    // extra threads skip some depths to spread out, they help through the shared table
     // spread work by depth
     const int idx = (helperId - 1) % 20;
 
@@ -1793,6 +1855,7 @@ static constexpr inline const int OnlyMoveMargin = 150;
 static constexpr inline const int SacrificeMargin = 50;
 static constexpr inline const int FreeMaterialMargin = 300;
 
+// settings and everything that lives between searches
 struct Engine::Impl {
     // settings, any thread can change them, a search reads them at start
     std::atomic<unsigned int> Threads{1u};
@@ -1882,6 +1945,7 @@ struct Engine::Impl {
     Move search(const Game& game, bool timed, TimeBudget budget, bool useOpeningBook, std::stop_token stop, PonderControl* ponder = nullptr);
 };
 
+// starts the helper threads, stops and joins them when destroyed
 class HelperPool {
 private:
     SearchState& m_State;
@@ -1951,8 +2015,8 @@ static float CentripawnToUniform(int value) noexcept {
     return std::clamp(1.f / (1.f + std::exp(-value * ConfidenceScale)), 0.f, 1.f); // sigmoid
 }
 
-// budget.Soft is the depth limit when not timed
 Move Engine::Impl::search(const Game& game, bool timed, TimeBudget budget, bool useOpeningBook, std::stop_token stop, PonderControl* ponder) {
+    // budget.Soft is the depth limit when not timed
     const int limit = budget.Soft;
     const auto requestStart = std::chrono::steady_clock::now();
 
@@ -2134,6 +2198,7 @@ Move Engine::Impl::search(const Game& game, bool timed, TimeBudget budget, bool 
 
         MoveTraits traits;
 
+        // how hard is this move, for time management
         if (adaptive || ponder) {
             const float rootEffort = main.GetRootEffort();
 
@@ -2177,6 +2242,7 @@ Move Engine::Impl::search(const Game& game, bool timed, TimeBudget budget, bool 
 
                 const std::optional<TimeBudget>& hit = ponder->m_Budget;
 
+                // hit already, normal time management from here
                 if (hit && hit->Hard > hit->Soft) {
                     if (ponder->m_Limit.ShouldStop(*hit)) break;
 
@@ -2308,6 +2374,7 @@ Move Engine::FindBestMoveByDepth(const Game& game, int depth, bool useOpeningBoo
     return m_Impl->search(game, false, {depth, depth}, useOpeningBook, stop);
 }
 
+// turns a hit ponder into a normal timed search
 void PonderControl::applyBudget() noexcept {
     if (!m_State || !m_Hit) return;
 
@@ -2340,6 +2407,8 @@ void PonderControl::hit(std::optional<TimeBudget> budget) noexcept {
     m_Changed.notify_all();
 }
 
+// searches the expected position on the opponent's time
+// returns once hit, so the move is never given out early
 Move Engine::Ponder(const Game& game, PonderControl& control, bool useOpeningBook, std::stop_token stop, int maxDepth) {
     const bool byDepth = maxDepth > 0;
     const int depth = byDepth ? maxDepth : Tables::Search::MaxDepth;
@@ -2354,6 +2423,7 @@ Move Engine::Ponder(const Game& game, PonderControl& control, bool useOpeningBoo
 
     // finished early (book, only move, mate): hold the move until it is asked for
     std::unique_lock lock(control.m_Mutex);
+    // finished early (book, only move, factor limit), hold the move until asked
     control.m_Changed.wait(lock, stop, [&control]() { return control.m_Hit; });
 
     // the ponder was cut off and this move wants longer than it got: search on, the hash keeps the work
@@ -2421,6 +2491,7 @@ Evaluation Engine::ToEvaluation(const SearchInfo& info, PieceColor sideToMove) n
 Evaluation Engine::Evaluate(const Game& game, int thinkTimeMs, std::stop_token stop) {
     const Board& root = game.GetBoard();
 
+    // analysis for the eval bar, not for choosing a move
     std::lock_guard lock(m_Impl->SearchMutex);
 
     m_Impl->applyPendingChanges();
@@ -2438,6 +2509,7 @@ Evaluation Engine::Evaluate(const Game& game, int thinkTimeMs, std::stop_token s
     const bool white = root.GetSideToMove() == PieceColor::White;
     const int whiteScore = white ? score : -score;
 
+    // negamax counted the root as ply 1
     const int rootScore = score > MateThreshold ? score + 1 : score < -MateThreshold ? score - 1 : score;
 
     // distance is from the side to move, flipped for white's pov

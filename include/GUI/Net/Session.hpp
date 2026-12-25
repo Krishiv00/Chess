@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <deque>
 #include <memory>
 #include <optional>
@@ -9,9 +10,7 @@
 #include "SFML/Network.hpp"
 
 namespace Net {
-    constexpr inline const unsigned short DiscoveryPort = 47821;
     constexpr inline const int ProtocolVersion = 2;
-    constexpr inline const char* RelayUrl = "https://chess-relay-5fjx.onrender.com/";
     constexpr inline const std::size_t CodeLength = 6;
 
     [[nodiscard]]
@@ -46,11 +45,13 @@ namespace Net {
     struct Event {
         EventType Type;
         std::string Text;
-        bool Flag{false};
-        bool Option{true};
-        bool Assist{false};
+        // Start only
+        bool Flag{false};   // receiver plays black
+        bool Option{true};  // eval bar shown
+        bool Assist{false}; // engine help allowed
     };
 
+    // connection through the relay server, over http
     class RelayLink final {
     private:
         struct State;
@@ -87,6 +88,7 @@ namespace Net {
         void Take(std::string& into, std::size_t maxBytes);
     };
 
+    // newline separated messages over tcp or the relay
     class LineSocket final {
     private:
         std::unique_ptr<sf::TcpSocket> m_Socket;
@@ -103,6 +105,7 @@ namespace Net {
         void Send(const std::string& line);
 
         void Pump();
+        void Flush();
 
         [[nodiscard]]
         std::optional<std::string> NextLine();
@@ -116,10 +119,9 @@ namespace Net {
         inline bool Valid() const noexcept {
             return m_Socket != nullptr || m_Link != nullptr;
         }
-
-        void Flush();
     };
 
+    // tcp connect off the ui thread
     class Connector final {
     private:
         struct State;
@@ -129,18 +131,19 @@ namespace Net {
         void Start(sf::IpAddress address, unsigned short port, float timeoutSeconds);
 
         [[nodiscard]]
-        bool Busy() const noexcept {
+        inline bool Busy() const noexcept {
             return m_State != nullptr;
         }
 
         [[nodiscard]]
         std::optional<std::unique_ptr<sf::TcpSocket>> Poll();
 
-        void Cancel() noexcept {
+        inline void Cancel() noexcept {
             m_State.reset();
         }
     };
 
+    // online play, peer to peer, lan first then relay
     class Session final {
     public:
         enum class State : uint8_t {
@@ -198,10 +201,10 @@ namespace Net {
         bool m_IsHost{false};
 
         // reconnecting
-        std::string m_Token;
-        bool m_Resumable{false};
-        bool m_Resuming{false};
-        bool m_AwaitResume{false};
+        std::string m_Token; // proves it's the same opponent after a drop
+        bool m_Resumable{false}; // a dropped game may be picked up again
+        bool m_Resuming{false}; // connection lost, trying to get back
+        bool m_AwaitResume{false}; // link is back, token not checked yet
         float m_ResumeLeft{0.f};
         float m_ResumeHandshake{0.f};
 

@@ -30,28 +30,28 @@ private:
     // search thread: answer, then think ahead on the opponent's time
     void runSearch(Chess::Game game, GoParams params, std::shared_ptr<Chess::PonderControl> control, bool ownBook, bool ponder, std::stop_token stop);
     bool activatePonder(const GoParams& params);
-    void command_ponderhit();
+    void commandPonderHit();
     [[nodiscard]]
     bool searchingSilently();
 
     void doUciMove(const std::string& uci);
 
-    void command_stop();
-    void command_uci() const;
-    void command_isready();
-    void command_ucinewgame();
-    void command_position(const std::string& command);
-    void command_go(const std::string& command);
-    void command_setoption(const std::string& command);
-    void command_flip();
-    void command_debug() const;
+    void commandStop();
+    void commandUci() const;
+    void commandIsReady();
+    void commandUciNewGame();
+    void commandPosition(const std::string& command);
+    void commandGo(const std::string& command);
+    void commandSetOption(const std::string& command);
+    void commandFlip();
+    void commandDebug() const;
 
     Chess::Game m_Game;
     Chess::Engine m_Engine;
 
     // below: shared with the search thread, guarded by m_Mutex
     std::mutex m_Mutex;
-    std::shared_ptr<Chess::PonderControl> m_Ponder;
+    std::shared_ptr<Chess::PonderControl> m_Ponder; // set while a go ponder waits for the hit
     Chess::Game m_PonderGame;
     GoParams m_PonderParams;
     // pondering on its own: nobody asked, so nothing is printed

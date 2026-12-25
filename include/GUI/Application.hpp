@@ -1,6 +1,8 @@
 #pragma once
 
+#include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -167,7 +169,7 @@ private:
 
     // a draw offer to the engine, waiting for the analysis
     bool m_DrawPending{false};
-    std::size_t m_DrawPly{0};
+    std::size_t m_DrawPly{0}; // history size when offered
 
     enum class Takeback : uint8_t {
         None, Sent, Received
@@ -186,7 +188,7 @@ private:
 
     Settings m_Settings;
     std::filesystem::path m_SettingsPath;
-    bool m_ConfigDirty{false};
+    bool m_ConfigDirty{false}; // engine change waiting for the stepper to settle
     float m_ConfigTimer{0.f};
 
     // resources
@@ -226,10 +228,12 @@ private:
     UI::Button* m_NextButton{nullptr};
     UI::Button* m_LastButton{nullptr};
     UI::Button* m_UndoButton{nullptr};
+    UI::Button* m_RematchButton{nullptr};
 
     std::unique_ptr<UI::Dialog> m_Dialog;
     std::unique_ptr<UI::Dialog> m_NextDialog;
 
+    // banner message and offer countdown
     std::string m_Message;
     float m_MessageTimer{0.f};
 
@@ -251,7 +255,8 @@ private:
     Net::Session m_Net;
     bool m_NetHost{false};
     bool m_NetHostBlack{false};
-    bool m_NetBegun{false};
+    bool m_NetBegun{false}; // the online game has started
+    // host's choices, sent with Start
     bool m_NetEval{true};
     bool m_NetAssist{false};
     std::string m_NetFen;
@@ -261,9 +266,9 @@ private:
     };
     Rematch m_Rematch{Rematch::None};
     float m_RematchTimer{0.f};
-    UI::Button* m_RematchButton{nullptr};
     std::string m_JoinCode;
 
+    // parts of the waiting dialog, null while it is closed
     const UI::Dialog* m_WaitDialog{nullptr};
     UI::Label* m_WaitCode{nullptr};
     UI::Label* m_WaitStatus{nullptr};

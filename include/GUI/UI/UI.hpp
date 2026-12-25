@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -66,6 +67,7 @@ namespace UI {
         [[nodiscard]]
         float TextWidth(const std::string& text, unsigned int size, bool bold = false) const;
 
+        // top offset and height of a capital, for vertical centering
         [[nodiscard]]
         std::pair<float, float> CapMetrics(unsigned int size, bool bold) const;
 
@@ -197,6 +199,7 @@ namespace UI {
         [[nodiscard]]
         virtual float PreferredHeight(float width) const = 0;
 
+        // 0 = shares the remaining width
         [[nodiscard]]
         virtual float PreferredWidth() const {
             return 0.f;
@@ -206,25 +209,25 @@ namespace UI {
             m_Rect = rect;
         }
 
-        virtual void Update(float deltaTime, sf::Vector2f mouse) {}
+        virtual void Update(float, sf::Vector2f) {}
         virtual void Render(const Painter& painter) const = 0;
 
-        virtual bool OnPressed(sf::Vector2f position) {
+        virtual bool OnPressed(sf::Vector2f) {
             return false;
         }
-        virtual void OnReleased(sf::Vector2f position) {}
+        virtual void OnReleased(sf::Vector2f) {}
 
-        virtual bool OnScroll(sf::Vector2f position, float delta) {
+        virtual bool OnScroll(sf::Vector2f, float) {
             return false;
         }
 
-        virtual void OnText(char32_t unicode) {}
-        virtual bool OnKey(sf::Keyboard::Scancode key, bool control) {
+        virtual void OnText(char32_t) {}
+        virtual bool OnKey(sf::Keyboard::Scancode, bool) {
             return false;
         }
 
         [[nodiscard]]
-        virtual CursorKind CursorAt(sf::Vector2f position) const {
+        virtual CursorKind CursorAt(sf::Vector2f) const {
             return CursorKind::Arrow;
         }
 
@@ -259,9 +262,10 @@ namespace UI {
 
         template <class T, class... Args>
         T& Add(Args&&... args) {
-            T* item = new T(m_Ctx, std::forward<Args>(args)...);
-            m_Children.push_back({std::unique_ptr<Widget>(item), false});
-            return *item;
+            std::unique_ptr<T> item = std::make_unique<T>(m_Ctx, std::forward<Args>(args)...);
+            T& added = *item;
+            m_Children.push_back({std::move(item), false});
+            return added;
         }
 
         template <class T, class... Args>
@@ -471,9 +475,10 @@ namespace UI {
         std::function<void(bool up)> m_Step;
         std::function<bool(bool up)> m_CanStep;
 
-        int m_Held{0}; // -1 minus, +1 plus
-        float m_RepeatTimer{0.f};
+        // -1 minus, +1 plus, 0 neither
+        int m_Held{0};
         int m_Hover{0};
+        float m_RepeatTimer{0.f};
 
         [[nodiscard]]
         sf::FloatRect buttonRect(bool up) const;
@@ -648,7 +653,7 @@ namespace UI {
     class ScrollView final : public Widget {
     private:
         std::unique_ptr<Widget> m_Content;
-        float m_MaxHeight;
+        float m_MaxHeight; // 0 = no limit
         float m_Offset{0.f};
         float m_Target{0.f};
         float m_ContentHeight{0.f};
@@ -851,7 +856,7 @@ namespace UI {
     private:
         const Context& m_Ctx;
         std::unique_ptr<Widget> m_Root;
-        float m_Width, m_Height, m_Padding;
+        float m_Width, m_Height, m_Padding; // design units, height 0 = fits content
         sf::Vector2f m_Window;
         sf::FloatRect m_Frame;
         float m_Appear{0.f};

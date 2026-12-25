@@ -8,9 +8,11 @@
 
 using namespace Chess;
 
+// time shares and factors
 static constexpr inline const double HardLimitFactor = 3.0;
 static constexpr inline const float TargetCalibration = 1.2f;
 static constexpr inline const double IncrementShare = 0.9;
+// cp, the game is as good as over
 static constexpr inline const int DecidedScore = 700;
 static constexpr inline const float WonScale = 0.5f;
 static constexpr inline const float FreeMaterialEase = 0.25f;
@@ -20,11 +22,14 @@ static constexpr inline const float MinScale = 0.3f;
 static constexpr inline const float MaxScale = 2.5f;
 // share of the banked lead one critical move may use
 static constexpr inline const double BankShare = 0.2;
+// cp, drawn looking
 static constexpr inline const int FlatScore = 20;
+// lag samples kept
 static constexpr inline const std::size_t LagWindow = 5;
 
 [[nodiscard]]
 static double PhaseFactor(const Board& board) noexcept {
+    // more time in the middlegame, peaks at half material
     const double material = 1.0 - Eval::EndgameWeight(board);
     return 0.85 + 0.45 * 4.0 * material * (1.0 - material);
 }
@@ -39,15 +44,15 @@ static TimeBudget Finalize(double idealMs, int ceiling, int floorMs) noexcept {
     return {soft, hard};
 }
 
-// winning chances from 0 to 1. a pawn matters when level, hardly at all when winning by a queen
 [[nodiscard]]
+// winning chances from 0 to 1, a pawn matters when level, hardly when a queen up
 static float WinChance(float score) noexcept {
     return 1.f / (1.f + std::exp(-score / 250.f));
 }
 
-// how much of the normal time an obvious choice deserves, 1 if it isn't obvious
 [[nodiscard]]
 static float Ease(const MoveTraits& traits) noexcept {
+    // share of the normal time an obvious choice deserves
     float ease = 1.f;
 
     if (traits.OnlyGoodMove) ease = 0.35f;
@@ -59,6 +64,8 @@ static float Ease(const MoveTraits& traits) noexcept {
 }
 
 void SoftLimit::Observe(const IterationResult& result) noexcept {
+    // the budget is set before the search, this bends it as the picture changes
+    // stable or obvious move: less time. changing best move, falling score: more
     const int64_t iterationMs = result.ElapsedMs - m_LastElapsedMs;
     const bool changed = m_HasPrevious && !(result.BestMove == m_PreviousMove);
 
@@ -93,6 +100,7 @@ void SoftLimit::Observe(const IterationResult& result) noexcept {
 
     const bool won = result.Score > DecidedScore && result.Depth >= EasyMinDepth && drop < 0.25f;
 
+    // target scale
     float scale = StabilityScale[std::min(m_StableIterations, 7)];
     scale *= std::clamp(1.6f - result.RootEffort, 0.7f, 1.3f);
     scale *= 1.f + 0.6f * drop;
@@ -102,6 +110,7 @@ void SoftLimit::Observe(const IterationResult& result) noexcept {
 
     // shallow iterations flip around too much to mean anything
     if (result.Depth >= 6) {
+        // recent best move changes, older ones fade
         m_Changes = m_Changes * 0.6f + (changed ? 1.f : 0.f);
 
         float instability = std::min(m_Changes, 1.f);
@@ -120,6 +129,7 @@ void SoftLimit::Observe(const IterationResult& result) noexcept {
         if (ease < 1.f || won) m_Need = 0.f;
     }
 
+    // drawn looking
     m_Flat = result.Traits.LateGame && result.Depth >= EasyMinDepth && m_StableIterations >= 2 &&
         std::abs(result.Score) <= FlatScore && drop < 0.25f;
 
@@ -158,6 +168,7 @@ float SoftLimit::target(const TimeBudget& budget) const noexcept {
 bool SoftLimit::ShouldStop(const TimeBudget& budget) const noexcept {
     if (m_Depth < 6) return false;
 
+    // don't start an iteration that would mostly run past the target
     return static_cast<float>(m_LastElapsedMs) + 0.5f * m_NextIterationMs >= target(budget);
 }
 
@@ -186,6 +197,7 @@ void ClockTracker::Observe(const Board& board, TimeControl& timeControl) {
 
     // only between consecutive moves, a time control adding time shows up as negative
     if (move == m_LastMove + 1 && m_LastThinkMs >= 0) {
+        // clock lost beyond the time we spent thinking
         const int sample = m_LastClock + increment - ours - m_LastThinkMs;
 
         if (sample >= 0) {
@@ -208,6 +220,7 @@ void ClockTracker::Observe(const Board& board, TimeControl& timeControl) {
 }
 
 TimeBudget TimeManager::FromClock(const Board& board, const TimeControl& timeControl, const TimeSettings& settings) {
+    // fixed move time
     if (timeControl.Movetime > 0) {
         const int think = std::max(1, timeControl.Movetime - settings.MoveOverhead);
         return {think, think};
@@ -219,11 +232,13 @@ TimeBudget TimeManager::FromClock(const Board& board, const TimeControl& timeCon
     const int increment = std::max(0, isBlack ? timeControl.Binc : timeControl.Winc);
     const int opponent = isBlack ? timeControl.Wtime : timeControl.Btime;
 
+    // no clock given
     if (remaining < 0) {
         const int fixed = std::max(settings.MinimumThinkingTime, 1000);
         return {fixed, fixed};
     }
 
+    // reserve
     const int lag = std::max(settings.MoveOverhead, timeControl.Lag);
 
     // lag of the next moves is paid up front, at most half the clock
@@ -245,11 +260,14 @@ TimeBudget TimeManager::FromClock(const Board& board, const TimeControl& timeCon
         return {std::min(soft, hard), hard};
     }
 
+    // split what's usable over the moves expected to be left
+    // soft is what we aim for, hard is how far a difficult position can stretch
     double ideal;
 
     if (movestogo > 0) {
         ideal = static_cast<double>(usable) / (movestogo + std::min(movestogo, 5));
     } else {
+        // expect fewer moves as the game goes on, never under 30
         const int movesPlayed = static_cast<int>(board.GetFullMoveNumber()) - 1;
         const double movesLeft = std::max(30.0, 20.0 + 30.0 * std::exp(-movesPlayed / 40.0));
 
@@ -282,6 +300,7 @@ TimeBudget TimeManager::FromClock(const Board& board, const TimeControl& timeCon
 }
 
 TimeBudget TimeManager::FromThinkTime(const Board& board, int baseTimeMs, const TimeSettings& settings) {
+    // play without a clock
     const int base = std::max(1, baseTimeMs);
 
     const double ceilingMs = std::min(base * HardLimitFactor, static_cast<double>(std::numeric_limits<int>::max()));

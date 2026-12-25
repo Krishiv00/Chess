@@ -73,6 +73,7 @@ namespace Chess::MoveGen {
     [[nodiscard]]
     bool CanCaptureEnPassant(const Board& board) noexcept;
 
+    // leaf count, for testing movegen
     [[nodiscard]]
     uint64_t Perft(const Board& board, int depth);
 

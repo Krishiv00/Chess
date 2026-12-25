@@ -13,25 +13,11 @@ namespace Platform {
     unsigned int MaxHashMB() noexcept;
 }
 
-constexpr inline const char* SettingsFile = "Settings.cfg";
-
 enum class GameMode : uint8_t {
     Engine,
     Local,
     Online,
 };
-
-namespace Limits {
-    constexpr inline const int ThinkTimeMin = 50; // ms
-    constexpr inline const int ThinkTimeMax = 120000;
-    constexpr inline const int ThinkTimeStep = 50;
-    constexpr inline const int DepthMin = 1;
-    constexpr inline const int DepthMax = 20;
-    constexpr inline const int VolumeMin = 0;
-    constexpr inline const int VolumeMax = 100;
-    constexpr inline const int HashMaxMB = 1024;
-    constexpr inline const std::size_t PlayerNameMax = 20;
-}
 
 constexpr inline const char* ProfileNames[] = {
     "Quick Draw",
@@ -46,14 +32,13 @@ struct EngineProfile {
     int ThinkTimeMs;
     int SearchDepth;
     bool OwnBook;
-    bool Ponder;
     int HashMB;
 };
 
 constexpr inline std::array<EngineProfile, ProfileCount> DefaultProfiles = {{
-    {false, 250, 8, true, true, 128},
-    {false, 500, 12, true, false, 64},
-    {false, 1250, 18, false, true, 512}
+    {false, 250, 8, true, 128},
+    {false, 500, 12, true, 64},
+    {false, 1250, 18, false, 512}
     }};
 
 struct Settings {
@@ -61,6 +46,7 @@ struct Settings {
     std::array<EngineProfile, ProfileCount> Profiles{DefaultProfiles};
     std::size_t ActiveProfile{0};
     bool CatchAll{false};
+    bool Ponder{false};
     int Threads{1};
 
     // display

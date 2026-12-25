@@ -7,6 +7,7 @@
 #include <thread>
 
 #include "Chess/Chess.hpp"
+#include "GUI/Tables.hpp"
 
 struct SearchLimit {
     bool ByDepth{false};
@@ -25,6 +26,9 @@ public:
 private:
     void stopAll();
 
+    // turns a matching ponder into the real search
+    bool adoptPonder(const Chess::Game& game, const SearchLimit& limit);
+
     Chess::Engine m_Engine;
 
     std::jthread m_Thread;
@@ -38,9 +42,6 @@ private:
     std::shared_ptr<Chess::PonderControl> m_Ponder;
     Chess::Game m_PonderGame;
     SearchLimit m_PonderLimit;
-
-    // turns a matching ponder into the real search
-    bool adoptPonder(const Chess::Game& game, const SearchLimit& limit);
 
 public:
     EngineRunner() = default;
@@ -59,8 +60,8 @@ public:
     void Ponder(Chess::Game game, const SearchLimit& limit);
     void StopPonder();
 
-    void Skip();
-    void Reset();
+    void Skip(); // cut the search short, still gives a move
+    void Reset(); // drop the search and any pending answer
 
     [[nodiscard]]
     inline bool Thinking() const noexcept {
@@ -74,10 +75,6 @@ public:
 // searches one position in the background, the reading gets better with every depth
 class AnalysisRunner final {
 public:
-    static constexpr inline const int ShowDepth = 10;  // shallower scores jump around
-    static constexpr inline const int DrawDepth = 18;  // enough to answer a draw offer
-    static constexpr inline const int MaxDepth = 25;
-
     struct Reading {
         Chess::Evaluation Eval;
         int Depth;
@@ -85,7 +82,7 @@ public:
     };
 
 private:
-    Chess::Engine m_Engine{32};
+    Chess::Engine m_Engine{Tables::Analysis::HashMB};
 
     std::optional<Chess::Game> m_Game;
     Chess::PieceColor m_Side{Chess::PieceColor::White};

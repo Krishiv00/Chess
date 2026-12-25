@@ -1,8 +1,10 @@
 #include "UCI/UCI.hpp"
 
+#include <algorithm>
 #include <charconv>
 #include <iostream>
 #include <limits>
+#include <optional>
 #include <sstream>
 #include <vector>
 
@@ -13,7 +15,7 @@
 namespace Utils {
     [[nodiscard]]
     static std::vector<std::string> Tokenize(const std::string& string, char sep = ' ') {
-        std::vector<std::string> splitted;
+        std::vector<std::string> tokens;
 
         std::string buffer;
         buffer.reserve(string.size());
@@ -21,7 +23,7 @@ namespace Utils {
         for (const char c : string) {
             if (c == sep) {
                 if (!buffer.empty()) {
-                    splitted.push_back(buffer);
+                    tokens.push_back(buffer);
                     buffer.clear();
                 }
             } else {
@@ -29,9 +31,9 @@ namespace Utils {
             }
         }
 
-        if (!buffer.empty()) splitted.push_back(buffer);
+        if (!buffer.empty()) tokens.push_back(buffer);
 
-        return splitted;
+        return tokens;
     }
 
     [[nodiscard]]
@@ -50,14 +52,11 @@ namespace Utils {
 
 #pragma region Commands
 
-void UciHandler::command_stop() {
+void UciHandler::commandStop() {
     stopCurrentSearch();
 }
 
-void UciHandler::command_uci() const {
-    Options::Ponder = false;
-    Options::OwnBook = false;
-
+void UciHandler::commandUci() const {
     std::cout
         // id
         << "id name " << Chess::EngineName << std::endl
@@ -71,20 +70,20 @@ void UciHandler::command_uci() const {
         << "option name UCI_ShowWDL type check default false" << std::endl
         << "option name Clear Hash type button" << std::endl
         << "option name Minimum Thinking Time type spin default " << m_Engine.GetMinimumThinkingTime() << " min 0 max 5000" << std::endl
-        << "option name Ponder type check default " << (Options::Ponder ? "true" : "false") << std::endl
-        << "option name OwnBook type check default " << (Options::OwnBook ? "true" : "false") << std::endl
+        << "option name Ponder type check default false" << std::endl
+        << "option name OwnBook type check default false" << std::endl
         << "option name CatchAll type check default " << (m_Engine.GetCatchAll() ? "true" : "false") << std::endl
         // handshake
         << "uciok" << std::endl;
 }
 
-void UciHandler::command_isready() {
+void UciHandler::commandIsReady() {
     m_Engine.Prepare();
 
     std::cout << "readyok" << std::endl;
 }
 
-void UciHandler::command_ucinewgame() {
+void UciHandler::commandUciNewGame() {
     stopCurrentSearch();
 
     m_Engine.NewGame();
@@ -95,7 +94,7 @@ void UciHandler::command_ucinewgame() {
     m_Game.Reset(Chess::Board());
 }
 
-void UciHandler::command_position(const std::string& command) {
+void UciHandler::commandPosition(const std::string& command) {
     // our own ponder keeps going, the next go may be for that very position
     if (!searchingSilently()) stopCurrentSearch();
 
@@ -104,25 +103,25 @@ void UciHandler::command_position(const std::string& command) {
     // skip the "position" token
     unsigned int currentToken = 1u;
 
-    const auto HasToken = [&]() -> bool { return currentToken < tokens.size(); };
-    const auto ConsumeToken = [&]() -> const std::string& { return tokens[currentToken++]; };
+    const auto hasToken = [&]() -> bool { return currentToken < tokens.size(); };
+    const auto consumeToken = [&]() -> const std::string& { return tokens[currentToken++]; };
 
-    if (!HasToken()) {
+    if (!hasToken()) {
         std::cerr << "Invalid usage of position command: \"" << command << "\"" << std::endl;
         return;
     }
 
     // load starting state
 
-    if (ConsumeToken() == "fen") {
+    if (consumeToken() == "fen") {
         std::string fen;
 
         for (int i = 0; i < 6; ++i) {
-            if (!HasToken()) {
+            if (!hasToken()) {
                 std::cerr << "Invalid FEN\n"; return;
             }
 
-            fen += ConsumeToken();
+            fen += consumeToken();
             if (i < 5) fen += " ";
         }
 
@@ -138,12 +137,12 @@ void UciHandler::command_position(const std::string& command) {
     }
 
     // play the moves if any
-    if (HasToken() && ConsumeToken() == "moves") {
-        while (HasToken()) doUciMove(ConsumeToken());
+    if (hasToken() && consumeToken() == "moves") {
+        while (hasToken()) doUciMove(consumeToken());
     }
 }
 
-void UciHandler::command_go(const std::string& command) {
+void UciHandler::commandGo(const std::string& command) {
     GoParams params = parseGoParams(command);
 
     // "go ponder" clocks are not from our turn yet
@@ -167,6 +166,7 @@ void UciHandler::command_go(const std::string& command) {
     {
         std::lock_guard lock(m_Mutex);
 
+        // a go ponder search stays quiet until ponderhit or stop
         if (params.Ponder) control = std::make_shared<Chess::PonderControl>();
 
         m_Ponder = control;
@@ -199,11 +199,12 @@ bool UciHandler::activatePonder(const GoParams& params) {
     return true;
 }
 
-void UciHandler::command_ponderhit() {
+void UciHandler::commandPonderHit() {
     std::lock_guard lock(m_Mutex);
 
     if (!m_Ponder || m_Silent) return;
 
+    // our clock starts now
     m_Clock.Observe(m_PonderGame.GetBoard(), m_PonderParams.Time);
     m_ClockStart = std::chrono::steady_clock::now();
 
@@ -293,7 +294,7 @@ void UciHandler::runSearch(Chess::Game game, GoParams params, std::shared_ptr<Ch
     }
 }
 
-void UciHandler::command_setoption(const std::string& command) {
+void UciHandler::commandSetOption(const std::string& command) {
     const std::vector<std::string> tokens = Utils::Tokenize(command);
 
     std::string name;
@@ -305,7 +306,7 @@ void UciHandler::command_setoption(const std::string& command) {
 
     ReadMode mode = ReadMode::None;
 
-    for (size_t i = 1; i < tokens.size(); ++i) {
+    for (std::size_t i = 1; i < tokens.size(); ++i) {
         const std::string& token = tokens[i];
 
         if (token == "name") {
@@ -367,7 +368,7 @@ void UciHandler::command_setoption(const std::string& command) {
     }
 }
 
-void UciHandler::command_flip() {
+void UciHandler::commandFlip() {
     stopCurrentSearch();
 
     Chess::Board board = m_Game.GetBoard();
@@ -376,13 +377,16 @@ void UciHandler::command_flip() {
     m_Game.Reset(board);
 }
 
-void UciHandler::command_debug() const {
+void UciHandler::commandDebug() const {
     std::cout << Chess::Notation::Describe(m_Game.GetBoard()) << std::flush;
 }
 
 #pragma region Methods
 
 UciHandler::UciHandler() {
+    Options::Ponder = false;
+    Options::OwnBook = false;
+
     m_Engine.SetInfoCallback([this](const Chess::SearchInfo& info) {
         std::ostringstream line;
 
@@ -395,6 +399,7 @@ UciHandler::UciHandler() {
 
         line << " nodes " << info.Nodes << " nps " << nps << " time " << info.TimeMs << " pv " << Chess::Notation::ToUci(info.BestMove);
 
+        // comes from the search thread, don't interleave with bestmove
         std::lock_guard lock(m_Mutex);
 
         // kept while silent, shown if the pondered position happens
@@ -408,48 +413,49 @@ UciHandler::~UciHandler() {
 }
 
 void UciHandler::HandleCommand(const std::string& command) {
+    // searches run on their own thread, so stop and ponderhit can arrive meanwhile
     if (command == "stop") {
-        command_stop();
+        commandStop();
     }
 
     else if (command == "ponderhit") {
-        command_ponderhit();
+        commandPonderHit();
     }
 
     else if (command == "uci") {
-        command_uci();
+        commandUci();
     }
 
     else if (command == "isready") {
-        command_isready();
+        commandIsReady();
     }
 
     else if (command == "ucinewgame") {
-        command_ucinewgame();
+        commandUciNewGame();
     }
 
     else if (Utils::StartsWith(command, "position ")) {
-        command_position(command);
+        commandPosition(command);
     }
 
-    else if (Utils::StartsWith(command, "go ")) {
-        command_go(command);
+    else if (command == "go" || Utils::StartsWith(command, "go ")) {
+        commandGo(command);
     }
 
     else if (Utils::StartsWith(command, "setoption ")) {
-        command_setoption(command);
+        commandSetOption(command);
     }
 
     else if (command == "flip") {
-        command_flip();
+        commandFlip();
     }
 
     else if (command == "d") {
-        command_debug();
+        commandDebug();
     }
 
     else {
-        std::cerr << "Invalid UCI: un-known command received: \"" << command << "\"" << std::endl;
+        std::cerr << "Invalid UCI: unknown command received: \"" << command << "\"" << std::endl;
     }
 }
 
@@ -480,24 +486,24 @@ UciHandler::GoParams UciHandler::parseGoParams(const std::string& command) const
     unsigned int currentToken = 1u;
 
     static const std::string Missing;
-    const auto ConsumeToken = [&]() -> const std::string& { return currentToken < tokens.size() ? tokens[currentToken++] : Missing; };
+    const auto consumeToken = [&]() -> const std::string& { return currentToken < tokens.size() ? tokens[currentToken++] : Missing; };
 
     GoParams params;
 
     while (currentToken < tokens.size()) {
-        const std::string& token = ConsumeToken();
+        const std::string& token = consumeToken();
 
-        if (token == "wtime") params.Time.Wtime = std::max(0, Utils::ParseInt(ConsumeToken(), params.Time.Wtime));
-        else if (token == "btime") params.Time.Btime = std::max(0, Utils::ParseInt(ConsumeToken(), params.Time.Btime));
-        else if (token == "winc") params.Time.Winc = Utils::ParseInt(ConsumeToken(), params.Time.Winc);
-        else if (token == "binc") params.Time.Binc = Utils::ParseInt(ConsumeToken(), params.Time.Binc);
-        else if (token == "movestogo") params.Time.Movestogo = Utils::ParseInt(ConsumeToken(), params.Time.Movestogo);
-        else if (token == "movetime") params.Time.Movetime = Utils::ParseInt(ConsumeToken(), params.Time.Movetime);
-        else if (token == "depth") params.Depth = Utils::ParseInt(ConsumeToken(), params.Depth);
+        if (token == "wtime") params.Time.Wtime = std::max(0, Utils::ParseInt(consumeToken(), params.Time.Wtime));
+        else if (token == "btime") params.Time.Btime = std::max(0, Utils::ParseInt(consumeToken(), params.Time.Btime));
+        else if (token == "winc") params.Time.Winc = Utils::ParseInt(consumeToken(), params.Time.Winc);
+        else if (token == "binc") params.Time.Binc = Utils::ParseInt(consumeToken(), params.Time.Binc);
+        else if (token == "movestogo") params.Time.Movestogo = Utils::ParseInt(consumeToken(), params.Time.Movestogo);
+        else if (token == "movetime") params.Time.Movetime = Utils::ParseInt(consumeToken(), params.Time.Movetime);
+        else if (token == "depth") params.Depth = Utils::ParseInt(consumeToken(), params.Depth);
         else if (token == "infinite") params.Infinite = true;
         else if (token == "ponder") params.Ponder = true;
         else if (token == "perft") {
-            params.Depth = Utils::ParseInt(ConsumeToken(), params.Depth); params.Perft = true;
+            params.Depth = Utils::ParseInt(consumeToken(), params.Depth); params.Perft = true;
         }
     }
 

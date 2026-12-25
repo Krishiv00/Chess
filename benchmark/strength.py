@@ -42,7 +42,7 @@ GAME_PAIRS = 100 # total games played = GAME_PAIRS * 2
 
 CONCURRENCY = None
 
-MOVETIME_MS = 50 # ms
+MOVETIME_MS = 50
 DEPTH = None
 
 ENGINE_OPTIONS = {
@@ -115,7 +115,7 @@ class MoveSearchSample:
     ebf: float # effective branching factor: nodes ** (1/depth)
 
 
-def sample_from_info(info: dict) -> Optional["MoveSearchSample"]:
+def sample_from_info(info: dict) -> Optional[MoveSearchSample]:
     depth = info.get("depth")
     nodes = info.get("nodes")
 
@@ -193,8 +193,8 @@ def compute_search_efficiency(pair_diffs: dict, confidence: float) -> SearchEffi
     nps_a = sum(pair_diffs["nps_a"]) / n_pairs if n_pairs else 0.0
     nps_b = sum(pair_diffs["nps_b"]) / n_pairs if n_pairs else 0.0
 
-    # log-ratio -> percent difference
     time_pct_diff = ((time_a - time_b) / time_b * 100 if time_b else 0.0)
+    # log-ratio -> percent difference
     ebf_pct_diff = (math.exp(ebf_log_diff) - 1) * 100
     ebf_pct_margin = (math.exp(ebf_log_diff + ebf_log_margin) - math.exp(ebf_log_diff)) * 100
     nps_pct_diff = ((nps_a - nps_b) / nps_b * 100) if nps_b else 0.0
@@ -227,7 +227,7 @@ class LiveState:
 
 @dataclass
 class GameOutcome:
-    result: Literal["1-0", "0-1", "1/2-1/"]
+    result: Literal["1-0", "0-1", "1/2-1/2"]
     white: str
     black: str
 
@@ -236,7 +236,7 @@ def make_limit() -> chess.engine.Limit:
     if DEPTH is not None:
         return chess.engine.Limit(depth=DEPTH)
     if MOVETIME_MS is None:
-        raise RuntimeError("MoveTimeMs is missing")
+        raise RuntimeError("MOVETIME_MS is missing")
     return chess.engine.Limit(time=MOVETIME_MS / 1000.0)
 
 
@@ -764,7 +764,7 @@ def main() -> None:
         if ci_lo < 0 < ci_hi:
             console.print(
                 "[bold yellow]Not enough games yet to say which is stronger "
-                f"(95% CI [{ci_lo:+.1f}, {ci_hi:+.1f}] includes 0). Run more games.[/bold yellow]"
+                f"({CONFIDENCE * 100:.0f}% CI [{ci_lo:+.1f}, {ci_hi:+.1f}] includes 0). Run more games.[/bold yellow]"
             )
         else:
             winner = ENGINE_A_NAME if est.elo_diff > 0 else ENGINE_B_NAME
@@ -792,17 +792,17 @@ def main() -> None:
 
 if __name__ == "__main__":
     while True:
-        usr_inpt = input().lower()
+        command = input().lower()
 
-        if not usr_inpt or usr_inpt == "start":
+        if not command or command == "start":
             break
 
-        if usr_inpt.startswith("time "):
-            MOVETIME_MS = int(usr_inpt.removeprefix("time "))
+        if command.startswith("time "):
+            MOVETIME_MS = int(command.removeprefix("time "))
             DEPTH = None
             print(f"set movetime to {MOVETIME_MS}")
-        elif usr_inpt.startswith("depth "):
-            DEPTH = int(usr_inpt.removeprefix("depth "))
+        elif command.startswith("depth "):
+            DEPTH = int(command.removeprefix("depth "))
             print(f"set depth to {DEPTH}")
 
     main()
