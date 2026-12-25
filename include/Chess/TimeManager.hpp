@@ -9,7 +9,8 @@
 namespace Chess {
     constexpr inline const int DefaultMoveOverhead = 10; // ms
     constexpr inline const int DefaultMinimumThinkingTime = 30; // ms
-    constexpr inline const int DefaultMaxPonderTime = 60'000; // ms
+    constexpr inline const int DefaultPonderFactor = 2; // x think time, 0 = infinite
+    constexpr inline const int MaxPonderFactor = 100;
 
     struct TimeControl {
         int Wtime{-1};
@@ -95,12 +96,6 @@ namespace Chess {
         [[nodiscard]]
         inline int StableIterations() const noexcept {
             return m_StableIterations;
-        }
-
-        // drawn looking: move fast and let the clock decide
-        [[nodiscard]]
-        inline bool Flat() const noexcept {
-            return m_Flat;
         }
 
         // the latest a running iteration may go on, never past budget.Hard

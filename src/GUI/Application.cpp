@@ -636,6 +636,7 @@ void Application::applyEngineConfig() {
     engine.SetHashSize(static_cast<unsigned int>(profile.HashMB));
     engine.SetCatchAll(m_Settings.CatchAll);
     engine.SetThreads(static_cast<unsigned int>(m_Settings.Threads));
+    engine.SetPonderFactor(m_Settings.PonderFactor);
 
     m_ConfigDirty = false;
 }
@@ -888,6 +889,7 @@ void Application::afterPositionChanged() {
     if (m_Game.SideToMove() == engineColor()) {
         startSearch(false);
     } else if (m_Settings.Ponder && !m_Engine.Thinking()) {
+        m_Engine.Engine().SetEngineColor(engineColor());
         m_Engine.Ponder(m_Game.Position(), searchLimit());
     }
 }

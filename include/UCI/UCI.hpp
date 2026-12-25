@@ -27,12 +27,8 @@ private:
 
     void stopCurrentSearch();
 
-    // search thread: answer, then think ahead on the opponent's time
-    void runSearch(Chess::Game game, GoParams params, std::shared_ptr<Chess::PonderControl> control, bool ownBook, bool ponder, std::stop_token stop);
-    bool activatePonder(const GoParams& params);
+    void runSearch(const Chess::Game& game, const GoParams& params, const std::shared_ptr<Chess::PonderControl>& control, bool ownBook, bool ponder, std::stop_token stop);
     void commandPonderHit();
-    [[nodiscard]]
-    bool searchingSilently();
 
     void doUciMove(const std::string& uci);
 
@@ -54,9 +50,6 @@ private:
     std::shared_ptr<Chess::PonderControl> m_Ponder; // set while a go ponder waits for the hit
     Chess::Game m_PonderGame;
     GoParams m_PonderParams;
-    // pondering on its own: nobody asked, so nothing is printed
-    bool m_Silent{false};
-    std::string m_LastInfo;
     Chess::ClockTracker m_Clock;
     // when the running search got its clock
     std::chrono::steady_clock::time_point m_ClockStart{};

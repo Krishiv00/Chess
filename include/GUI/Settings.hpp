@@ -5,6 +5,8 @@
 #include <filesystem>
 #include <string>
 
+#include "Chess/TimeManager.hpp"
+
 namespace Platform {
     [[nodiscard]]
     unsigned int TotalThreads() noexcept;
@@ -46,7 +48,8 @@ struct Settings {
     std::array<EngineProfile, ProfileCount> Profiles{DefaultProfiles};
     std::size_t ActiveProfile{0};
     bool CatchAll{false};
-    bool Ponder{false};
+    bool Ponder{true};
+    int PonderFactor{Chess::DefaultPonderFactor};
     int Threads{1};
 
     // display

@@ -63,7 +63,7 @@ void UciHandler::commandUci() const {
         << "id author Krishiv" << std::endl
         // options
         << "option name Move Overhead type spin default " << m_Engine.GetMoveOverhead() << " min 0 max 500" << std::endl
-        << "option name Max Ponder Time type spin default " << m_Engine.GetMaxPonderTime() << " min 0 max 3600000" << std::endl
+        << "option name Ponder Factor type spin default " << m_Engine.GetPonderFactor() << " min 0 max " << Chess::MaxPonderFactor << std::endl
         << "option name Threads type spin default " << m_Engine.GetThreads() << " min 1 max 128" << std::endl
         << "option name Hash type spin default " << m_Engine.GetHashSize() << " min 1 max 1024" << std::endl
         << "option name SyzygyPath type string default <empty>" << std::endl
@@ -95,8 +95,7 @@ void UciHandler::commandUciNewGame() {
 }
 
 void UciHandler::commandPosition(const std::string& command) {
-    // our own ponder keeps going, the next go may be for that very position
-    if (!searchingSilently()) stopCurrentSearch();
+    stopCurrentSearch();
 
     const std::vector<std::string> tokens = Utils::Tokenize(command);
 
@@ -153,8 +152,6 @@ void UciHandler::commandGo(const std::string& command) {
         m_ClockStart = std::chrono::steady_clock::now();
     }
 
-    if (activatePonder(params)) return;
-
     stopCurrentSearch();
 
     const Chess::PieceColor sideToMove = m_Game.GetBoard().GetSideToMove();
@@ -167,12 +164,11 @@ void UciHandler::commandGo(const std::string& command) {
         std::lock_guard lock(m_Mutex);
 
         // a go ponder search stays quiet until ponderhit or stop
-        if (params.Ponder) control = std::make_shared<Chess::PonderControl>();
+        if (params.Ponder && !params.Perft) control = std::make_shared<Chess::PonderControl>();
 
         m_Ponder = control;
         m_PonderGame = m_Game;
         m_PonderParams = params;
-        m_Silent = false;
     }
 
     m_SearchThread = std::jthread([this, game = m_Game, params, control, ownBook = Options::OwnBook, ponder = Options::Ponder](std::stop_token stop) -> void {
@@ -180,43 +176,22 @@ void UciHandler::commandGo(const std::string& command) {
     });
 }
 
-// the running ponder search is for this very position: keep it, don't start over
-bool UciHandler::activatePonder(const GoParams& params) {
-    if (params.Perft || params.Infinite || params.Depth > 0) return false;
-
-    std::lock_guard lock(m_Mutex);
-
-    if (!m_Silent || !m_Ponder || !m_PonderGame.Matches(m_Game)) return false;
-
-    m_Silent = false;
-    m_PonderParams = params;
-
-    if (!m_LastInfo.empty()) std::cout << m_LastInfo << std::endl;
-
-    // "go ponder" still waits for ponderhit
-    if (!params.Ponder) m_Engine.PonderHitByClock(*m_Ponder, m_PonderGame, params.Time);
-
-    return true;
-}
-
 void UciHandler::commandPonderHit() {
     std::lock_guard lock(m_Mutex);
 
-    if (!m_Ponder || m_Silent) return;
+    if (!m_Ponder) return;
 
     // our clock starts now
     m_Clock.Observe(m_PonderGame.GetBoard(), m_PonderParams.Time);
     m_ClockStart = std::chrono::steady_clock::now();
 
-    m_Engine.PonderHitByClock(*m_Ponder, m_PonderGame, m_PonderParams.Time);
+    if (m_PonderParams.Depth > 0) m_Engine.PonderHitByDepth(*m_Ponder);
+    else m_Engine.PonderHitByClock(*m_Ponder, m_PonderGame, m_PonderParams.Time);
+
+    m_Ponder.reset();
 }
 
-bool UciHandler::searchingSilently() {
-    std::lock_guard lock(m_Mutex);
-    return m_Silent;
-}
-
-void UciHandler::runSearch(Chess::Game game, GoParams params, std::shared_ptr<Chess::PonderControl> control, bool ownBook, bool ponder, std::stop_token stop) {
+void UciHandler::runSearch(const Chess::Game& game, const GoParams& params, const std::shared_ptr<Chess::PonderControl>& control, bool ownBook, bool ponder, std::stop_token stop) {
     if (params.Perft) {
         uint64_t total = 0ull;
 
@@ -231,67 +206,35 @@ void UciHandler::runSearch(Chess::Game game, GoParams params, std::shared_ptr<Ch
         return;
     }
 
-    while (true) {
-        Chess::Move bestMove;
+    Chess::SearchResult result;
 
-        if (control) {
-            bestMove = m_Engine.Ponder(game, *control, ownBook, stop);
-        } else if (params.Infinite) {
-            bestMove = m_Engine.FindBestMoveByFixedTime(game, std::numeric_limits<int>::max(), false, stop);
-        } else if (params.Depth > 0) {
-            bestMove = m_Engine.FindBestMoveByDepth(game, params.Depth, ownBook, stop);
-        } else {
-            bestMove = m_Engine.FindBestMoveByClock(game, params.Time, ownBook, stop);
-        }
-
-        Chess::Game next = game;
-        if (bestMove) next.DoMove(bestMove);
-
-        Chess::Move reply;
-        if (ponder && bestMove) reply = m_Engine.PredictReply(next);
-
-        {
-            std::lock_guard lock(m_Mutex);
-
-            // our own ponder, never asked for
-            if (m_Silent) return;
-
-            std::cout << "bestmove " << Chess::Notation::ToUci(bestMove);
-            if (reply) std::cout << " ponder " << Chess::Notation::ToUci(reply);
-            std::cout << std::endl;
-
-            m_Clock.Moved(static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(
-                std::chrono::steady_clock::now() - m_ClockStart).count()));
-
-            m_Ponder.reset();
-            m_LastInfo.clear();
-
-            if (!ponder || !bestMove || params.Infinite || stop.stop_requested()) return;
-
-            // from here on a new position or go may already be arriving
-            m_Silent = true;
-        }
-
-        // nothing in the table (book move): a quick look finds a likely reply
-        if (!reply && next.GetBoard().HasAnyLegalMoves()) reply = m_Engine.FindBestMoveByDepth(next, 6, false, stop);
-
-        if (!reply) return;
-
-        next.DoMove(reply);
-
-        if (next.GetOutcome() != Chess::Outcome::Ongoing) return;
-
-        std::lock_guard lock(m_Mutex);
-
-        if (stop.stop_requested()) return;
-
-        game = std::move(next);
-        control = std::make_shared<Chess::PonderControl>();
-
-        m_Ponder = control;
-        m_PonderGame = game;
-        m_LastInfo.clear();
+    if (control) {
+        result = params.Depth > 0
+            ? m_Engine.PonderByDepth(game, *control, params.Depth, ownBook, stop)
+            : m_Engine.PonderByClock(game, *control, params.Time, ownBook, stop);
+    } else if (params.Infinite) {
+        result = m_Engine.FindBestMoveByFixedTime(game, std::numeric_limits<int>::max(), false, stop);
+    } else if (params.Depth > 0) {
+        result = m_Engine.FindBestMoveByDepth(game, params.Depth, ownBook, stop);
+    } else {
+        result = m_Engine.FindBestMoveByClock(game, params.Time, ownBook, stop);
     }
+
+    std::lock_guard lock(m_Mutex);
+
+    std::cout << "bestmove " << Chess::Notation::ToUci(result.Best);
+    if (ponder && result.Reply) std::cout << " ponder " << Chess::Notation::ToUci(result.Reply);
+    std::cout << std::endl;
+
+    // stopped on a wrong guess, our clock never ran
+    const bool missedPonder = control && m_Ponder == control;
+
+    if (!missedPonder && !params.Infinite) {
+        m_Clock.Moved(static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - m_ClockStart).count()));
+    }
+
+    m_Ponder.reset();
 }
 
 void UciHandler::commandSetOption(const std::string& command) {
@@ -339,8 +282,6 @@ void UciHandler::commandSetOption(const std::string& command) {
 
     else if (name == "Ponder") {
         Options::Ponder = value == "true";
-
-        if (!Options::Ponder && searchingSilently()) stopCurrentSearch();
     }
 
     else if (name == "OwnBook") {
@@ -355,8 +296,8 @@ void UciHandler::commandSetOption(const std::string& command) {
         m_Engine.ClearHash();
     }
 
-    else if (name == "Max Ponder Time") {
-        m_Engine.SetMaxPonderTime(Utils::ParseInt(value, Chess::DefaultMaxPonderTime));
+    else if (name == "Ponder Factor") {
+        m_Engine.SetPonderFactor(Utils::ParseInt(value, Chess::DefaultPonderFactor));
     }
 
     else if (name == "Move Overhead") {
@@ -402,9 +343,7 @@ UciHandler::UciHandler() {
         // comes from the search thread, don't interleave with bestmove
         std::lock_guard lock(m_Mutex);
 
-        // kept while silent, shown if the pondered position happens
-        if (m_Silent) m_LastInfo = line.str();
-        else std::cout << line.str() << std::endl;
+        std::cout << line.str() << std::endl;
     });
 }
 
@@ -467,8 +406,6 @@ void UciHandler::stopCurrentSearch() {
 
     std::lock_guard lock(m_Mutex);
     m_Ponder.reset();
-    m_Silent = false;
-    m_LastInfo.clear();
 }
 
 void UciHandler::doUciMove(const std::string& uci) {

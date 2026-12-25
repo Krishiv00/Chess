@@ -24,7 +24,14 @@ public:
     };
 
 private:
+    // position after our move, and the reply we expect
+    struct Expected {
+        Chess::Game Position;
+        Chess::Move Reply;
+    };
+
     void stopAll();
+    void publish(const Chess::Game& game, const Chess::SearchResult& result, bool suggestion);
 
     // turns a matching ponder into the real search
     bool adoptPonder(const Chess::Game& game, const SearchLimit& limit);
@@ -37,6 +44,7 @@ private:
 
     std::mutex m_Mutex;
     std::optional<Result> m_Result;
+    std::optional<Expected> m_Expected;
 
     // the position being pondered and the link to that search
     std::shared_ptr<Chess::PonderControl> m_Ponder;
@@ -57,7 +65,7 @@ public:
 
     void Search(const Chess::Game& game, const SearchLimit& limit, bool suggestion);
 
-    void Ponder(Chess::Game game, const SearchLimit& limit);
+    void Ponder(const Chess::Game& game, const SearchLimit& limit);
     void StopPonder();
 
     void Skip(); // cut the search short, still gives a move

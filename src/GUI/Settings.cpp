@@ -36,6 +36,7 @@ static void VisitFields(Self& self, Visitor&& visit) {
     visit("ActiveProfile", self.ActiveProfile);
     visit("CatchAll", self.CatchAll);
     visit("Ponder", self.Ponder);
+    visit("PonderFactor", self.PonderFactor);
     visit("Threads", self.Threads);
     visit("Theme", self.Theme);
     visit("PieceSet", self.PieceSet);
@@ -140,6 +141,8 @@ void Settings::clamp() {
 
     Threads = std::clamp(Threads, 1, static_cast<int>(Platform::TotalThreads()));
 
+    PonderFactor = std::clamp(PonderFactor, 0, Chess::MaxPonderFactor);
+
     Volume = std::clamp(Volume, Limits::VolumeMin, Limits::VolumeMax);
 
     const auto printable = [](std::string& text, std::size_t maxLength) {
@@ -160,6 +163,7 @@ void Settings::ResetEngine() {
     ActiveProfile = defaults.ActiveProfile;
     CatchAll = defaults.CatchAll;
     Ponder = defaults.Ponder;
+    PonderFactor = defaults.PonderFactor;
     Threads = defaults.Threads;
 
     clamp();

@@ -36,6 +36,12 @@ namespace Chess {
         float Confidence; // 0..1, white winning
     };
 
+    struct SearchResult {
+        Move Best;
+        Move Reply; // expected answer to Best, may be null
+    };
+
+    // shared between a ponder search and whoever reports the hit
     class PonderControl {
     private:
         friend class Engine;
@@ -43,19 +49,12 @@ namespace Chess {
         std::mutex m_Mutex;
         std::condition_variable_any m_Changed;
 
-        // set while the search runs
         SearchState* m_State{nullptr};
         std::chrono::steady_clock::time_point m_Start{};
         SoftLimit m_Limit;
+        std::optional<TimeBudget> m_Budget; // set on hit, none = depth limited
         std::optional<int> m_Score;
-
         bool m_Hit{false};
-        // hit only after the ponder had already reached its time limit
-        bool m_Late{false};
-        std::chrono::milliseconds m_MaxTime{0};
-
-        // no budget means the search has its own end (depth)
-        std::optional<TimeBudget> m_Budget;
 
         void applyBudget() noexcept;
         void hit(std::optional<TimeBudget> budget) noexcept;
@@ -65,6 +64,9 @@ namespace Chess {
     private:
         struct Impl;
         std::unique_ptr<Impl> m_Impl;
+
+        [[nodiscard]]
+        SearchResult ponder(const Game& game, PonderControl& control, bool timed, TimeBudget budget, bool useOpeningBook, std::stop_token stop);
 
     public:
         // call after MoveGen::Init
@@ -83,8 +85,7 @@ namespace Chess {
         void SetEngineColor(PieceColor color);
 
         void SetMoveOverhead(int ms);
-        // longest one ponder may search before it idles
-        void SetMaxPonderTime(int ms);
+        void SetPonderFactor(int factor);
         void SetMinimumThinkingTime(int ms);
 
         void NewGame();
@@ -93,18 +94,19 @@ namespace Chess {
         // apply pending changes now if no search is running
         void Prepare();
 
-        // searches a position that may come up, on the opponent's time.
+        // ponder blocks until hit or stopped
         [[nodiscard]]
-        Move Ponder(const Game& game, PonderControl& control, bool useOpeningBook = true, std::stop_token stop = {}, int maxDepth = 0);
+        SearchResult PonderByClock(const Game& game, PonderControl& control, const TimeControl& timeControl, bool useOpeningBook = true, std::stop_token stop = {});
 
-        // the expected position happened. time already pondered counts as time spent on this move
+        [[nodiscard]]
+        SearchResult PonderByBaseTime(const Game& game, PonderControl& control, int baseTimeMs, bool useOpeningBook = true, std::stop_token stop = {});
+
+        [[nodiscard]]
+        SearchResult PonderByDepth(const Game& game, PonderControl& control, int depth, bool useOpeningBook = true, std::stop_token stop = {});
+
         void PonderHitByClock(PonderControl& control, const Game& game, const TimeControl& timeControl) const;
         void PonderHitByBaseTime(PonderControl& control, const Game& game, int baseTimeMs) const;
         void PonderHitByDepth(PonderControl& control) const;
-
-        // reply to expect from the side to move, null move if unknown
-        [[nodiscard]]
-        Move PredictReply(const Game& game);
 
         // a search report, scored for the side to move, as an evaluation from white's side
         [[nodiscard]]
@@ -122,7 +124,7 @@ namespace Chess {
         [[nodiscard]]
         int GetMoveOverhead() const noexcept;
         [[nodiscard]]
-        int GetMaxPonderTime() const noexcept;
+        int GetPonderFactor() const noexcept;
 
         [[nodiscard]]
         int GetMinimumThinkingTime() const noexcept;
@@ -131,18 +133,18 @@ namespace Chess {
 
         // fixed time, or until stopped
         [[nodiscard]]
-        Move FindBestMoveByFixedTime(const Game& game, int thinkTimeMs, bool useOpeningBook = true, std::stop_token stop = {});
+        SearchResult FindBestMoveByFixedTime(const Game& game, int thinkTimeMs, bool useOpeningBook = true, std::stop_token stop = {});
 
         // engine picks how much clock to use
         [[nodiscard]]
-        Move FindBestMoveByClock(const Game& game, const TimeControl& timeControl, bool useOpeningBook = true, std::stop_token stop = {});
+        SearchResult FindBestMoveByClock(const Game& game, const TimeControl& timeControl, bool useOpeningBook = true, std::stop_token stop = {});
 
         // no clock, thinks around base time, more or less by position
         [[nodiscard]]
-        Move FindBestMoveByBaseTime(const Game& game, int baseTimeMs, bool useOpeningBook = true, std::stop_token stop = {});
+        SearchResult FindBestMoveByBaseTime(const Game& game, int baseTimeMs, bool useOpeningBook = true, std::stop_token stop = {});
 
         [[nodiscard]]
-        Move FindBestMoveByDepth(const Game& game, int depth, bool useOpeningBook = true, std::stop_token stop = {});
+        SearchResult FindBestMoveByDepth(const Game& game, int depth, bool useOpeningBook = true, std::stop_token stop = {});
 
         [[nodiscard]]
         Evaluation Evaluate(const Game& game, int thinkTimeMs, std::stop_token stop = {});

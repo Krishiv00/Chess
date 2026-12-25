@@ -209,7 +209,7 @@ The engine implements all **mandatory UCI commands** plus additional configurati
 * `go` - start search (supports time controls, depth, movetime, perft, infinite)
 * `stop` - halt search
 * `quit` - terminate engine
-* `setoption` - configure engine parameters (Hash, Threads, Ponder, OwnBook, Move Overhead, Minimum Thinking Time, Clear Hash, CatchAll)
+* `setoption` - configure engine parameters (Hash, Threads, Ponder, Ponder Factor, OwnBook, Move Overhead, Minimum Thinking Time, Clear Hash, CatchAll)
 
 ---
 

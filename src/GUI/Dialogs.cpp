@@ -121,6 +121,12 @@ void Application::openMenu(std::size_t tab) {
             afterPositionChanged();
         });
 
+        addRow(*page, "Ponder limit", "Longest ponder, as a multiple of think time", MakeIntStepper(
+            m_Ctx, m_Settings.PonderFactor, 0, Chess::MaxPonderFactor, PlusMinusOne,
+            [](int value) { return value == 0 ? std::string("Infinite") : std::to_string(value) + "x"; },
+            [this]() { scheduleEngineConfig(); }
+        )).ShowIf([this]() { return m_Settings.Ponder; });
+
         addToggle(*page, "Gotta Catch'em All!", "Captures all your pieces before mating", m_Settings.CatchAll, [this]() { scheduleEngineConfig(); });
 
         forProfiles([&](EngineProfile& profile, const auto& shown) {
@@ -300,7 +306,7 @@ void Application::openNewGame() {
             {"Engine", "Play the computer", Icon::Cpu},
             {"Local", "Two players, one screen", Icon::Users},
             {"Online", "Play a friend with a code", Icon::Globe}
-        },
+    },
         [this]() { return static_cast<int>(m_NewGameMode); },
         [this](int index) { m_NewGameMode = static_cast<GameMode>(index); }
     );
