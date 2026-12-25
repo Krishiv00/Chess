@@ -154,6 +154,8 @@ void UciHandler::commandGo(const std::string& command) {
 
     stopCurrentSearch();
 
+    params.Time.Ponder = Options::Ponder;
+
     const Chess::PieceColor sideToMove = m_Game.GetBoard().GetSideToMove();
 
     m_Engine.SetEngineColor(sideToMove);

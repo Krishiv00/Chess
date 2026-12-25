@@ -471,6 +471,7 @@ private:
     float m_RootEffort{0.f};
     Move m_Reply;
     Move m_PlyOneBest;
+    int m_BestMoveChanges{0};
 
     inline void countNode(int ply) noexcept {
         const uint64_t nodes = m_Nodes.load(std::memory_order_relaxed) + 1;
@@ -668,6 +669,11 @@ public:
     [[nodiscard]]
     inline Move GetReply() const noexcept {
         return m_Reply;
+    }
+
+    [[nodiscard]]
+    inline int TakeBestMoveChanges() noexcept {
+        return std::exchange(m_BestMoveChanges, 0);
     }
 
     [[nodiscard]]
@@ -1725,6 +1731,8 @@ bool Worker::searchRoot(
 
             rootScores[i] = score;
 
+            if (i > 0u && score > iterationScore && score > alpha) ++m_BestMoveChanges;
+
             if (score > iterationScore) {
                 iterationScore = score;
                 iterationBest = move;
@@ -1894,6 +1902,7 @@ struct Engine::Impl {
     // score of the last real move and the position it was for
     std::atomic<int> LastScore{0};
     std::atomic<uint64_t> LastRoot{0};
+    std::atomic<float> LastTimeReduction{1.f};
 
     // below: owned by the search holding the mutex
     std::mutex SearchMutex;
@@ -2225,15 +2234,18 @@ SearchResult Engine::Impl::search(const Game& game, bool timed, TimeBudget budge
     // only if our previous move in this very game was searched
     std::optional<int> lastMoveScore;
 
+    float lastTimeReduction = 1.f;
+
     if (const auto history = game.GetHistory(); history.size() >= 3u && history[history.size() - 3u] == LastRoot.load()) {
         lastMoveScore = LastScore.load();
+        lastTimeReduction = LastTimeReduction.load();
     }
 
-    softLimit.SetLastMoveScore(lastMoveScore);
+    softLimit.SetLastMove(lastMoveScore, lastTimeReduction);
 
     if (ponder) {
         std::lock_guard guard(ponder->m_Mutex);
-        ponder->m_Limit.SetLastMoveScore(lastMoveScore);
+        ponder->m_Limit.SetLastMove(lastMoveScore, lastTimeReduction);
     }
 
     // the "is there any other good move" test, kept while the best move stays the same
@@ -2269,14 +2281,16 @@ SearchResult Engine::Impl::search(const Game& game, bool timed, TimeBudget budge
         // how hard is this move, for time management
         if (adaptive || ponder) {
             const float rootEffort = main.GetRootEffort();
+            const int bestMoveChanges = main.TakeBestMoveChanges();
 
+            // the traits below only shape fixed think times
             if (!(testedMove == bestMove)) onlyGoodMove = false;
 
             // worth testing once the move has settled, and early enough to still save time
             const int exchange = main.Exchange(root, bestMove);
             const bool winsMaterial = exchange >= FreeMaterialMargin;
 
-            bool worthIt = !(testedMove == bestMove) && depth >= OnlyMoveMinDepth && stableIterations >= 2 &&
+            bool worthIt = !budget.Clock && !(testedMove == bestMove) && depth >= OnlyMoveMinDepth && stableIterations >= 2 &&
                 std::abs(bestScore) < MateThreshold && !winsMaterial;
 
             if (worthIt && !ponder) {
@@ -2296,10 +2310,8 @@ SearchResult Engine::Impl::search(const Game& game, bool timed, TimeBudget budge
             traits.OnlyRecapture = traits.Recapture && recaptures == 1;
             traits.Sacrifice = exchange < -SacrificeMargin;
             traits.OnlyGoodMove = onlyGoodMove;
-            traits.LateGame = root.GetFullMoveNumber() > 30 || root.GetHalfMoveClock() >= 20;
-
             const int64_t elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - requestStart).count();
-            const IterationResult iteration{elapsed, depth, bestScore, rootEffort, bestMove, traits};
+            const IterationResult iteration{elapsed, depth, bestScore, rootEffort, bestMoveChanges, bestMove, traits};
 
             if (ponder) {
                 // observed even before the hit, so the hit can judge right away
@@ -2313,18 +2325,12 @@ SearchResult Engine::Impl::search(const Game& game, bool timed, TimeBudget budge
                 // hit already, normal time management from here
                 if (hit && hit->Hard > hit->Soft) {
                     if (ponder->m_Limit.ShouldStop(*hit)) break;
-
-                    // same clock as applyBudget, counted from the ponder start
-                    SetDeadline(state, ponder->m_Start, ponder->m_Limit.Limit(*hit));
                 }
             } else {
                 softLimit.Observe(iteration);
                 stableIterations = softLimit.StableIterations();
 
                 if (softLimit.ShouldStop(budget)) break;
-
-                // obvious and drawn positions cut a running iteration short too
-                if (budget.Clock) SetDeadline(state, requestStart, softLimit.Limit(budget));
             }
         }
 
@@ -2340,6 +2346,7 @@ SearchResult Engine::Impl::search(const Game& game, bool timed, TimeBudget budge
     if (adaptive && !ponder && bestScore > -Inf) {
         LastScore = bestScore;
         LastRoot = root.GetHash();
+        LastTimeReduction = softLimit.TimeReduction();
     }
 
     return {bestMove, replyTo(game, bestMove, main.GetReply())};
@@ -2452,7 +2459,7 @@ void PonderControl::applyBudget() noexcept {
     }
 
     // counted from the ponder start, so pondered time counts as ours
-    m_State->Deadline = m_Start + std::chrono::milliseconds(m_Limit.Limit(*m_Budget));
+    m_State->Deadline = m_Start + std::chrono::milliseconds(m_Budget->Hard);
     m_State->CheckDeadline();
 
     // already past the target, stop now
@@ -2483,6 +2490,7 @@ SearchResult Engine::ponder(const Game& game, PonderControl& control, bool timed
     // a ponder only counts once it is hit
     if (control.m_Hit && control.m_Score) {
         m_Impl->LastScore = *control.m_Score;
+        m_Impl->LastTimeReduction = control.m_Limit.TimeReduction();
         m_Impl->LastRoot = game.GetBoard().GetHash();
     }
 

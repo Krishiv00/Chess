@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <deque>
 #include <optional>
@@ -22,6 +23,8 @@ namespace Chess {
 
         // not part of uci, filled by ClockTracker
         int Lag{0}; // ms our clock loses per move outside the search
+        int StartClock{-1}; // our clock on the first move of the game
+        bool Ponder{false}; // we also get to think on the opponent's time
     };
 
     struct TimeSettings {
@@ -32,7 +35,6 @@ namespace Chess {
     struct TimeBudget {
         int Soft; // ms to aim for
         int Hard; // ms never to pass
-        int Extra{0}; // ms of banked lead a critical move may add
         // a game on the clock
         bool Clock{false};
     };
@@ -46,8 +48,6 @@ namespace Chess {
         bool OnlyGoodMove{false};
         // the move simply wins a piece or more
         bool WinsMaterial{false};
-        // past the opening, where a level score can mean a clock race
-        bool LateGame{false};
     };
 
     struct IterationResult {
@@ -56,6 +56,7 @@ namespace Chess {
         int Depth;
         int Score;
         float RootEffort;
+        int BestMoveChanges; // times the root changed its mind this iteration
 
         Move BestMove;
         MoveTraits Traits{};
@@ -77,19 +78,32 @@ namespace Chess {
 
         float m_Changes{0.f};
         float m_ScoreAverage{0.f};
-        float m_Need{0.f}; // 0..1, how much of Extra to use
+
+        // clock games
+        float m_ClockScale{1.f};
+        float m_RootChanges{0.f};
+        int m_ChangeDepth{0};
+        std::array<int, 4> m_Scores{}; // scores of the last iterations
+        int m_ScoreSlot{0};
+        float m_TimeReduction{1.f};
+        float m_LastTimeReduction{1.f};
 
         std::optional<int> m_LastMoveScore;
-        bool m_Flat{false}; // drawn looking
-        // obvious or already won, not worth finishing a long iteration for
-        bool m_Easy{false};
-
         [[nodiscard]]
         float target(const TimeBudget& budget) const noexcept;
 
+        void observeClock(const IterationResult& result) noexcept;
+
     public:
-        inline void SetLastMoveScore(std::optional<int> score) noexcept {
+        inline void SetLastMove(std::optional<int> score, float timeReduction) noexcept {
             m_LastMoveScore = score;
+            m_LastTimeReduction = timeReduction;
+        }
+
+        // how settled this move was, the next one gets some of the saved time
+        [[nodiscard]]
+        inline float TimeReduction() const noexcept {
+            return m_TimeReduction;
         }
 
         // iterations in a row with the same best move
@@ -97,10 +111,6 @@ namespace Chess {
         inline int StableIterations() const noexcept {
             return m_StableIterations;
         }
-
-        // the latest a running iteration may go on, never past budget.Hard
-        [[nodiscard]]
-        int Limit(const TimeBudget& budget) const noexcept;
 
         // call after every finished iteration
         void Observe(const IterationResult& result) noexcept;
@@ -123,6 +133,7 @@ namespace Chess {
         int m_LastClock{0};
         int m_LastThinkMs{-1};
         int m_Lag{0};
+        int m_StartClock{-1};
 
     public:
         void Reset() noexcept;

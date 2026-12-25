@@ -11,7 +11,6 @@ using namespace Chess;
 // time shares and factors
 static constexpr inline const double HardLimitFactor = 3.0;
 static constexpr inline const float TargetCalibration = 1.2f;
-static constexpr inline const double IncrementShare = 0.9;
 // cp, the game is as good as over
 static constexpr inline const int DecidedScore = 700;
 static constexpr inline const float WonScale = 0.5f;
@@ -20,10 +19,13 @@ static constexpr inline const int EasyMinDepth = 8;
 // bounds on how far one position can shrink or stretch its time
 static constexpr inline const float MinScale = 0.3f;
 static constexpr inline const float MaxScale = 2.5f;
-// share of the banked lead one critical move may use
-static constexpr inline const double BankShare = 0.2;
-// cp, drawn looking
-static constexpr inline const int FlatScore = 20;
+// clock budgets and factors follow stockfish
+// moves the remaining clock is spread over
+static constexpr inline const double MoveHorizon = 50.51;
+// stockfish score units per centipawn, roughly
+static constexpr inline const double ScoreUnit = 3.5;
+// share of stockfish's base budget, lower keeps more clock in reserve
+static constexpr inline const double SoftShare = 0.35;
 // lag samples kept
 static constexpr inline const std::size_t LagWindow = 5;
 
@@ -63,8 +65,40 @@ static float Ease(const MoveTraits& traits) noexcept {
     return ease;
 }
 
+void SoftLimit::observeClock(const IterationResult& result) noexcept {
+    const int previous = m_LastMoveScore.value_or(result.Score);
+
+    if (!m_HasPrevious) m_Scores.fill(previous);
+    if (!m_HasPrevious || !(result.BestMove == m_PreviousMove)) m_ChangeDepth = result.Depth;
+
+    // score going down, since our last move or over the last iterations
+    const double falling = std::clamp(
+        (11.48 + 2.30 * ScoreUnit * (previous - result.Score) + 1.1 * ScoreUnit * (m_Scores[m_ScoreSlot] - result.Score)) / 100.0,
+        0.576, 1.728
+    );
+
+    // the longer the best move has held, the less there is to find
+    const double stable = result.Depth - m_ChangeDepth;
+    m_TimeReduction = static_cast<float>(std::clamp(0.639 + (stable - 4.96) * (1.712 - 0.639) / (18.79 - 4.96), 0.629, 1.544));
+    const double reduction = (1.468 + m_LastTimeReduction) / (2.284 * m_TimeReduction);
+
+    // recent changes of mind, older ones fade
+    m_RootChanges = m_RootChanges / 2.f + static_cast<float>(result.BestMoveChanges);
+    const double instability = 1.077 + 2.229 * m_RootChanges;
+
+    // nearly all nodes under one move, the rest were easy to refute
+    const double effort = std::clamp(0.969 + (result.RootEffort - 0.758) * (0.714 - 0.969) / (1.0451 - 0.758), 0.693, 0.838);
+
+    m_ClockScale = static_cast<float>(falling * reduction * instability * effort);
+
+    m_Scores[m_ScoreSlot] = result.Score;
+    m_ScoreSlot = (m_ScoreSlot + 1) % static_cast<int>(m_Scores.size());
+}
+
 void SoftLimit::Observe(const IterationResult& result) noexcept {
-    // the budget is set before the search, this bends it as the picture changes
+    observeClock(result);
+
+    // without a clock: the budget is set before the search, this bends it as the picture changes
     // stable or obvious move: less time. changing best move, falling score: more
     const int64_t iterationMs = result.ElapsedMs - m_LastElapsedMs;
     const bool changed = m_HasPrevious && !(result.BestMove == m_PreviousMove);
@@ -108,33 +142,6 @@ void SoftLimit::Observe(const IterationResult& result) noexcept {
     scale *= ease;
     if (won) scale = std::min(scale, WonScale);
 
-    // shallow iterations flip around too much to mean anything
-    if (result.Depth >= 6) {
-        // recent best move changes, older ones fade
-        m_Changes = m_Changes * 0.6f + (changed ? 1.f : 0.f);
-
-        float instability = std::min(m_Changes, 1.f);
-
-        // swapping between equal moves in a flat position matters less
-        if (std::abs(score) <= 20.f && std::abs(score - m_ScoreAverage) <= 10.f) instability *= 0.5f;
-
-        const float spread = std::clamp((0.6f - result.RootEffort) / 0.4f, 0.f, 1.f);
-        const float doubt = std::max({instability, drop, result.Traits.Sacrifice ? 0.5f : 0.f});
-
-        m_Need = std::clamp(doubt * (0.7f + 0.6f * spread), 0.f, 1.f);
-
-        // already decided either way
-        if (std::abs(result.Score) > DecidedScore) m_Need *= 0.3f;
-        // an obvious move never draws on the bank
-        if (ease < 1.f || won) m_Need = 0.f;
-    }
-
-    // drawn looking
-    m_Flat = result.Traits.LateGame && result.Depth >= EasyMinDepth && m_StableIterations >= 2 &&
-        std::abs(result.Score) <= FlatScore && drop < 0.25f;
-
-    m_Easy = won || ease <= FreeMaterialEase;
-
     m_ScoreAverage = m_HasPrevious ? 0.5f * m_ScoreAverage + 0.5f * score : score;
 
     m_Scale = std::clamp(scale, MinScale, MaxScale);
@@ -147,25 +154,17 @@ void SoftLimit::Observe(const IterationResult& result) noexcept {
     m_LastIterationMs = iterationMs;
 }
 
-int SoftLimit::Limit(const TimeBudget& budget) const noexcept {
-    if (!budget.Clock) return budget.Hard;
-
-    if (m_Flat) return std::min(budget.Hard, std::max(1, budget.Soft * 3 / 4));
-    if (m_Easy) return std::min(budget.Hard, budget.Soft);
-
-    return budget.Hard;
-}
-
 float SoftLimit::target(const TimeBudget& budget) const noexcept {
     const float soft = static_cast<float>(budget.Soft);
 
-    // drawn on the clock: half the time, no extensions
-    if (budget.Clock && m_Flat) return soft * std::min(0.5f, m_Scale);
+    if (budget.Clock) return std::min(soft * m_ClockScale, static_cast<float>(budget.Hard));
 
-    return soft * m_Scale * TargetCalibration + static_cast<float>(budget.Extra) * m_Need;
+    return soft * m_Scale * TargetCalibration;
 }
 
 bool SoftLimit::ShouldStop(const TimeBudget& budget) const noexcept {
+    if (budget.Clock) return m_Depth > 0 && static_cast<float>(m_LastElapsedMs) >= target(budget);
+
     if (m_Depth < 6) return false;
 
     // don't start an iteration that would mostly run past the target
@@ -173,7 +172,7 @@ bool SoftLimit::ShouldStop(const TimeBudget& budget) const noexcept {
 }
 
 bool SoftLimit::Expired(const TimeBudget& budget, int64_t elapsedMs) const noexcept {
-    return m_Depth >= 6 && static_cast<float>(elapsedMs) >= target(budget);
+    return m_Depth >= (budget.Clock ? 1 : 6) && static_cast<float>(elapsedMs) >= target(budget);
 }
 
 void ClockTracker::Reset() noexcept {
@@ -181,6 +180,7 @@ void ClockTracker::Reset() noexcept {
     m_LastMove = -1;
     m_LastThinkMs = -1;
     m_Lag = 0;
+    m_StartClock = -1;
 }
 
 void ClockTracker::Observe(const Board& board, TimeControl& timeControl) {
@@ -212,7 +212,10 @@ void ClockTracker::Observe(const Board& board, TimeControl& timeControl) {
         }
     }
 
+    if (m_StartClock < 0) m_StartClock = ours;
+
     timeControl.Lag = m_Lag;
+    timeControl.StartClock = m_StartClock;
 
     m_LastMove = move;
     m_LastClock = ours;
@@ -230,7 +233,6 @@ TimeBudget TimeManager::FromClock(const Board& board, const TimeControl& timeCon
 
     const int remaining = isBlack ? timeControl.Btime : timeControl.Wtime;
     const int increment = std::max(0, isBlack ? timeControl.Binc : timeControl.Winc);
-    const int opponent = isBlack ? timeControl.Wtime : timeControl.Btime;
 
     // no clock given
     if (remaining < 0) {
@@ -238,65 +240,54 @@ TimeBudget TimeManager::FromClock(const Board& board, const TimeControl& timeCon
         return {fixed, fixed};
     }
 
-    // reserve
-    const int lag = std::max(settings.MoveOverhead, timeControl.Lag);
-
-    // lag of the next moves is paid up front, at most half the clock
-    const int reserve = std::max(std::clamp(remaining / 20, 10, 1000), std::min(remaining / 2, 40 * lag));
-    const int usable = remaining - reserve;
-
-    if (usable <= 0) {
-        const int panic = std::clamp(remaining / 4, 1, 10);
-        return {panic, panic};
-    }
-
+    const int overhead = std::max(settings.MoveOverhead, timeControl.Lag);
     const int movestogo = timeControl.Movestogo;
+    const int ply = 2 * (static_cast<int>(board.GetFullMoveNumber()) - 1) + (isBlack ? 1 : 0);
 
-    // flag race: a small fixed share, the opponent and the position don't matter
-    if (movestogo <= 0 && remaining < 5000 + 40 * lag) {
-        const int soft = std::max(1, static_cast<int>(usable / 80 + increment * 0.7));
-        const int hard = std::max(soft, std::min(usable, static_cast<int>(usable / 50 + increment * 0.7)));
+    // under a second the horizon shrinks with the clock
+    double horizon = movestogo > 0 ? std::min(movestogo, 50) : MoveHorizon;
+    if (remaining < 1000) horizon = std::min(horizon, remaining * MoveHorizon / 1000.0);
 
-        return {std::min(soft, hard), hard};
-    }
+    // what we expect to have over the whole horizon, increments in, overhead out
+    const auto timeLeft = [&](int clock) {
+        const double paid = std::min(overhead * (2.0 + horizon), clock / 2.0);
+        return std::max(1.0, clock + increment * std::max(0.0, horizon - 1.0) - paid);
+    };
 
-    // split what's usable over the moves expected to be left
-    // soft is what we aim for, hard is how far a difficult position can stretch
-    double ideal;
+    const double left = timeLeft(remaining);
 
-    if (movestogo > 0) {
-        ideal = static_cast<double>(usable) / (movestogo + std::min(movestogo, 5));
+    double optScale;
+    double maxScale;
+
+    if (movestogo <= 0) {
+        // longer games can afford a bigger share, fixed for the whole game
+        const int start = timeControl.StartClock > 0 ? timeControl.StartClock : remaining;
+        const double adjust = std::max(0.2, 0.3128 * std::log10(timeLeft(start)) - 0.4354);
+
+        const double seconds = std::log10(std::max(1, remaining) / 1000.0);
+        const double optConstant = std::min(0.0032116 + 0.000321123 * seconds, 0.00508017);
+        const double maxConstant = std::max(3.3977 + 3.03950 * seconds, 2.94761);
+
+        optScale = std::min(0.0121431 + std::pow(ply + 2.94693, 0.461073) * optConstant, 0.213035 * remaining / left) * adjust;
+        maxScale = std::min(6.67704, maxConstant + ply / 11.9847);
     } else {
-        // expect fewer moves as the game goes on, never under 30
-        const int movesPlayed = static_cast<int>(board.GetFullMoveNumber()) - 1;
-        const double movesLeft = std::max(30.0, 20.0 + 30.0 * std::exp(-movesPlayed / 40.0));
-
-        ideal = usable / (movesLeft + 5.0);
+        optScale = std::min((0.88 + ply / 116.4) / std::max(1.0, horizon), 0.88 * remaining / left);
+        maxScale = 1.3 + 0.11 * horizon;
     }
 
-    ideal = (ideal + increment * IncrementShare) * PhaseFactor(board);
+    // soft is what we aim for, hard is how far a difficult position can stretch
+    double soft = optScale * left * SoftShare;
+    const double hard = std::min(0.825 * remaining - overhead, maxScale * soft) - 10.0;
 
-    const double soft = ideal;
-    const double hard = ideal * HardLimitFactor;
-    double extra = 0.0;
+    // ponder hits give time back, so spend a bit more
+    if (timeControl.Ponder) soft += soft / 4.0;
 
-    // well ahead on the clock: critical moves may also draw on the lead
-    if (opponent >= 0) {
-        const double spare = remaining - opponent - std::max(1000.0, opponent / 10.0);
+    // never so little that the search can't see anything
+    const int minimum = std::max(1, std::min(settings.MinimumThinkingTime, remaining / 100));
+    const int hardMs = std::max(minimum, static_cast<int>(hard));
+    const int softMs = std::clamp(static_cast<int>(soft), minimum, hardMs);
 
-        if (spare > 0.0) extra = spare * BankShare;
-    }
-
-    // one move never takes much of the clock
-    const double cap = movestogo > 0 && movestogo <= 3 ? usable * 0.5 : usable / 10.0 + increment * 0.7;
-
-    const int hardMs = std::max(1, static_cast<int>(std::min({hard + extra, cap, static_cast<double>(usable)})));
-
-    const int minimum = std::min({settings.MinimumThinkingTime, usable / 40, hardMs});
-    const int softMs = std::clamp(static_cast<int>(soft), std::max(1, minimum), hardMs);
-    const int extraMs = std::clamp(static_cast<int>(extra), 0, hardMs - softMs);
-
-    return {softMs, hardMs, extraMs, true};
+    return {softMs, hardMs, true};
 }
 
 TimeBudget TimeManager::FromThinkTime(const Board& board, int baseTimeMs, const TimeSettings& settings) {
