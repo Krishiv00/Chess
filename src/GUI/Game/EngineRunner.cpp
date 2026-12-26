@@ -146,6 +146,10 @@ void EngineRunner::Reset() {
     m_Thinking = false;
 }
 
+void EngineRunner::Cancel() {
+    if (!m_Ponder) Reset();
+}
+
 std::optional<EngineRunner::Result> EngineRunner::Take() {
     std::lock_guard lock(m_Mutex);
 

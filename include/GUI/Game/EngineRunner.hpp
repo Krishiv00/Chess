@@ -101,6 +101,7 @@ public:
 
     void Skip(); // cut the search short, still gives a move
     void Reset(); // drop the search and any pending answer
+    void Cancel(); // the same, but a ponder goes on
 
     [[nodiscard]]
     inline bool Thinking() const noexcept {

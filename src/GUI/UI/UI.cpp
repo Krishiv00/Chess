@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cctype>
 #include <sstream>
 
 #include "GUI/UI/Widgets.hpp"
@@ -269,6 +270,22 @@ static float Snap(float v) {
     return std::round(v);
 }
 
+// thumb down the right side of a view, only when the content overflows it
+static void ScrollThumb(const Painter& painter, sf::FloatRect view, float content, float offset) {
+    const float height = view.size.y;
+
+    if (content <= height) return;
+
+    const float thumb = std::max(painter.Ctx.Px(24.f), height * height / content);
+    const float y = view.position.y + (height - thumb) * (offset / (content - height));
+    const float width = painter.Ctx.Px(4.f);
+
+    painter.Round(
+        Box(view.position.x + view.size.x - width - painter.Ctx.Px(1.f), y, width, thumb),
+        Fade(painter.Ctx.Pal.TextDim, 0.45f), width * 0.5f
+    );
+}
+
 #pragma region Containers
 
 void Container::Update(float deltaTime, sf::Vector2f mouse) {
@@ -324,9 +341,9 @@ void Container::OnText(char32_t unicode) {
     }
 }
 
-bool Container::OnKey(sf::Keyboard::Scancode key, bool control) {
+bool Container::OnKey(sf::Keyboard::Scancode key, bool control, bool shift) {
     for (Child& child : m_Children) {
-        if (child.Item->Visible() && child.Item->OnKey(key, control)) return true;
+        if (child.Item->Visible() && child.Item->OnKey(key, control, shift)) return true;
     }
 
     return false;
@@ -879,19 +896,375 @@ void ChoiceBar::OnReleased(sf::Vector2f position) {
     if (index >= 0 && index == pressed && m_Choices[static_cast<std::size_t>(index)].Enabled) m_Set(index);
 }
 
-void TextField::Paste() {
-    std::string text = sf::Clipboard::getString().toAnsiString();
+// UTF-8 helpers, offsets always sit on a character boundary
+static std::size_t NextChar(const std::string& text, std::size_t at) {
+    if (at >= text.size()) return text.size();
 
-    for (char& c : text) {
-        if (c == '\r' || c == '\n' || c == '\t') c = ' ';
+    ++at;
+    while (at < text.size() && (static_cast<unsigned char>(text[at]) & 0xC0) == 0x80) ++at;
+
+    return at;
+}
+
+static std::size_t PrevChar(const std::string& text, std::size_t at) {
+    if (at == 0) return 0;
+
+    --at;
+    while (at > 0 && (static_cast<unsigned char>(text[at]) & 0xC0) == 0x80) --at;
+
+    return at;
+}
+
+static char32_t CharAt(const std::string& text, std::size_t at) {
+    const auto lead = static_cast<unsigned char>(text[at]);
+
+    if (lead < 0x80) return lead;
+
+    char32_t value = lead & (lead >= 0xF0 ? 0x07 : lead >= 0xE0 ? 0x0F : 0x1F);
+
+    for (std::size_t i = at + 1, end = NextChar(text, at); i < end; ++i) value = value << 6 | (static_cast<unsigned char>(text[i]) & 0x3F);
+
+    return value;
+}
+
+// 0 new line, 1 space, 2 letters and digits, 3 punctuation
+static int CharClass(char32_t c) {
+    if (c == '\n') return 0;
+    if (c == ' ') return 1;
+
+    return c >= 128 || std::isalnum(static_cast<int>(c)) || c == '_' ? 2 : 3;
+}
+
+static std::string ClipboardText() {
+    const auto text = sf::Clipboard::getString().toUtf8();
+
+    return std::string(text.begin(), text.end());
+}
+
+void UI::CopyText(const std::string& text) {
+    sf::Clipboard::setString(sf::String::fromUtf8(text.begin(), text.end()));
+}
+
+sf::FloatRect TextField::inner() const {
+    const float padX = m_Ctx.Px(12.f), padY = multiline() ? m_Ctx.Px(10.f) : 0.f;
+
+    return Box(m_Rect.position.x + padX, m_Rect.position.y + padY, m_Rect.size.x - 2.f * padX, m_Rect.size.y - 2.f * padY);
+}
+
+float TextField::lineHeight() const {
+    return multiline() ? Snap(m_Ctx.Px(20.f)) : m_Rect.size.y;
+}
+
+// width added by the character at this offset, the way sf::Text lays it out
+float TextField::advance(std::size_t at, char32_t& previous) const {
+    const unsigned int size = m_Ctx.FontPx(14.f);
+    const char32_t current = CharAt(m_Value, at);
+
+    const float width = m_Ctx.UIFont->getKerning(previous, current, size) + m_Ctx.UIFont->getGlyph(current, size, false).advance;
+    previous = current;
+
+    return width;
+}
+
+float TextField::measure(std::size_t from, std::size_t to) const {
+    float x = 0.f;
+    char32_t previous = 0;
+
+    for (std::size_t at = from; at < to; at = NextChar(m_Value, at)) x += advance(at, previous);
+
+    return x;
+}
+
+void TextField::layout() const {
+    // room for the scroll bar
+    const float width = multiline() ? inner().size.x - m_Ctx.Px(8.f) : 0.f;
+    const unsigned int size = m_Ctx.FontPx(14.f);
+
+    if (!m_Stale && width == m_LayoutWidth && size == m_LayoutSize) return;
+
+    m_Stale = false;
+    m_LayoutWidth = width;
+    m_LayoutSize = size;
+    m_Lines.clear();
+
+    std::size_t start = 0, wrapAt = 0;
+    float x = 0.f;
+    char32_t previous = 0;
+
+    for (std::size_t at = 0; multiline() && at < m_Value.size(); at = NextChar(m_Value, at)) {
+        if (m_Value[at] == '\n') {
+            m_Lines.push_back({start, at, false});
+            start = wrapAt = at + 1;
+            x = 0.f;
+            previous = 0;
+            continue;
+        }
+
+        x += advance(at, previous);
+
+        if (m_Value[at] == ' ') {
+            wrapAt = at + 1;
+        } else if (x > width && at > start) {
+            // after the last space, or mid word when there is none
+            const std::size_t cut = wrapAt > start ? wrapAt : at;
+
+            m_Lines.push_back({start, cut, true});
+            start = cut;
+            previous = 0;
+            x = measure(start, NextChar(m_Value, at));
+        }
     }
 
-    const std::size_t first = text.find_first_not_of(' ');
-    const std::size_t last = text.find_last_not_of(' ');
+    m_Lines.push_back({start, m_Value.size(), false});
+}
 
-    m_Value = first == std::string::npos ? "" : text.substr(first, std::min<std::size_t>(last - first + 1, m_MaxLength));
+float TextField::scrollRange() const {
+    layout();
+
+    return multiline() ? std::max(0.f, static_cast<float>(m_Lines.size()) * lineHeight() - inner().size.y) : 0.f;
+}
+
+std::size_t TextField::lineOf(std::size_t offset) const {
+    layout();
+
+    std::size_t line = m_Lines.size() - 1;
+    while (line > 0 && m_Lines[line].Start > offset) --line;
+
+    return line;
+}
+
+std::size_t TextField::lineEnd(std::size_t line) const {
+    const Line& shown = m_Lines[line];
+
+    // the very end of a wrapped line is the start of the next
+    return shown.Soft && shown.End > shown.Start ? PrevChar(m_Value, shown.End) : shown.End;
+}
+
+std::size_t TextField::offsetIn(std::size_t line, float x) const {
+    const std::size_t end = lineEnd(line);
+
+    float left = 0.f;
+    char32_t previous = 0;
+
+    for (std::size_t at = m_Lines[line].Start; at < end; at = NextChar(m_Value, at)) {
+        const float width = advance(at, previous);
+
+        if (x < left + width * 0.5f) return at;
+        left += width;
+    }
+
+    return end;
+}
+
+std::size_t TextField::offsetAt(sf::Vector2f position) const {
+    layout();
+
+    const sf::FloatRect area = inner();
+    int line = multiline() ? static_cast<int>(std::floor((position.y - area.position.y + m_Scroll.y) / lineHeight())) : 0;
+    line = std::clamp(line, 0, static_cast<int>(m_Lines.size()) - 1);
+
+    return offsetIn(static_cast<std::size_t>(line), position.x - area.position.x + m_Scroll.x);
+}
+
+std::size_t TextField::wordLeft(std::size_t offset) const {
+    while (offset > 0 && m_Value[offset - 1] == ' ') --offset;
+    if (offset == 0) return 0;
+
+    offset = PrevChar(m_Value, offset);
+    const int kind = CharClass(CharAt(m_Value, offset));
+
+    while (kind > 1 && offset > 0 && CharClass(CharAt(m_Value, PrevChar(m_Value, offset))) == kind) offset = PrevChar(m_Value, offset);
+
+    return offset;
+}
+
+std::size_t TextField::wordRight(std::size_t offset) const {
+    if (offset >= m_Value.size()) return offset;
+
+    const int kind = CharClass(CharAt(m_Value, offset));
+
+    if (kind == 0) return offset + 1;
+
+    while (offset < m_Value.size() && CharClass(CharAt(m_Value, offset)) == kind) offset = NextChar(m_Value, offset);
+    while (offset < m_Value.size() && m_Value[offset] == ' ') ++offset;
+
+    return offset;
+}
+
+std::pair<std::size_t, std::size_t> TextField::unitAt(std::size_t offset) const {
+    if (m_Clicks < 2) return {offset, offset};
+
+    std::size_t from = offset, to = offset;
+
+    if (m_Clicks == 3) {
+        while (from > 0 && m_Value[from - 1] != '\n') --from;
+        while (to < m_Value.size() && m_Value[to] != '\n') ++to;
+
+        return {from, to};
+    }
+
+    // past the last character of a line, take the word before
+    std::size_t probe = offset;
+    if ((probe == m_Value.size() || m_Value[probe] == '\n') && probe > 0) probe = PrevChar(m_Value, probe);
+    if (probe >= m_Value.size() || m_Value[probe] == '\n') return {offset, offset};
+
+    const int kind = CharClass(CharAt(m_Value, probe));
+    from = to = probe;
+
+    while (from > 0 && CharClass(CharAt(m_Value, PrevChar(m_Value, from))) == kind) from = PrevChar(m_Value, from);
+    while (to < m_Value.size() && CharClass(CharAt(m_Value, to)) == kind) to = NextChar(m_Value, to);
+
+    return {from, to};
+}
+
+std::string TextField::selection() const {
+    const auto [from, to] = std::minmax(m_Cursor, m_Anchor);
+
+    return m_Value.substr(from, to - from);
+}
+
+void TextField::moveTo(std::size_t offset, bool select) {
+    m_Cursor = offset;
+    if (!select) m_Anchor = offset;
+
+    m_PreferredX = -1.f;
+    m_Typing = false;
+    m_Follow = true;
+    m_Time = 0.f;
+}
+
+void TextField::moveLines(int count, bool select) {
+    const std::size_t line = lineOf(m_Cursor);
+    const float x = m_PreferredX >= 0.f ? m_PreferredX : measure(m_Lines[line].Start, m_Cursor);
+    const int target = static_cast<int>(line) + count;
+
+    if (target < 0) moveTo(0, select);
+    else if (target >= static_cast<int>(m_Lines.size())) moveTo(m_Value.size(), select);
+    else moveTo(offsetIn(static_cast<std::size_t>(target), x), select);
+
+    m_PreferredX = x;
+}
+
+void TextField::extendTo(std::size_t offset) {
+    const auto [from, to] = unitAt(offset);
+    const bool backwards = offset < m_DragFrom.first;
+
+    const std::size_t anchor = backwards ? m_DragFrom.second : m_DragFrom.first;
+    const std::size_t cursor = backwards ? from : std::max(to, m_DragFrom.second);
+
+    if (anchor == m_Anchor && cursor == m_Cursor) return;
+
+    m_Anchor = anchor;
+    m_Cursor = cursor;
+    m_PreferredX = -1.f;
+    m_Follow = true;
+    m_Time = 0.f;
+}
+
+void TextField::replace(std::size_t from, std::size_t to, const std::string& text, bool typing) {
+    if (m_ReadOnly || (from == to && text.empty())) return;
+
+    if (!typing || !m_Typing) {
+        m_Undo.push_back({m_Value, m_Cursor, m_Anchor});
+        if (m_Undo.size() > 100) m_Undo.erase(m_Undo.begin());
+    }
+
+    m_Redo.clear();
+    m_Value.replace(from, to - from, text);
+    m_Stale = true;
+
+    moveTo(from + text.size(), false);
+    // a space closes the word, so undo takes one word at a time
+    m_Typing = typing && text != " ";
 
     if (m_OnChange) m_OnChange();
+}
+
+void TextField::insert(const std::string& text, bool typing) {
+    const auto [from, to] = std::minmax(m_Cursor, m_Anchor);
+    const std::size_t used = m_Value.size() - (to - from);
+    const std::size_t room = m_MaxLength > used ? m_MaxLength - used : 0;
+
+    std::string clean;
+
+    for (std::size_t at = 0; at < text.size(); at = NextChar(text, at)) {
+        std::string next = text.substr(at, NextChar(text, at) - at);
+
+        if (next == "\r") continue;
+        if (next == "\t") next = " ";
+        if (next == "\n" && !multiline()) next = " ";
+
+        // one line fields hold names, codes and FENs: plain characters only
+        const auto lead = static_cast<unsigned char>(next[0]);
+        if ((lead < 32 && next != "\n") || lead == 127 || (lead > 127 && !multiline())) continue;
+
+        if (clean.size() + next.size() > room) break;
+        clean += next;
+    }
+
+    if (!clean.empty() || (!typing && from != to)) replace(from, to, clean, typing);
+}
+
+void TextField::restore(std::vector<State>& from, std::vector<State>& to) {
+    if (from.empty()) return;
+
+    to.push_back({m_Value, m_Cursor, m_Anchor});
+
+    State state = std::move(from.back());
+    from.pop_back();
+
+    m_Value = std::move(state.Value);
+    m_Stale = true;
+    moveTo(state.Cursor, false);
+    m_Anchor = state.Anchor;
+
+    if (m_OnChange) m_OnChange();
+}
+
+void TextField::SetValue(std::string value) {
+    // fields that mirror each other set themselves too, the cursor must stay
+    if (value == m_Value) return;
+
+    m_Value = std::move(value);
+    m_Stale = true;
+    m_Undo.clear();
+    m_Redo.clear();
+    moveTo(m_Value.size(), false);
+}
+
+void TextField::follow() {
+    const sf::FloatRect area = inner();
+    const std::size_t line = lineOf(m_Cursor);
+    const float x = measure(m_Lines[line].Start, m_Cursor);
+
+    if (multiline()) {
+        const float top = static_cast<float>(line) * lineHeight();
+
+        m_Scroll.x = 0.f;
+        m_Scroll.y = std::clamp(m_Scroll.y, top + lineHeight() - area.size.y, top);
+        return;
+    }
+
+    const float room = area.size.x - m_Ctx.Px(3.f);
+    const float longest = std::max(0.f, measure(0, m_Value.size()) - room);
+
+    m_Scroll.x = std::min(std::clamp(m_Scroll.x, std::max(0.f, x - room), x), longest);
+}
+
+void TextField::Update(float deltaTime, sf::Vector2f mouse) {
+    m_Time += deltaTime;
+
+    if (m_Rect.size.x <= 0.f) return;
+
+    layout();
+
+    if (m_Dragging && !sf::Mouse::isButtonPressed(sf::Mouse::Button::Left)) m_Dragging = false;
+    if (m_Dragging && mouse != NoMouse) extendTo(offsetAt(mouse));
+
+    if (m_Follow) follow();
+    m_Follow = false;
+
+    m_Scroll.y = std::clamp(m_Scroll.y, 0.f, scrollRange());
 }
 
 void TextField::Render(const Painter& painter) const {
@@ -899,29 +1272,68 @@ void TextField::Render(const Painter& painter) const {
     const float radius = m_Ctx.Px(8.f);
 
     painter.Round(m_Rect, pal.Inset, radius);
-    painter.Ring(m_Rect, m_Focused ? pal.Accent : pal.Border, radius, m_Ctx.Px(m_Focused ? 2.f : 1.f));
+    // the focus ring says "type here"
+    const bool editing = m_Focused && !m_ReadOnly;
 
-    const float pad = m_Ctx.Px(12.f);
-    const sf::FloatRect inner = Box(m_Rect.position.x + pad, m_Rect.position.y, m_Rect.size.x - 2.f * pad, m_Rect.size.y);
+    painter.Ring(m_Rect, editing ? pal.Accent : pal.Border, radius, m_Ctx.Px(editing ? 2.f : 1.f));
 
-    const Painter::Clip clip(painter, inner);
-    if (!clip.Visible()) return;
+    layout();
 
+    const sf::FloatRect area = inner();
     const unsigned int size = m_Ctx.FontPx(14.f);
+    const float height = lineHeight();
 
-    const bool empty = m_Value.empty();
-    const float width = empty ? 0.f : m_Ctx.TextWidth(m_Value, size);
-    const float shift = std::min(0.f, inner.size.x - width - m_Ctx.Px(2.f));
+    {
+        const Painter::Clip clip(painter, area);
+        if (!clip.Visible()) return;
 
-    if (!empty) painter.Text(m_Value, Box(inner.position.x + shift, inner.position.y, width + 4.f, inner.size.y), size, pal.Text);
-    else if (!m_Focused) painter.Text(m_Placeholder, inner, size, pal.TextDim);
+        const auto [from, to] = std::minmax(m_Cursor, m_Anchor);
 
-    if (m_Focused && std::fmod(m_Time, 1.f) < 0.6f) {
-        painter.Fill(
-            Box(Snap(inner.position.x + shift + width + (empty ? 0.f : m_Ctx.Px(2.f))), inner.position.y + inner.size.y * 0.25f, std::max(1.f, m_Ctx.Px(1.5f)), inner.size.y * 0.5f),
-            pal.Text
-        );
+        for (std::size_t i = 0; i < m_Lines.size(); ++i) {
+            const Line& line = m_Lines[i];
+            const float x = area.position.x - m_Scroll.x, y = area.position.y - m_Scroll.y + static_cast<float>(i) * height;
+
+            if (y + height < area.position.y || y > area.position.y + area.size.y) continue;
+
+            if (m_Focused && from != to && from <= line.End && to > line.Start) {
+                const float left = measure(line.Start, std::max(from, line.Start));
+                float right = measure(line.Start, std::min(to, line.End));
+                // shows that the line break is selected too
+                if (to > line.End && !line.Soft) right += m_Ctx.Px(5.f);
+
+                sf::Color highlight = pal.Accent;
+                highlight.a = 90;
+
+                const float inset = multiline() ? 0.f : height * 0.22f;
+                painter.Fill(Box(Snap(x + left), y + inset, Snap(right - left), height - 2.f * inset), highlight);
+            }
+
+            if (line.End > line.Start) {
+                painter.Text(m_Value.substr(line.Start, line.End - line.Start), Box(x, y, area.size.x, height), size, pal.Text);
+            }
+        }
+
+        if (m_Value.empty() && (!m_Focused || multiline())) {
+            painter.Text(m_Placeholder, Box(area.position.x + m_Ctx.Px(3.f), area.position.y, area.size.x, height), size, pal.TextDim);
+        }
+
+        if (m_Focused && !m_ReadOnly && std::fmod(m_Time, 1.f) < 0.6f) {
+            const std::size_t line = lineOf(m_Cursor);
+            const float x = area.position.x - m_Scroll.x + measure(m_Lines[line].Start, m_Cursor);
+            const float y = area.position.y - m_Scroll.y + static_cast<float>(line) * height;
+            const float inset = height * (multiline() ? 0.1f : 0.25f);
+
+            painter.Fill(Box(Snap(x), y + inset, std::max(1.f, m_Ctx.Px(1.5f)), height - 2.f * inset), pal.Text);
+        }
     }
+
+    if (!multiline()) return;
+
+    // just inside the border
+    const float inset = m_Ctx.Px(4.f);
+    const sf::FloatRect track = Box(m_Rect.position.x, area.position.y, m_Rect.size.x - inset, area.size.y);
+
+    ScrollThumb(painter, track, static_cast<float>(m_Lines.size()) * height, m_Scroll.y);
 }
 
 CursorKind TextField::CursorAt(sf::Vector2f position) const {
@@ -931,43 +1343,162 @@ CursorKind TextField::CursorAt(sf::Vector2f position) const {
 }
 
 bool TextField::OnPressed(sf::Vector2f position) {
+    const bool wasFocused = m_Focused;
+
     m_Focused = m_Rect.contains(position);
+    if (!m_Focused) return false;
+
+    const bool shift = wasFocused && (sf::Keyboard::isKeyPressed(sf::Keyboard::Key::LShift) || sf::Keyboard::isKeyPressed(sf::Keyboard::Key::RShift));
+
+    // double and triple clicks
+    const sf::Vector2f moved = position - m_ClickPosition;
+    const bool again = wasFocused && m_ClickClock.getElapsedTime() < sf::milliseconds(400) && std::hypot(moved.x, moved.y) < m_Ctx.Px(6.f);
+
+    m_ClickClock.restart();
+    m_ClickPosition = position;
+    m_Clicks = again ? m_Clicks % 3 + 1 : 1;
+
+    const std::size_t offset = offsetAt(position);
+
+    m_Dragging = true;
+    m_Typing = false;
     m_Time = 0.f;
 
-    return m_Focused;
+    if (shift) {
+        m_DragFrom = {m_Anchor, m_Anchor};
+        extendTo(offset);
+    } else {
+        m_DragFrom = unitAt(offset);
+        m_Anchor = m_DragFrom.first;
+        m_Cursor = m_DragFrom.second;
+        m_PreferredX = -1.f;
+        m_Follow = true;
+    }
+
+    return true;
+}
+
+bool TextField::OnScroll(sf::Vector2f position, float delta) {
+    if (!multiline() || !m_Rect.contains(position)) return false;
+
+    m_Scroll.y = std::clamp(m_Scroll.y - delta * lineHeight() * 3.f, 0.f, scrollRange());
+
+    return true;
 }
 
 void TextField::OnText(char32_t unicode) {
-    if (!m_Focused || unicode < 32 || unicode > 126 || m_Value.size() >= m_MaxLength) return;
+    // control codes are handled as keys
+    if (!m_Focused || unicode < 32 || (unicode >= 127 && unicode < 160)) return;
 
-    m_Value += static_cast<char>(unicode);
-
-    if (m_OnChange) m_OnChange();
+    const auto encoded = sf::String(unicode).toUtf8();
+    insert(std::string(encoded.begin(), encoded.end()), true);
 }
 
-bool TextField::OnKey(sf::Keyboard::Scancode key, bool control) {
+bool TextField::OnKey(sf::Keyboard::Scancode key, bool control, bool shift) {
     if (!m_Focused) return false;
 
-    if (key == sf::Keyboard::Scancode::Enter || key == sf::Keyboard::Scancode::NumpadEnter) {
+    using Scan = sf::Keyboard::Scancode;
+
+    const auto [from, to] = std::minmax(m_Cursor, m_Anchor);
+    const bool selected = from != to;
+
+    layout();
+
+    switch (key) {
+    case Scan::Enter:
+    case Scan::NumpadEnter:
+        if (multiline() && !control) {
+            insert("\n");
+            return true;
+        }
+
         if (!m_OnSubmit) return false;
 
         m_OnSubmit();
         return true;
+
+    case Scan::Left:
+        if (selected && !shift && !control) moveTo(from, false);
+        else moveTo(control ? wordLeft(m_Cursor) : PrevChar(m_Value, m_Cursor), shift);
+        return true;
+
+    case Scan::Right:
+        if (selected && !shift && !control) moveTo(to, false);
+        else moveTo(control ? wordRight(m_Cursor) : NextChar(m_Value, m_Cursor), shift);
+        return true;
+
+    case Scan::Up:
+        if (multiline()) moveLines(-1, shift);
+        else moveTo(0, shift);
+        return true;
+
+    case Scan::Down:
+        if (multiline()) moveLines(1, shift);
+        else moveTo(m_Value.size(), shift);
+        return true;
+
+    case Scan::PageUp:
+    case Scan::PageDown: {
+        if (!multiline()) return false;
+
+        const int page = std::max(1, static_cast<int>(inner().size.y / lineHeight()) - 1);
+        moveLines(key == Scan::PageUp ? -page : page, shift);
+        return true;
     }
 
-    if (key == sf::Keyboard::Scancode::Backspace && !m_Value.empty()) {
-        if (control) m_Value.clear();
-        else m_Value.pop_back();
-    } else if (key == sf::Keyboard::Scancode::Delete) {
-        m_Value.clear();
-    } else if (control && key == sf::Keyboard::Scancode::V) {
-        Paste();
+    case Scan::Home:
+        moveTo(control ? 0 : m_Lines[lineOf(m_Cursor)].Start, shift);
         return true;
+
+    case Scan::End:
+        moveTo(control ? m_Value.size() : lineEnd(lineOf(m_Cursor)), shift);
+        return true;
+
+    case Scan::Backspace:
+        if (selected) replace(from, to, "");
+        else replace(control ? wordLeft(m_Cursor) : PrevChar(m_Value, m_Cursor), m_Cursor, "");
+        return true;
+
+    case Scan::Delete:
+        if (selected) replace(from, to, "");
+        else replace(m_Cursor, control ? wordRight(m_Cursor) : NextChar(m_Value, m_Cursor), "");
+        return true;
+
+    default: break;
+    }
+
+    if (!control) return false;
+
+    // letter shortcuts follow the keyboard layout
+    const sf::Keyboard::Key letter = sf::Keyboard::localize(key);
+
+    if (letter == sf::Keyboard::Key::A) {
+        moveTo(0, false);
+        moveTo(m_Value.size(), true);
+    } else if (letter == sf::Keyboard::Key::C) {
+        if (selected) CopyText(selection());
+    } else if (letter == sf::Keyboard::Key::X) {
+        if (selected) {
+            CopyText(selection());
+            replace(from, to, "");
+        }
+    } else if (letter == sf::Keyboard::Key::V) {
+        std::string text = ClipboardText();
+
+        // copied codes and FENs often drag blanks or a line break along
+        if (!multiline()) {
+            const std::size_t first = text.find_first_not_of(" \t\r\n");
+            text = first == std::string::npos ? "" : text.substr(first, text.find_last_not_of(" \t\r\n") - first + 1);
+        }
+
+        if (!text.empty()) insert(text);
+    } else if (letter == sf::Keyboard::Key::Z && !shift) {
+        restore(m_Undo, m_Redo);
+    } else if (letter == sf::Keyboard::Key::Y || letter == sf::Keyboard::Key::Z) {
+        restore(m_Redo, m_Undo);
     } else {
         return false;
     }
-
-    if (m_OnChange) m_OnChange();
 
     return true;
 }
@@ -1116,19 +1647,7 @@ void ScrollView::Render(const Painter& painter) const {
 
     m_Content->Render(painter);
 
-    const float range = maxOffset();
-
-    if (range <= 0.f) return;
-
-    const float view = m_Rect.size.y;
-    const float thumb = std::max(m_Ctx.Px(24.f), view * view / m_ContentHeight);
-    const float y = m_Rect.position.y + (view - thumb) * (m_Offset / range);
-    const float width = m_Ctx.Px(4.f);
-
-    painter.Round(
-        Box(m_Rect.position.x + m_Rect.size.x - width - m_Ctx.Px(1.f), y, width, thumb),
-        Fade(m_Ctx.Pal.TextDim, 0.45f), width * 0.5f
-    );
+    ScrollThumb(painter, m_Rect, m_ContentHeight, m_Offset);
 }
 
 CursorKind ScrollView::CursorAt(sf::Vector2f position) const {
@@ -1159,8 +1678,8 @@ void ScrollView::OnText(char32_t unicode) {
     m_Content->OnText(unicode);
 }
 
-bool ScrollView::OnKey(sf::Keyboard::Scancode key, bool control) {
-    return m_Content->OnKey(key, control);
+bool ScrollView::OnKey(sf::Keyboard::Scancode key, bool control, bool shift) {
+    return m_Content->OnKey(key, control, shift);
 }
 
 #pragma region Rows, tabs and dialogs
@@ -1200,59 +1719,6 @@ void Countdown::Render(const Painter& painter) const {
     painter.Round(m_Rect, Fade(pal.Warning, 0.25f), radius);
 
     if (left > 0.f) painter.Round(Box(m_Rect.position.x, m_Rect.position.y, m_Rect.size.x * left, m_Rect.size.y), pal.Warning, radius);
-}
-
-void TextBlock::wrap(float width) const {
-    if (width == m_WrapWidth) return;
-
-    m_WrapWidth = width;
-    m_Lines.clear();
-
-    const unsigned int size = m_Ctx.FontPx(m_Size);
-    std::istringstream paragraphs(m_Text);
-
-    for (std::string paragraph; std::getline(paragraphs, paragraph);) {
-        if (paragraph.empty()) {
-            m_Lines.emplace_back();
-            continue;
-        }
-
-        for (std::string line : m_Ctx.Wrap(paragraph, size, width)) {
-            // a word wider than the block is cut
-            while (m_Ctx.TextWidth(line, size) > width && line.size() > 1) {
-                std::size_t cut = line.size() - 1;
-
-                while (cut > 1 && m_Ctx.TextWidth(line.substr(0, cut), size) > width) --cut;
-
-                m_Lines.push_back(line.substr(0, cut));
-                line.erase(0, cut);
-            }
-
-            m_Lines.push_back(std::move(line));
-        }
-    }
-}
-
-float TextBlock::PreferredHeight(float width) const {
-    wrap(width);
-    return std::max(m_Ctx.Px(m_MinHeight), static_cast<float>(m_Lines.size()) * m_Ctx.Px(m_Size * 1.5f));
-}
-
-void TextBlock::Render(const Painter& painter) const {
-    wrap(m_Rect.size.x);
-
-    const sf::FloatRect& visible = painter.VisibleRect();
-    const float lineHeight = m_Ctx.Px(m_Size * 1.5f);
-
-    if (m_Text.empty()) painter.Text(m_Placeholder, Box(m_Rect.position.x, m_Rect.position.y, m_Rect.size.x, lineHeight), m_Ctx.FontPx(m_Size), m_Ctx.Pal.TextDim);
-
-    for (std::size_t i = 0; i < m_Lines.size(); ++i) {
-        const sf::FloatRect line = Box(m_Rect.position.x, m_Rect.position.y + static_cast<float>(i) * lineHeight, m_Rect.size.x, lineHeight);
-
-        if (!line.findIntersection(visible)) continue;
-
-        painter.Text(m_Lines[i], line, m_Ctx.FontPx(m_Size), m_Ctx.Pal.Text);
-    }
 }
 
 float FormRow::textWidth(float width) const {
@@ -1551,8 +2017,8 @@ void TabView::OnText(char32_t unicode) {
     if (!m_Pages.empty()) m_Pages[m_Active].View->OnText(unicode);
 }
 
-bool TabView::OnKey(sf::Keyboard::Scancode key, bool control) {
-    return !m_Pages.empty() && m_Pages[m_Active].View->OnKey(key, control);
+bool TabView::OnKey(sf::Keyboard::Scancode key, bool control, bool shift) {
+    return !m_Pages.empty() && m_Pages[m_Active].View->OnKey(key, control, shift);
 }
 
 void Dialog::layout() {
@@ -1609,8 +2075,8 @@ void Dialog::OnText(char32_t unicode) {
     m_Root->OnText(unicode);
 }
 
-void Dialog::OnKey(sf::Keyboard::Scancode key, bool control) {
-    if (!m_Root->OnKey(key, control) && key == sf::Keyboard::Scancode::Escape) Close();
+void Dialog::OnKey(sf::Keyboard::Scancode key, bool control, bool shift) {
+    if (!m_Root->OnKey(key, control, shift) && key == sf::Keyboard::Scancode::Escape) Close();
 }
 
 CursorKind Dialog::CursorAt(sf::Vector2f position) const {

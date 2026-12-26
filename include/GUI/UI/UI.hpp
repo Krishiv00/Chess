@@ -122,6 +122,9 @@ namespace UI {
         mutable std::unordered_map<TextKey, float, TextKeyHash> m_Widths;
     };
 
+    // UTF-8 to the clipboard
+    void CopyText(const std::string& text);
+
     enum class Align : uint8_t {
         Left, Center, Right
     };
@@ -222,7 +225,7 @@ namespace UI {
         }
 
         virtual void OnText(char32_t) {}
-        virtual bool OnKey(sf::Keyboard::Scancode, bool) {
+        virtual bool OnKey(sf::Keyboard::Scancode, bool, bool) {
             return false;
         }
 
@@ -286,7 +289,7 @@ namespace UI {
         void OnReleased(sf::Vector2f position) override;
         bool OnScroll(sf::Vector2f position, float delta) override;
         void OnText(char32_t unicode) override;
-        bool OnKey(sf::Keyboard::Scancode key, bool control) override;
+        bool OnKey(sf::Keyboard::Scancode key, bool control, bool shift) override;
         CursorKind CursorAt(sf::Vector2f position) const override;
     };
 
@@ -559,8 +562,20 @@ namespace UI {
         CursorKind CursorAt(sf::Vector2f position) const override;
     };
 
+    // one line, or a wrapping editor after Multiline()
     class TextField final : public Widget {
     private:
+        // byte offsets of one shown line, the text is UTF-8
+        struct Line {
+            std::size_t Start, End;
+            bool Soft; // wrapped, not ended by a new line
+        };
+
+        struct State {
+            std::string Value;
+            std::size_t Cursor, Anchor;
+        };
+
         std::string m_Value;
         std::string m_Placeholder;
         std::function<void()> m_OnChange;
@@ -568,7 +583,74 @@ namespace UI {
         bool m_Focused{false};
         float m_Time{0.f};
         float m_Width{0.f};
+        float m_Height{0.f}; // above 0 = multiline
         std::size_t m_MaxLength{120};
+        bool m_ReadOnly{false}; // select and copy only
+
+        // the selection runs between the two
+        std::size_t m_Cursor{0};
+        std::size_t m_Anchor{0};
+        float m_PreferredX{-1.f}; // column kept while moving up and down
+
+        sf::Vector2f m_Scroll;
+        bool m_Follow{true}; // bring the cursor back into view
+
+        bool m_Dragging{false};
+        int m_Clicks{0}; // 1 characters, 2 words, 3 lines
+        std::pair<std::size_t, std::size_t> m_DragFrom;
+        sf::Clock m_ClickClock;
+        sf::Vector2f m_ClickPosition;
+
+        std::vector<State> m_Undo, m_Redo;
+        bool m_Typing{false}; // typed letters undo together
+
+        mutable std::vector<Line> m_Lines;
+        mutable float m_LayoutWidth{-1.f};
+        mutable unsigned int m_LayoutSize{0};
+        mutable bool m_Stale{true};
+
+        [[nodiscard]]
+        inline bool multiline() const noexcept {
+            return m_Height > 0.f;
+        }
+
+        [[nodiscard]]
+        sf::FloatRect inner() const;
+        [[nodiscard]]
+        float lineHeight() const;
+        [[nodiscard]]
+        float advance(std::size_t at, char32_t& previous) const;
+        [[nodiscard]]
+        float measure(std::size_t from, std::size_t to) const;
+        void layout() const;
+        [[nodiscard]]
+        float scrollRange() const;
+        [[nodiscard]]
+        std::size_t lineOf(std::size_t offset) const;
+        [[nodiscard]]
+        std::size_t lineEnd(std::size_t line) const;
+        [[nodiscard]]
+        std::size_t offsetIn(std::size_t line, float x) const;
+        [[nodiscard]]
+        std::size_t offsetAt(sf::Vector2f position) const;
+        [[nodiscard]]
+        std::size_t wordLeft(std::size_t offset) const;
+        [[nodiscard]]
+        std::size_t wordRight(std::size_t offset) const;
+        // the character, word or line around an offset
+        [[nodiscard]]
+        std::pair<std::size_t, std::size_t> unitAt(std::size_t offset) const;
+        [[nodiscard]]
+        std::string selection() const;
+
+        void moveTo(std::size_t offset, bool select);
+        void moveLines(int count, bool select);
+        void extendTo(std::size_t offset);
+        // swaps a range for new text, every edit goes through here
+        void replace(std::size_t from, std::size_t to, const std::string& text, bool typing = false);
+        void insert(const std::string& text, bool typing = false);
+        void restore(std::vector<State>& from, std::vector<State>& to);
+        void follow();
 
     public:
         TextField(const Context& context, std::string placeholder, std::function<void()> onChange = {}) :
@@ -578,13 +660,10 @@ namespace UI {
         inline const std::string& Value() const noexcept {
             return m_Value;
         }
-        void Paste();
         void Focus() noexcept {
             m_Focused = true;
         }
-        void SetValue(std::string value) {
-            m_Value = std::move(value);
-        }
+        void SetValue(std::string value);
         void SetOnChange(std::function<void()> onChange) {
             m_OnChange = std::move(onChange);
         }
@@ -598,20 +677,33 @@ namespace UI {
         TextField& MaxLength(std::size_t length) noexcept {
             m_MaxLength = length; return *this;
         }
+        // shows this text, which can be selected and copied but not changed
+        TextField& ReadOnly(std::string value) {
+            SetValue(std::move(value));
+            m_Cursor = m_Anchor = 0; // starts at the top
+            m_ReadOnly = true;
+            return *this;
+        }
+        // Enter makes a new line, Ctrl+Enter submits
+        TextField& Multiline(float designHeight) noexcept {
+            m_Height = designHeight; return *this;
+        }
 
         float PreferredWidth() const override {
             return m_Ctx.Px(m_Width);
         }
         float PreferredHeight(float) const override {
-            return m_Ctx.Px(44.f);
+            return m_Ctx.Px(multiline() ? m_Height : 44.f);
         }
-        void Update(float deltaTime, sf::Vector2f mouse) override {
-            m_Time += deltaTime;
-        }
+        void Update(float deltaTime, sf::Vector2f mouse) override;
         void Render(const Painter& painter) const override;
         bool OnPressed(sf::Vector2f position) override;
+        void OnReleased(sf::Vector2f) override {
+            m_Dragging = false;
+        }
+        bool OnScroll(sf::Vector2f position, float delta) override;
         void OnText(char32_t unicode) override;
-        bool OnKey(sf::Keyboard::Scancode key, bool control) override;
+        bool OnKey(sf::Keyboard::Scancode key, bool control, bool shift) override;
         CursorKind CursorAt(sf::Vector2f position) const override;
     };
 
@@ -691,7 +783,7 @@ namespace UI {
         void OnReleased(sf::Vector2f position) override;
         bool OnScroll(sf::Vector2f position, float delta) override;
         void OnText(char32_t unicode) override;
-        bool OnKey(sf::Keyboard::Scancode key, bool control) override;
+        bool OnKey(sf::Keyboard::Scancode key, bool control, bool shift) override;
         CursorKind CursorAt(sf::Vector2f position) const override;
     };
 
@@ -705,41 +797,6 @@ namespace UI {
         float PreferredHeight(float) const override {
             return m_Ctx.Px(4.f);
         }
-        void Render(const Painter& painter) const override;
-    };
-
-    class TextBlock final : public Widget {
-    private:
-        std::string m_Text;
-        float m_Size;
-        std::string m_Placeholder;
-        float m_MinHeight{0.f};
-
-        mutable float m_WrapWidth{-1.f};
-        mutable std::vector<std::string> m_Lines;
-
-        void wrap(float width) const;
-
-    public:
-        TextBlock(const Context& context, std::string text, float size = 13.f) :
-            Widget(context), m_Text(std::move(text)), m_Size(size) {}
-
-        void SetText(std::string text) {
-            m_Text = std::move(text);
-            m_WrapWidth = -1.f;
-        }
-
-        // dim text shown while there is nothing else
-        TextBlock& Placeholder(std::string text) {
-            m_Placeholder = std::move(text); return *this;
-        }
-
-        // keeps a box its full size even with little text in it
-        TextBlock& MinHeight(float designUnits) noexcept {
-            m_MinHeight = designUnits; return *this;
-        }
-
-        float PreferredHeight(float width) const override;
         void Render(const Painter& painter) const override;
     };
 
@@ -818,8 +875,8 @@ namespace UI {
         void OnText(char32_t unicode) override {
             m_Control->OnText(unicode);
         }
-        bool OnKey(sf::Keyboard::Scancode key, bool control) override {
-            return m_Control->OnKey(key, control);
+        bool OnKey(sf::Keyboard::Scancode key, bool control, bool shift) override {
+            return m_Control->OnKey(key, control, shift);
         }
         CursorKind CursorAt(sf::Vector2f position) const override {
             return m_Control->CursorAt(position);
@@ -921,7 +978,7 @@ namespace UI {
         void OnReleased(sf::Vector2f position) override;
         bool OnScroll(sf::Vector2f position, float delta) override;
         void OnText(char32_t unicode) override;
-        bool OnKey(sf::Keyboard::Scancode key, bool control) override;
+        bool OnKey(sf::Keyboard::Scancode key, bool control, bool shift) override;
         CursorKind CursorAt(sf::Vector2f position) const override;
     };
 
@@ -949,7 +1006,7 @@ namespace UI {
         void OnReleased(sf::Vector2f position);
         void OnScroll(sf::Vector2f position, float delta);
         void OnText(char32_t unicode);
-        void OnKey(sf::Keyboard::Scancode key, bool control);
+        void OnKey(sf::Keyboard::Scancode key, bool control, bool shift);
 
         [[nodiscard]]
         CursorKind CursorAt(sf::Vector2f position) const;

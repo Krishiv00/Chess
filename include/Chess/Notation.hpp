@@ -3,6 +3,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "Chess/Board.hpp"
@@ -39,6 +40,11 @@ namespace Chess::Notation {
         std::string White{"White"};
         std::string Black{"Black"};
         std::string Result{"*"};
+        std::string Site{"?"};
+        std::string Round{"-"};
+
+        // any further tags, written after the seven standard ones
+        std::vector<std::pair<std::string, std::string>> Tags;
 
         std::string StartFen{DefaultFEN};
 

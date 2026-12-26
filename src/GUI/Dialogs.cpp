@@ -52,6 +52,24 @@ static std::string Plain(int value) {
     return std::to_string(value);
 }
 
+void Application::addProfilePicker(UI::Column& column, const std::string& title) {
+    using namespace UI;
+
+    std::vector<Choice> profiles;
+    for (const char* name : ProfileNames) profiles.push_back({name, "", std::nullopt});
+
+    column.Add<Label>(title, 11.5f, Tone::Dim, true);
+    column.Add<ChoiceBar>(
+        std::move(profiles),
+        [this]() { return static_cast<int>(m_Settings.ActiveProfile); },
+        [this](int index) {
+            m_Settings.ActiveProfile = static_cast<std::size_t>(index);
+            m_Engine.StopPonder();
+            scheduleEngineConfig();
+        }
+    );
+}
+
 void Application::openMenu(std::size_t tab) {
     using namespace UI;
 
@@ -73,21 +91,7 @@ void Application::openMenu(std::size_t tab) {
     {
         auto page = std::make_unique<Column>(m_Ctx);
 
-        std::vector<Choice> profiles;
-        for (const char* name : ProfileNames) profiles.push_back({name, "", std::nullopt});
-
-        Column& picker = page->Add<Column>(8.f);
-
-        picker.Add<Label>("PROFILE", 11.5f, Tone::Dim, true);
-        picker.Add<ChoiceBar>(
-            std::move(profiles),
-            [this]() { return static_cast<int>(m_Settings.ActiveProfile); },
-            [this](int index) {
-                m_Settings.ActiveProfile = static_cast<std::size_t>(index);
-                m_Engine.StopPonder();
-                scheduleEngineConfig();
-            }
-        );
+        addProfilePicker(page->Add<Column>(8.f), "PROFILE");
 
         page->Add<Spacer>(8.f);
 
@@ -323,9 +327,7 @@ void Application::openNewGame(std::optional<NewGameTab> tab) {
             // the host's position and options apply, so only the code is asked for
             page->Add<Label>("GAME CODE", 11.5f, Tone::Dim, true);
 
-            Row& codeRow = page->Add<Row>(8.f);
-            TextField& field = codeRow.Add<TextField>("Enter the code, like K7Q-M2X");
-            codeRow.Add<Button>("Paste", ButtonKind::Standard, std::nullopt, [&field]() { field.Paste(); }).Width(90.f);
+            TextField& field = page->Add<TextField>("Enter the code, like K7Q-M2X");
 
             if (!m_JoinCode.empty()) field.SetValue(Net::FormatCode(m_JoinCode));
             code = &field;
@@ -334,9 +336,7 @@ void Application::openNewGame(std::optional<NewGameTab> tab) {
         } else {
             page->Add<Label>("STARTING POSITION", 11.5f, Tone::Dim, true);
 
-            Row& position = page->Add<Row>(8.f);
-            TextField& fen = position.Add<TextField>("Standard position, or paste a FEN");
-            position.Add<Button>("Paste", ButtonKind::Standard, std::nullopt, [&fen]() { fen.Paste(); }).Width(90.f);
+            TextField& fen = page->Add<TextField>("Standard position, or paste a FEN");
 
             fields->push_back(&fen);
             fen.SetOnChange([this, &fen, fields]() {
@@ -347,19 +347,7 @@ void Application::openNewGame(std::optional<NewGameTab> tab) {
 
         if (kind == NewGameTab::Engine) {
             // the same settings as in the menu
-            std::vector<Choice> profiles;
-            for (const char* name : ProfileNames) profiles.push_back({name, "", std::nullopt});
-
-            page->Add<Label>("ENGINE PROFILE", 11.5f, Tone::Dim, true);
-            page->Add<ChoiceBar>(
-                std::move(profiles),
-                [this]() { return static_cast<int>(m_Settings.ActiveProfile); },
-                [this](int index) {
-                    m_Settings.ActiveProfile = static_cast<std::size_t>(index);
-                    m_Engine.StopPonder();
-                    scheduleEngineConfig();
-                }
-            );
+            addProfilePicker(*page, "ENGINE PROFILE");
 
             page->Add<Label>("PLAY AS", 11.5f, Tone::Dim, true);
             page->Add<SidePicker>(m_EngineSide);
@@ -404,7 +392,7 @@ void Application::openNewGame(std::optional<NewGameTab> tab) {
             closeDialog();
 
             if (kind == NewGameTab::Host) {
-                startHosting(m_NewGameFen, playsBlack(m_HostSide), m_NewGameEval, m_NewGameAssist);
+                startHosting(m_NewGameFen, playsBlack(m_HostSide), m_HostSide == 1, m_NewGameEval, m_NewGameAssist);
                 return;
             }
 
@@ -412,6 +400,7 @@ void Application::openNewGame(std::optional<NewGameTab> tab) {
             if (m_ConfigDirty) applyEngineConfig();
 
             const bool engine = kind == NewGameTab::Engine;
+            if (engine) m_EngineRandomSide = m_EngineSide == 1;
             (void)startNewGame(engine ? GameMode::Engine : GameMode::Local, engine && playsBlack(m_EngineSide), m_NewGameFen);
         });
 
@@ -450,60 +439,45 @@ void Application::openNewGame(std::optional<NewGameTab> tab) {
 void Application::openImport() {
     using namespace UI;
 
-    constexpr float BoxHeight = 220.f;
-
     auto content = std::make_unique<Column>(m_Ctx, 12.f);
 
     content->Add<Header>("Import PGN", [this]() { closeDialog(); });
 
-    // what was pasted, shared by both buttons
-    const auto pgn = std::make_shared<std::string>();
-
-    // laid out like the Share dialog, with Paste where Copy is
-    Row& heading = content->Add<Row>(8.f);
-    heading.Add<Label>("PGN", 11.5f, Tone::Dim, true).Middle();
-    Button& paste = heading.Add<Button>("Paste", ButtonKind::Small);
-
-    auto text = std::make_unique<TextBlock>(m_Ctx, "", 13.f);
-    TextBlock& preview = *text;
-    preview.Placeholder("Copy a game's PGN, then paste it here.").MinHeight(BoxHeight);
-
-    Column& box = content->Add<Column>(0.f, 12.f, 12.f);
-    box.Background(m_Ctx.Pal.Inset, std::nullopt, 8.f);
-    box.Add<ScrollView>(std::move(text), BoxHeight);
+    TextField& pgn = content->Add<TextField>("Type or paste a game's PGN, like 1. e4 e5 2. Nf3");
+    pgn.Multiline(244.f).MaxLength(Limits::PgnMax);
+    pgn.Focus();
 
     // the error sits beside the button, so showing one moves nothing
     Row& footer = content->Add<Row>(12.f);
     Label& error = footer.Add<Label>("", 12.5f, Tone::Danger);
     error.Middle();
     Button& import = footer.Add<Button>("Import", ButtonKind::Primary);
-import.Width(120.f);
-import.SetEnabled(false);
+    import.Width(120.f);
+    import.SetEnabled(false);
 
-    paste.SetOnClick([pgn, &preview, &error, &import]() {
-        *pgn = sf::Clipboard::getString().toAnsiString();
-        std::erase(*pgn, '\r');
-
-        preview.SetText(*pgn);
+    pgn.SetOnChange([&pgn, &error, &import]() {
         error.SetText("");
-    import.SetEnabled(!pgn->empty());
-        });
-
-import.SetOnClick([this, pgn, &error]() {
-    std::string problem;
-    const auto parsed = Chess::Notation::ParsePgn(*pgn, problem);
-
-    if (!parsed) {
-        m_Sfx.Play(Sfx::Illegal);
-        error.SetText(problem);
-        return;
-    }
-
-    closeDialog();
-    loadPgn(*parsed);
+        import.SetEnabled(pgn.Value().find_first_not_of(" \n") != std::string::npos);
     });
 
-        showDialog(std::make_unique<Dialog>(m_Ctx, std::move(content), 520.f));
+    const auto submit = [this, &pgn, &error]() {
+        std::string problem;
+        const auto parsed = Chess::Notation::ParsePgn(pgn.Value(), problem);
+
+        if (!parsed) {
+            m_Sfx.Play(Sfx::Illegal);
+            error.SetText(problem);
+            return;
+        }
+
+        closeDialog();
+        loadPgn(*parsed);
+    };
+
+    import.SetOnClick(submit);
+    pgn.SetOnSubmit(submit);
+
+    showDialog(std::make_unique<Dialog>(m_Ctx, std::move(content), 520.f));
 }
 
 void Application::openOnlineWait() {
@@ -549,22 +523,20 @@ void Application::openShare() {
 
     content->Add<Header>("Share", [this]() { closeDialog(); });
 
-    // titled box with a copy button
+    // titled, selectable box with a copy button
     const auto addSection = [&](const std::string& title, std::string text, float height) {
         Row& heading = content->Add<Row>(8.f);
         heading.Add<Label>(title, 11.5f, Tone::Dim, true).Middle();
         heading.Add<Button>("Copy", ButtonKind::Small, std::nullopt, [this, text]() {
-            sf::Clipboard::setString(text);
+            CopyText(text);
             m_Sfx.Play(Sfx::Notify);
         });
 
-        Column& box = content->Add<Column>(0.f, 12.f, 12.f);
-        box.Background(m_Ctx.Pal.Inset, std::nullopt, 8.f);
-        box.Add<ScrollView>(std::make_unique<TextBlock>(m_Ctx, std::move(text), 13.f), height);
+        content->Add<TextField>("").Multiline(height).ReadOnly(std::move(text));
         };
 
-    addSection("FEN", Chess::Notation::ToFen(m_Game.ViewBoard()), 40.f);
-    addSection("PGN", buildPgn(), 220.f);
+    addSection("FEN", Chess::Notation::ToFen(m_Game.ViewBoard()), 64.f);
+    addSection("PGN", buildPgn(), 244.f);
 
     showDialog(std::make_unique<Dialog>(m_Ctx, std::move(content), 520.f));
 }

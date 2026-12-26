@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <ctime>
 #include <filesystem>
 #include <functional>
 #include <memory>
@@ -80,6 +81,8 @@ private:
     // game flow
     bool startNewGame(GameMode mode, bool playAsBlack, const std::string& fen, bool playSound = true);
     void applyMove(Chess::Move move, bool animate);
+    // before my own move: from anywhere but the end of the current line it starts a side line
+    void branchIfNeeded();
     void afterPositionChanged();
     void startSearch(bool suggestion);
     [[nodiscard]]
@@ -104,12 +107,11 @@ private:
     }
     void openImport();
     void loadPgn(const Chess::Notation::ParsedPgn& pgn);
-    // in an imported game, a move from the shown position starts a side line there
-    void branchHere();
 
     // looking back at old moves
     void browseTo(std::size_t ply);
     void snapToLive();
+    void dropSearch();
 
     // take backs
     [[nodiscard]]
@@ -144,10 +146,11 @@ private:
     [[nodiscard]]
     bool evalBarVisible() const noexcept;
 
-    void startHosting(const std::string& fen, bool playAsBlack, bool evalBar, bool assist);
+    void startHosting(const std::string& fen, bool playAsBlack, bool randomSide, bool evalBar, bool assist);
     void startJoining(const std::string& code);
     bool beginOnlineGame(bool playAsBlack, const std::string& fen);
-    void leaveInspection();
+    // back to the live position, or to where the side line started
+    void leaveInspection(bool toBranch = false);
     void offerRematch();
     void answerRematch(bool accept);
     void restartOnline();
@@ -175,6 +178,7 @@ private:
     void showDialog(std::unique_ptr<UI::Dialog> dialog);
     void closeDialog();
     void openMenu(std::size_t tab = 0);
+    void addProfilePicker(UI::Column& column, const std::string& title);
     void openNewGame(std::optional<NewGameTab> tab = std::nullopt);
     void openConfirm(std::string title, std::string text, std::string confirmLabel, std::function<void()> onConfirm, std::function<void()> onCancel = {});
     void openOnlineWait();
@@ -271,12 +275,15 @@ private:
     float m_OfferTotal{1.f};
 
     std::string m_StartFen;
+    std::time_t m_StartedAt{0};
     bool m_FirstRun{false};
 
     // new game dialog state, lives as long as the app
     // 0 white, 1 random, 2 black
     int m_EngineSide{0};
     int m_HostSide{1};
+    // the running engine game drew its colour at random, so rematches swap it
+    bool m_EngineRandomSide{false};
     std::string m_NewGameFen;
     bool m_NewGameEval{true};
     bool m_NewGameAssist{false};
@@ -285,6 +292,7 @@ private:
     Net::Session m_Net;
     bool m_NetHost{false};
     bool m_NetHostBlack{false};
+    bool m_NetRandomSide{false};
     bool m_NetBegun{false}; // the online game has started
     // host's choices, sent with Start
     bool m_NetEval{true};
@@ -321,9 +329,7 @@ public:
     [[nodiscard]]
     UI::CursorKind CursorAt(sf::Vector2i position) const;
 
-    [[nodiscard]]
-    bool HandleKeyPressed(sf::Keyboard::Scancode key, bool control);
-
+    void HandleKeyPressed(sf::Keyboard::Scancode key, bool control, bool shift);
     void HandleTextEntered(char32_t unicode);
     void HandleMouseButtonPressed(sf::Mouse::Button button, sf::Vector2i position);
     void HandleMouseButtonReleased(sf::Mouse::Button button, sf::Vector2i position);

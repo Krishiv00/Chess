@@ -543,6 +543,7 @@ bool Application::LoadResources(const std::filesystem::path& root) {
     applySound();
 
     m_BoardView.OnMove = [this](Chess::Move move, bool animate) {
+        branchIfNeeded();
         applyMove(move, animate);
 
         // moves made while inspecting are throwaway
@@ -664,15 +665,16 @@ Chess::PieceColor Application::humanSide() const noexcept {
 bool Application::humanCanMove() const noexcept {
     if (m_Engine.Thinking() || m_Dialog) return false;
 
-    // any shown position of an imported game can be played from, unless it is final
-    if (review()) return !m_Game.Over() || m_Game.Viewing();
+    // nothing follows the position a game ended on
+    if (m_Game.ViewResult() != GameResult::None) return false;
 
-    if (m_Game.Over() || m_Game.Viewing()) return false;
+    // side lines, earlier moves and imported games are free to play on, for both sides
+    if (m_Game.Inspecting() || m_Game.Viewing() || review()) return true;
 
     // the board is held while waiting for a take back answer
-    if (online()) return m_Game.Inspecting() || (m_Net.Connected() && m_Takeback != Takeback::Sent && m_Game.SideToMove() == m_PlayerColor);
+    if (online()) return m_Net.Connected() && m_Takeback != Takeback::Sent && m_Game.SideToMove() == m_PlayerColor;
 
-    return m_Game.Inspecting() || m_Mode != GameMode::Engine || m_Game.SideToMove() == m_PlayerColor;
+    return m_Mode != GameMode::Engine || m_Game.SideToMove() == m_PlayerColor;
 }
 
 bool Application::canRematch() const noexcept {
@@ -715,6 +717,7 @@ bool Application::startNewGame(GameMode mode, bool playAsBlack, const std::strin
     m_UndoTo = 0;
 
     m_StartFen = position;
+    m_StartedAt = std::time(nullptr);
     m_Rematch = Rematch::None;
     m_Mode = mode;
     m_Home = false;
@@ -734,9 +737,7 @@ bool Application::startNewGame(GameMode mode, bool playAsBlack, const std::strin
 }
 
 void Application::applyMove(Chess::Move move, bool animate) {
-    // back to the live board before it changes
-    // every played move comes through here
-    branchHere();
+    // back to the live board before it changes, the other side may move while I look back
     snapToLive();
     m_Home = false;
 
@@ -776,8 +777,7 @@ void Application::browseTo(std::size_t ply) {
 
     if (ply == from) return;
 
-    // a search belongs to the position being left
-    if (review()) m_Engine.Reset();
+    dropSearch();
 
     const Chess::Board before = m_Game.ViewBoard();
 
@@ -813,25 +813,20 @@ void Application::loadPgn(const Chess::Notation::ParsedPgn& pgn) {
     m_BoardView.NewGame();
 }
 
-void Application::branchHere() {
-    if (!review() || (m_Game.Inspecting() && !m_Game.Viewing())) return;
+void Application::branchIfNeeded() {
+    // an imported game is a record, even its end is only continued on the side
+    const bool record = review() && !m_Game.Inspecting();
 
-    const std::size_t ply = m_Game.ViewPly();
+    if (!m_Game.Viewing() && !record) return;
 
-    if (!m_Game.Inspecting()) {
-        m_Game.BeginInspection();
-    } else if (ply >= m_Game.MinPly()) {
-        m_Game.Undo(m_Game.History().size() - ply);
-    } else {
-        // back before the old side line, start over from here
-        m_Game.EndInspection();
-        m_Game.View(ply);
-        m_Game.BeginInspection();
-    }
+    m_Engine.Reset();
+    m_Game.Branch();
 }
 
 void Application::snapToLive() {
     if (!m_Game.Viewing()) return;
+
+    dropSearch();
 
     const Chess::Board before = m_Game.ViewBoard();
 
@@ -839,6 +834,13 @@ void Application::snapToLive() {
     // drops a held piece and anything else that belonged to the old position
     m_BoardView.NewGame();
     m_BoardView.AnimateJump(before);
+}
+
+void Application::dropSearch() {
+    // a search belongs to the position it was asked on, only the engine's reply in its game outlives that
+    const bool replying = m_Mode == GameMode::Engine && !m_Game.Inspecting() && m_Game.SideToMove() == engineColor();
+
+    if (!replying) m_Engine.Cancel();
 }
 
 std::size_t Application::undoPlies(Chess::PieceColor requester) const noexcept {
@@ -957,9 +959,13 @@ void Application::startPonderWhenFree() {
 }
 
 void Application::startSearch(bool suggestion) {
-    if ((m_Game.Over() && !m_Game.Viewing()) || m_Engine.Thinking() || !engineAssist()) return;
+    // hints are about the shown position, moves are played on the live one
+    const Chess::Game& game = suggestion ? m_Game.ViewPosition() : m_Game.Position();
+    const bool ended = suggestion ? m_Game.ViewResult() != GameResult::None : m_Game.Over();
 
-    const Chess::PieceColor side = m_Game.SideToMove();
+    if (ended || m_Engine.Thinking() || !engineAssist()) return;
+
+    const Chess::PieceColor side = game.GetBoard().GetSideToMove();
     const bool ownMove = !suggestion && m_Mode == GameMode::Engine && side == engineColor();
 
     // the engine gets the CPU to itself, its own scores feed the bar meanwhile
@@ -968,7 +974,7 @@ void Application::startSearch(bool suggestion) {
 
     m_Engine.Engine().SetEngineColor(side);
 
-    m_Engine.Search(suggestion ? m_Game.ViewPosition() : m_Game.Position(), searchLimit(), suggestion, ownMove);
+    m_Engine.Search(game, searchLimit(), suggestion, ownMove);
 }
 
 SearchLimit Application::searchLimit() const {
@@ -986,14 +992,16 @@ SearchLimit Application::searchLimit() const {
 void Application::restartEngineGame() {
     if (m_Mode != GameMode::Engine || !m_Game.Over()) return;
 
-    (void)startNewGame(GameMode::Engine, m_PlayerColor == Chess::PieceColor::White, m_StartFen);
+    const bool black = m_PlayerColor == Chess::PieceColor::Black;
+
+    (void)startNewGame(GameMode::Engine, m_EngineRandomSide ? !black : black, m_StartFen);
 }
 
 void Application::playBestMove() {
     if (m_Engine.Thinking()) m_Engine.Skip();
     else {
-        branchHere();
-        if (!m_Game.Viewing()) startSearch(false);
+        branchIfNeeded();
+        startSearch(false);
     }
 }
 
@@ -1003,11 +1011,11 @@ void Application::toggleInspection() {
     m_Engine.Reset();
 
     if (m_Game.Inspecting()) {
-        leaveInspection();
+        leaveInspection(true);
 
         afterPositionChanged();
-    } else if (!m_Game.Over() || m_Game.Viewing()) {
-        m_Game.BeginInspection();
+    } else if (m_Game.ViewResult() == GameResult::None) {
+        m_Game.Branch();
         m_BoardView.NewGame();
     }
 }
@@ -1148,6 +1156,40 @@ void Application::syncEvaluation() {
 std::string Application::buildPgn() const {
     Chess::Notation::PgnGame game;
 
+    game.StartFen = m_StartFen;
+    game.FirstSide = m_Game.FirstSide();
+    game.FirstMoveNumber = m_Game.FirstMoveNumber();
+
+    // only up to the position on screen
+    for (std::size_t ply = 0; ply < m_Game.ViewPly(); ++ply) game.Moves.push_back(m_Game.History()[ply].San);
+
+    const std::string opening(m_Game.ViewOpening());
+
+    if (review()) {
+        game.Event = m_Imported.Event;
+        game.Site = m_Imported.Site;
+        game.Round = m_Imported.Round;
+        game.Date = m_Imported.Date;
+        game.White = m_Imported.White;
+        game.Black = m_Imported.Black;
+        game.Result = m_Game.Inspecting() || m_Game.Viewing() ? "*" : m_Imported.Result;
+
+        // whatever the source wrote stays, ratings and ECO codes included
+        bool named = false;
+
+        for (const auto& [key, value] : m_Imported.Tags) {
+            // how it ended only holds for the whole game
+            if (key == "Termination" && game.Result == "*") continue;
+
+            named = named || key == "Opening";
+            game.Tags.emplace_back(key, value);
+        }
+
+        if (!named && !opening.empty()) game.Tags.emplace_back("Opening", opening);
+
+        return Chess::Notation::ToPgn(game);
+    }
+
     if (m_Mode != GameMode::Local) {
         const std::string mine = m_Settings.PlayerName.empty() ? "Player" : m_Settings.PlayerName;
         const std::string theirs = online() ? (m_Net.PeerName().empty() ? "Opponent" : m_Net.PeerName()) : std::string(Chess::EngineName);
@@ -1156,28 +1198,27 @@ std::string Application::buildPgn() const {
         (m_PlayerColor == Chess::PieceColor::White ? game.Black : game.White) = theirs;
     }
 
-    char date[16] = "????.??.??";
-    const std::time_t now = std::time(nullptr);
-
-    if (const std::tm* local = std::localtime(&now)) (void)std::strftime(date, sizeof(date), "%Y.%m.%d", local);
-
-    game.Date = date;
     // an earlier position on screen has no result yet
-    game.Result = Chess::Notation::PgnResult(!m_Game.Viewing() && m_Game.Over(), m_Game.Winner());
-    game.StartFen = m_StartFen;
-    game.FirstSide = m_Game.FirstSide();
-    game.FirstMoveNumber = m_Game.FirstMoveNumber();
+    const bool finished = !m_Game.Viewing() && m_Game.Over();
+    game.Result = Chess::Notation::PgnResult(finished, m_Game.Winner());
 
-    // only up to the position on screen
-    for (std::size_t ply = 0; ply < m_Game.ViewPly(); ++ply) game.Moves.push_back(m_Game.History()[ply].San);
+    const auto stamp = [](const std::tm* time, const char* format) {
+        char text[16];
+        return time && std::strftime(text, sizeof(text), format, time) ? std::string(text) : std::string();
+        };
 
-    if (review()) {
-        game.Event = m_Imported.Event;
-        game.Date = m_Imported.Date;
-        game.White = m_Imported.White;
-        game.Black = m_Imported.Black;
-        game.Result = m_Game.Inspecting() || m_Game.Viewing() ? "*" : m_Imported.Result;
-    }
+    // localtime and gmtime share one buffer, so each is formatted before the next call
+    const std::string date = stamp(std::localtime(&m_StartedAt), "%Y.%m.%d");
+    if (!date.empty()) game.Date = date;
+
+    const std::tm* utc = std::gmtime(&m_StartedAt);
+    game.Tags.emplace_back("UTCDate", stamp(utc, "%Y.%m.%d"));
+    game.Tags.emplace_back("UTCTime", stamp(utc, "%H:%M:%S"));
+    game.Tags.emplace_back("Variant", m_StartFen == Chess::DefaultFEN ? "Standard" : "From Position");
+    game.Tags.emplace_back("TimeControl", "-"); // no clocks
+
+    if (!opening.empty()) game.Tags.emplace_back("Opening", opening);
+    if (finished) game.Tags.emplace_back("Termination", m_Game.Result() == GameResult::Abandoned ? "abandoned" : "normal");
 
     return Chess::Notation::ToPgn(game);
 }
@@ -1193,12 +1234,13 @@ Net::Session::Config Application::netConfig() const {
     return {m_Settings.PlayerName.empty() ? "Player" : m_Settings.PlayerName, Tables::Network::RelayUrl};
 }
 
-void Application::startHosting(const std::string& fen, bool playAsBlack, bool evalBar, bool assist) {
+void Application::startHosting(const std::string& fen, bool playAsBlack, bool randomSide, bool evalBar, bool assist) {
     const std::optional<Chess::Placement> placement = Chess::Notation::ParseFen(fen.empty() ? std::string(Chess::DefaultFEN) : fen);
 
     m_NetHost = true;
-    // the host picks, rematches swap it
+    // the host picks, rematches swap it only if it was drawn at random
     m_NetHostBlack = playAsBlack;
+    m_NetRandomSide = randomSide;
     m_NetEval = evalBar;
     m_NetAssist = assist;
     m_NetBegun = false;
@@ -1243,7 +1285,7 @@ bool Application::beginOnlineGame(bool playAsBlack, const std::string& fen) {
     return true;
 }
 
-void Application::leaveInspection() {
+void Application::leaveInspection(bool toBranch) {
     if (!m_Game.Inspecting()) return;
 
     m_Engine.Reset();
@@ -1252,8 +1294,7 @@ void Application::leaveInspection() {
     const std::size_t branch = m_Game.MinPly();
 
     m_Game.EndInspection();
-    // an imported game comes back where it was left
-    if (review()) m_Game.View(branch);
+    if (toBranch) m_Game.View(branch);
     m_BoardView.NewGame();
     m_BoardView.AnimateJump(before);
 }
@@ -1280,10 +1321,10 @@ void Application::answerRematch(bool accept) {
 }
 
 void Application::restartOnline() {
-    // only the host starts it, colors swap
+    // only the host starts it
     if (!m_NetHost) return;
 
-    m_NetHostBlack = !m_NetHostBlack;
+    if (m_NetRandomSide) m_NetHostBlack = !m_NetHostBlack;
 
     if (beginOnlineGame(m_NetHostBlack, m_NetFen)) m_Net.Send(Net::EventType::Start, m_NetFen, !m_NetHostBlack, m_NetEval, m_NetAssist);
 }
@@ -1316,7 +1357,8 @@ void Application::handleNetEvent(const Net::Event& event) {
     if (m_NetBegun && online() && (event.Type == Net::EventType::Move || event.Type == Net::EventType::Resign ||
         event.Type == Net::EventType::DrawOffer || event.Type == Net::EventType::DrawAccept ||
         event.Type == Net::EventType::Resumed || event.Type == Net::EventType::Sync ||
-        event.Type == Net::EventType::UndoRequest || event.Type == Net::EventType::UndoAccept)) {
+        event.Type == Net::EventType::UndoRequest || event.Type == Net::EventType::UndoAccept ||
+        event.Type == Net::EventType::RematchOffer || event.Type == Net::EventType::Start)) {
         leaveInspection();
     }
 
@@ -1567,7 +1609,7 @@ void Application::buildPanel() {
 
     // start screen
     m_Panel->AddFlex<Spacer>().ShowIf(atHome);
-    // greeting, the text follows the time of day and the player's name, see syncPanel
+    // greeting, the text follows the time of day and the player's name, see syncGreeting
     Column& welcome = m_Panel->Add<Column>(4.f);
     welcome.ShowIf(atHome);
     m_GreetingText = &welcome.Add<Label>("", 20.f, Tone::Normal, true);
@@ -1716,6 +1758,8 @@ void Application::syncGreeting() {
 }
 
 void Application::syncPanel() {
+    if (m_Home) syncGreeting();
+
     const UI::Palette& pal = m_Ctx.Pal;
 
     const bool thinking = m_Engine.Thinking();
@@ -1726,10 +1770,9 @@ void Application::syncPanel() {
     const bool assist = engineAssist();
     // the shown position is where the game ended
     const bool finished = over && !viewing;
-    const bool canPlayHere = review() ? !finished : (!over && !viewing);
-    if (m_Home) syncGreeting();
-
-    const bool bestMoveReady = !net || (m_Net.Connected() && !inspecting && m_Game.SideToMove() == m_PlayerColor);
+    const bool canPlayHere = !finished;
+    // away from the live game the best move stays on this side of the network
+    const bool bestMoveReady = !net || inspecting || viewing || (m_Net.Connected() && m_Game.SideToMove() == m_PlayerColor);
 
     m_HintButton->SetEnabled(canPlayHere && !thinking && assist);
 
@@ -1890,13 +1933,12 @@ void Application::Update(float deltaTime, sf::Vector2i mousePosition) {
             recordReading(*reading);
         }
 
-        if (result->Move && !m_Game.Over()) {
-            if (result->Suggestion) {
-                if (!review()) snapToLive();
-                m_BoardView.AddMarker(result->Move.StartingSquare);
-            } else if (!online()) {
+        if (result->Move && result->Suggestion) {
+            m_BoardView.AddMarker(result->Move.StartingSquare);
+        } else if (result->Move && !m_Game.Over()) {
+            if (!online() || m_Game.Inspecting()) {
                 applyMove(result->Move, true);
-            } else if (!m_Game.Inspecting() && m_Net.Connected() && m_Takeback != Takeback::Sent && m_Game.SideToMove() == m_PlayerColor) {
+            } else if (m_Net.Connected() && m_Takeback != Takeback::Sent && m_Game.SideToMove() == m_PlayerColor) {
                 // online: my best move has to reach the opponent too
                 applyMove(result->Move, true);
                 m_Net.Send(Net::EventType::Move, Chess::Notation::ToUci(result->Move));
@@ -1978,22 +2020,19 @@ void Application::Render(sf::RenderTarget& target, sf::Vector2i mousePosition) c
 
 #pragma region Input
 
-bool Application::HandleKeyPressed(sf::Keyboard::Scancode key, bool control) {
+void Application::HandleKeyPressed(sf::Keyboard::Scancode key, bool control, bool shift) {
     if (m_Dialog) {
-        m_Dialog->OnKey(key, control);
+        m_Dialog->OnKey(key, control, shift);
         reapDialogs();
-        return true;
+    } else {
+        const std::size_t ply = m_Game.ViewPly();
+
+        if (key == sf::Keyboard::Scancode::Left && ply) browseTo(ply - 1);
+        else if (key == sf::Keyboard::Scancode::Right) browseTo(ply + 1);
+        else if (key == sf::Keyboard::Scancode::Home) browseTo(0);
+        else if (key == sf::Keyboard::Scancode::End) browseTo(m_Game.History().size());
+        else if (key == sf::Keyboard::Scancode::Z && control) requestUndo();
     }
-
-    const std::size_t ply = m_Game.ViewPly();
-
-    if (key == sf::Keyboard::Scancode::Left && ply) browseTo(ply - 1);
-    else if (key == sf::Keyboard::Scancode::Right) browseTo(ply + 1);
-    else if (key == sf::Keyboard::Scancode::Home) browseTo(0);
-    else if (key == sf::Keyboard::Scancode::End) browseTo(m_Game.History().size());
-    else if (key == sf::Keyboard::Scancode::Z && control) requestUndo();
-
-    return key != sf::Keyboard::Scancode::Escape;
 }
 
 void Application::HandleTextEntered(char32_t unicode) {

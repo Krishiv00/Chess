@@ -397,29 +397,46 @@ std::string Notation::PgnResult(bool over, std::optional<PieceColor> winner) {
 }
 
 std::string Notation::ToPgn(const PgnGame& game) {
-    std::string pgn = (
-        "[Event \"" + game.Event + "\"]\n" +
-        "[Date \"" + game.Date + "\"]\n" +
-        "[White \"" + game.White + "\"]\n" +
-        "[Black \"" + game.Black + "\"]\n" +
-        "[Result \"" + game.Result + "\"]\n"
-    );
+    std::string pgn;
+
+    const auto tag = [&pgn](const std::string& key, const std::string& value) {
+        pgn += "[" + key + " \"";
+
+        for (const char c : value) {
+            if (c == '"' || c == '\\') pgn += '\\';
+            pgn += c;
+        }
+
+        pgn += "\"]\n";
+        };
+
+    // the seven standard tags come first, in this order
+    tag("Event", game.Event);
+    tag("Site", game.Site);
+    tag("Date", game.Date);
+    tag("Round", game.Round);
+    tag("White", game.White);
+    tag("Black", game.Black);
+    tag("Result", game.Result);
+
+    // the rest go in ASCII order
+    std::vector<std::pair<std::string, std::string>> extra = game.Tags;
 
     // non standard start needs SetUp + FEN
-    if (game.StartFen != DefaultFEN) pgn += "[SetUp \"1\"]\n[FEN \"" + game.StartFen + "\"]\n";
+    if (game.StartFen != DefaultFEN) {
+        extra.emplace_back("SetUp", "1");
+        extra.emplace_back("FEN", game.StartFen);
+    }
+
+    std::stable_sort(extra.begin(), extra.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+
+    for (const auto& [key, value] : extra) tag(key, value);
 
     pgn += "\n";
 
-    constexpr int WrapThreshold = 80;
-
     std::string line;
 
-    const auto emit = [&](const std::string& token) {
-        if (!line.empty() && line.size() + 1 + token.size() > WrapThreshold) {
-            pgn += line + "\n";
-            line.clear();
-        }
-
+    const auto emit = [&line](const std::string& token) {
         line += (line.empty() ? "" : " ") + token;
         };
 
@@ -564,7 +581,10 @@ std::optional<Notation::ParsedPgn> Notation::ParsePgn(std::string_view text, std
             else if (key == "White") parsed.Game.White = value;
             else if (key == "Black") parsed.Game.Black = value;
             else if (key == "Result") parsed.Game.Result = value;
+            else if (key == "Site") parsed.Game.Site = value;
+            else if (key == "Round") parsed.Game.Round = value;
             else if (key == "FEN") parsed.Game.StartFen = value;
+            else if (key != "SetUp" && key != "PlyCount" && key != "WhiteType" && key != "BlackType") parsed.Game.Tags.emplace_back(key, value);
 
             tagged = true;
             i = end;
@@ -612,7 +632,7 @@ std::optional<Notation::ParsedPgn> Notation::ParsePgn(std::string_view text, std
     }
 
     if (parsed.Moves.empty() && !tagged) {
-        error = "No PGN game found on the clipboard.";
+        error = "No PGN game found.";
         return std::nullopt;
     }
 

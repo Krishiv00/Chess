@@ -139,7 +139,8 @@ public:
         m_DrawOfferedBy.reset();
     }
 
-    void BeginInspection();
+    // makes the shown position the end of a side line, starting one if needed
+    void Branch();
     void EndInspection();
 
     [[nodiscard]]

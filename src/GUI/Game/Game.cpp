@@ -1,5 +1,7 @@
 #include "GUI/Game/Game.hpp"
 
+#include <algorithm>
+
 void Game::updateResult() {
     m_Result = GameResult::None;
     m_Winner.reset();
@@ -50,7 +52,8 @@ void Game::DoMove(Chess::Move move) {
     m_Timeline.push_back(std::move(next));
     m_History.push_back({move, std::move(san)});
 
-    m_DrawOfferedBy.reset();
+    // only a move of the game answers a draw offer
+    if (!m_Inspection) m_DrawOfferedBy.reset();
     m_View.reset();
 
     updateResult();
@@ -62,7 +65,7 @@ void Game::Undo(std::size_t plies) {
     m_History.resize(m_History.size() - plies);
     m_Timeline.resize(m_History.size() + 1u);
 
-    m_DrawOfferedBy.reset();
+    if (!m_Inspection) m_DrawOfferedBy.reset();
     m_View.reset();
 
     updateResult();
@@ -90,19 +93,16 @@ void Game::AcceptDraw() {
     m_DrawOfferedBy.reset();
 }
 
-void Game::BeginInspection() {
-    if (m_Inspection) return;
-
-    // the side line starts from the position on screen
+void Game::Branch() {
     const std::size_t ply = ViewPly();
 
     // keep the live line to come back to
-    m_Inspection = Snapshot{m_Timeline, m_History, ply, m_Result, m_Winner};
+    if (!m_Inspection) m_Inspection = Snapshot{m_Timeline, m_History, ply, m_Result, m_Winner};
+    // going back past its start moves the start, the kept line stays the same
+    else m_Inspection->BranchPly = std::min(m_Inspection->BranchPly, ply);
 
     m_History.resize(ply);
     m_Timeline.resize(ply + 1u);
-
-    m_DrawOfferedBy.reset();
     m_View.reset();
 
     updateResult();
@@ -121,6 +121,5 @@ void Game::EndInspection() {
     m_Result = snapshot.Result;
     m_Winner = snapshot.Winner;
 
-    m_DrawOfferedBy.reset();
     m_View.reset();
 }

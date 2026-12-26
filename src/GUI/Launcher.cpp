@@ -318,10 +318,7 @@ void Launcher::onEvent(const sf::Event& event) {
     }
 
     else if (const auto* key = event.getIf<sf::Event::KeyPressed>()) {
-        // esc closes the window unless it dismissed something
-        if (!m_Application.HandleKeyPressed(key->scancode, key->control)) {
-            m_Window.close();
-        }
+        m_Application.HandleKeyPressed(key->scancode, key->control, key->shift);
     }
 
     else if (const auto* text = event.getIf<sf::Event::TextEntered>()) {
