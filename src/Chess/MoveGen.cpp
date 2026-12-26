@@ -809,6 +809,15 @@ bool Board::IsUnderCheck() const {
     return IsAttacked(*this, kingSq, InvertColor(m_SideToMove));
 }
 
+bool Board::IsPinned(int idx) const {
+    const Piece piece = m_Mailbox[idx];
+    if (piece.Type == PieceType::None) return false;
+
+    const PinMasks pins = GetPinMasks(*this, piece.Color, GetOccupancyMap(piece.Color), GetOccupancyMap());
+
+    return pins.Pinned & IndexToMask(idx);
+}
+
 bool Board::HasAnyLegalMoves() const {
     UninitArray<Move, MaxLegalMoves> moves;
     unsigned int numMoves = 0u;

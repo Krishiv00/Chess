@@ -481,7 +481,7 @@ void Application::openNotation() {
         box.Add<ScrollView>(std::make_unique<TextBlock>(m_Ctx, std::move(text), 13.f), height);
         };
 
-    addSection("FEN", Chess::Notation::ToFen(m_Game.Board()), 40.f);
+    addSection("FEN", Chess::Notation::ToFen(m_Game.ViewBoard()), 40.f);
     addSection("PGN", buildPgn(), 220.f);
 
     showDialog(std::make_unique<Dialog>(m_Ctx, std::move(content), 520.f));

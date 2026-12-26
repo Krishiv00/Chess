@@ -414,17 +414,39 @@ void BoardView::updateKingAlert(float deltaTime) {
 
 #pragma region Input
 
-bool BoardView::canGrab(int idx) const {
+bool BoardView::canMove(int idx) const {
     const Chess::Piece piece = m_Game.ViewBoard().GetPieceAt(idx);
 
     return m_Interactive && piece.Type != Chess::PieceType::None && piece.Color == m_Game.SideToMove();
+}
+
+bool BoardView::canGrab(int idx) const {
+    if (!m_OwnColor) return canMove(idx);
+
+    const Chess::Piece piece = m_Game.ViewBoard().GetPieceAt(idx);
+
+    return piece.Type != Chess::PieceType::None && piece.Color == *m_OwnColor;
 }
 
 void BoardView::select(int idx) {
     if (!canGrab(idx) || idx == m_Selected) return;
 
     m_Selected = static_cast<uint8_t>(idx);
-    m_LegalMoves = m_Game.ViewBoard().GetLegalMoves(idx);
+    updateMoves();
+
+    m_SelectWatch.Restart();
+}
+
+// moves of the selected piece in the position on the board, also before its turn
+void BoardView::updateMoves() {
+    Chess::Board board = m_Game.ViewBoard();
+    m_MovesHash = board.GetHash();
+
+    // the generator expects the piece's side to move: pass the turn on a copy,
+    // which also drops an en passant square that isn't meant for this side
+    if (board.GetPieceAt(m_Selected).Color != board.GetSideToMove()) board.DoNullMove();
+
+    m_LegalMoves = board.GetLegalMoves(m_Selected);
 
     m_Hints.clear();
     std::copy_if(m_LegalMoves.begin(), m_LegalMoves.end(), std::back_inserter(m_Hints),
@@ -434,12 +456,21 @@ void BoardView::select(int idx) {
     );
 
     m_HintGrow = 0.f;
-    m_SelectWatch.Restart();
 }
 
 void BoardView::clearSelection() {
     m_Selected = Chess::NullPos;
+    m_Dragging = false;
     m_LegalMoves.clear();
+}
+
+// the board may have changed under a selected piece
+void BoardView::syncSelection() {
+    if (!hasSelection() || m_PromotionActive) return;
+
+    // captured by the opponent, or it may no longer be touched
+    if (!canGrab(m_Selected)) clearSelection();
+    else if (m_Game.ViewBoard().GetHash() != m_MovesHash) updateMoves();
 }
 
 UI::CursorKind BoardView::CursorAt(sf::Vector2i position) const {
@@ -448,13 +479,15 @@ UI::CursorKind BoardView::CursorAt(sf::Vector2i position) const {
     const std::optional<int> idx = squareAt(position);
 
     if (idx) {
-        if (hasSelection() && sf::Mouse::isButtonPressed(sf::Mouse::Button::Left)) return UI::CursorKind::Grabbing;
+        if (m_Dragging && sf::Mouse::isButtonPressed(sf::Mouse::Button::Left)) return UI::CursorKind::Grabbing;
         if (canGrab(*idx)) return UI::CursorKind::Grab;
 
         if (hasSelection()) {
             const Chess::Move probe(m_Selected, static_cast<uint8_t>(*idx));
 
-            if (std::find(m_LegalMoves.begin(), m_LegalMoves.end(), probe) != m_LegalMoves.end()) return UI::CursorKind::Hand;
+            const bool legal = std::find(m_LegalMoves.begin(), m_LegalMoves.end(), probe) != m_LegalMoves.end();
+
+            if (legal && canMove(m_Selected)) return UI::CursorKind::Hand;
         }
     }
 
@@ -473,9 +506,11 @@ void BoardView::drop(int idx, bool animate, bool reportIllegal) {
         return;
     }
 
+    const bool dragged = !animate;
     const auto it = std::find(m_LegalMoves.begin(), m_LegalMoves.end(), Chess::Move(m_Selected, static_cast<uint8_t>(idx)));
+    const bool legal = it != m_LegalMoves.end();
 
-    if (it != m_LegalMoves.end()) {
+    if (legal && canMove(m_Selected)) {
         if (Chess::IsPromotion(it->Flag)) {
             // stays selected until a promotion piece is picked
             m_PromotionActive = true;
@@ -497,11 +532,15 @@ void BoardView::drop(int idx, bool animate, bool reportIllegal) {
         return;
     }
 
-    if (reportIllegal) {
-        if (OnIllegalMove) OnIllegalMove();
+    if (!legal && reportIllegal) {
+        // the flash marks every illegal attempt, the sound only those of a pinned piece
+        if (OnIllegalMove && m_Game.ViewBoard().IsPinned(m_Selected)) OnIllegalMove();
 
         if (m_Theme->DrawIllegalMoveHighlight()) m_IllegalFlash.Start(static_cast<uint8_t>(idx));
     }
+
+    // a missed drop keeps the selection to try again, so does trying a move before its turn
+    if (dragged || legal) return;
 
     clearSelection();
 }
@@ -552,7 +591,12 @@ void BoardView::HandlePressed(sf::Mouse::Button button, sf::Vector2i position) {
             return;
         }
 
-        if (const std::optional<int> idx = squareAt(position)) handleSquare(*idx, false);
+        m_Dragging = false;
+
+        if (const std::optional<int> idx = squareAt(position)) {
+            handleSquare(*idx, false);
+            m_Dragging = hasSelection() && *idx == m_Selected;
+        }
 
         // game over card closes on click once it faded in and confetti is gone
         if (m_GameOverTimer > GameOverFadeIn && m_Particles.GetParticles().empty()) m_GameOverTimer = 0.f;
@@ -565,6 +609,8 @@ void BoardView::HandlePressed(sf::Mouse::Button button, sf::Vector2i position) {
 
 void BoardView::HandleReleased(sf::Mouse::Button button, sf::Vector2i position) {
     if (button == sf::Mouse::Button::Left) {
+        m_Dragging = false;
+
         if (m_PromotionActive) return;
 
         if (const std::optional<int> idx = squareAt(position)) handleSquare(*idx, true);
@@ -909,7 +955,7 @@ void BoardView::renderHighlights(const UI::Painter& painter, sf::Vector2i mouse)
 
     renderHints(target, hovered);
 
-    if (hasSelection() && hovered && m_Theme->DrawHoveredSqOutline() && sf::Mouse::isButtonPressed(sf::Mouse::Button::Left)) {
+    if (hasSelection() && hovered && m_Theme->DrawHoveredSqOutline() && m_Dragging && sf::Mouse::isButtonPressed(sf::Mouse::Button::Left)) {
         Utils::RenderFrame(target, sf::Color(255, 255, 255, 166), squarePosition(*hovered), squareExtent(), 0.05f);
     }
 }
@@ -1170,7 +1216,7 @@ void BoardView::Render(const UI::Painter& painter, sf::Vector2i mouse) const {
     if (!m_Theme) return;
 
     sf::RenderTarget& target = painter.Target;
-    const bool mouseHeld = sf::Mouse::isButtonPressed(sf::Mouse::Button::Left);
+    const bool mouseHeld = m_Dragging && sf::Mouse::isButtonPressed(sf::Mouse::Button::Left);
 
     renderBoard(painter);
 

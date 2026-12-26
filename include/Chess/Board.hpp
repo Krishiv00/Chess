@@ -98,6 +98,10 @@ namespace Chess {
         [[nodiscard]]
         bool IsUnderCheck() const;
 
+        // the piece on idx shields its own king from a slider, any color
+        [[nodiscard]]
+        bool IsPinned(int idx) const;
+
         [[nodiscard]]
         bool HasAnyLegalMoves() const;
 

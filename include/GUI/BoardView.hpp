@@ -63,10 +63,17 @@ private:
     [[nodiscard]]
     bool isSliding(int idx) const noexcept;
 
+    // may be moved right now
+    [[nodiscard]]
+    bool canMove(int idx) const;
+
+    // may be picked up, which outside its turn is all it can do
     [[nodiscard]]
     bool canGrab(int idx) const;
 
     void select(int idx);
+    void updateMoves();
+    void syncSelection();
     void clearSelection();
     void handleSquare(int idx, bool released);
 
@@ -122,13 +129,18 @@ private:
 
     bool m_Flipped{false};
     bool m_Interactive{false};
+
+    // the player's color when the opponent isn't at this board, empty otherwise
+    std::optional<Chess::PieceColor> m_OwnColor;
     bool m_ShowCoordinates{true};
 
     // NullPos when nothing is selected
     uint8_t m_Selected{Chess::NullPos};
     std::vector<Chess::Move> m_LegalMoves;
+    uint64_t m_MovesHash{0}; // position the legal moves were made for
 
     bool m_PressedSelected{false}; // last press was on the selected square
+    bool m_Dragging{false}; // the mouse went down on the selected piece and is still down
 
     Utils::Stopwatch m_SelectWatch;
 
@@ -196,10 +208,12 @@ public:
     void SetGeometry(sf::Vector2f origin, float squareSize);
     void SetTheme(const Themes::Theme& theme);
 
-    inline void SetInteractive(bool interactive) {
+    // call every frame, after the position is up to date
+    inline void SetInteractive(bool interactive, std::optional<Chess::PieceColor> ownColor = std::nullopt) {
         m_Interactive = interactive;
+        m_OwnColor = ownColor;
 
-        if (!interactive && !m_PromotionActive) clearSelection();
+        syncSelection();
     }
 
     inline void SetInspection(bool inspection) noexcept {

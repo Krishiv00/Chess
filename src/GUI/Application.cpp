@@ -773,16 +773,18 @@ void Application::browseTo(std::size_t ply) {
 
     // one step forward plays like the move did
     if (ply == from + 1) {
-        const Chess::Move move = m_Game.History()[from].Move;
-        const Chess::PieceColor mover = m_Game.ViewBoard().GetSideToMove();
-
-        m_BoardView.AnimateMove(move, true);
+        m_BoardView.AnimateMove(m_Game.History()[from].Move, true);
         m_Game.View(ply);
-        playMoveSound(move, mover);
     } else {
         m_Game.View(ply);
         m_BoardView.AnimateJump(before);
     }
+
+    // however we got here, sound like the move that reached this position
+    if (ply) playMoveSound(m_Game.History()[ply - 1].Move, Chess::InvertColor(m_Game.ViewBoard().GetSideToMove()));
+
+    // only the live position of a finished game has a result
+    if (m_Game.ViewResult() != GameResult::None) m_Sfx.Play(Sfx::GameEnd);
 }
 
 void Application::snapToLive() {
@@ -1113,12 +1115,14 @@ std::string Application::buildPgn() const {
     if (const std::tm* local = std::localtime(&now)) (void)std::strftime(date, sizeof(date), "%Y.%m.%d", local);
 
     game.Date = date;
-    game.Result = Chess::Notation::PgnResult(m_Game.Over(), m_Game.Winner());
+    // an earlier position on screen has no result yet
+    game.Result = Chess::Notation::PgnResult(!m_Game.Viewing() && m_Game.Over(), m_Game.Winner());
     game.StartFen = m_StartFen;
     game.FirstSide = m_Game.FirstSide();
     game.FirstMoveNumber = m_Game.FirstMoveNumber();
 
-    for (const Game::Entry& entry : m_Game.History()) game.Moves.push_back(entry.San);
+    // only up to the position on screen
+    for (std::size_t ply = 0; ply < m_Game.ViewPly(); ++ply) game.Moves.push_back(m_Game.History()[ply].San);
 
     return Chess::Notation::ToPgn(game);
 }
@@ -1804,7 +1808,10 @@ void Application::Update(float deltaTime, sf::Vector2i mousePosition) {
     syncEvaluation();
     startPonderWhenFree();
 
-    m_BoardView.SetInteractive(humanCanMove());
+    // against the engine or online your pieces can be picked up during the opponent's turn
+    const bool canHold = m_Mode != GameMode::Local && !m_Game.Over() && !m_Game.Viewing() && !m_Game.Inspecting() && !m_Dialog;
+
+    m_BoardView.SetInteractive(humanCanMove(), canHold ? std::optional(m_PlayerColor) : std::nullopt);
     m_BoardView.SetInspection(m_Game.Inspecting());
     m_BoardView.SetShowCoordinates(m_Settings.ShowCoordinates);
     m_BoardView.Update(deltaTime);
