@@ -143,6 +143,16 @@ namespace Tables {
 #pragma region Widgets
 
     namespace Widgets {
+        // height shared by the menu and New Game
+        constexpr inline const float DialogHeight = 540.f;
+
+        // sidebar tabs
+        constexpr inline const float TabsTop = 56.f;
+        constexpr inline const float TabHeight = 44.f;
+        constexpr inline const float TabGap = 4.f;
+        constexpr inline const float SectionHeight = 22.f;
+        constexpr inline const float SectionSpacing = 8.f;
+
         // confetti
         constexpr inline const float Gravity = 400.f;
         constexpr inline const float AirResistance = 0.98f;

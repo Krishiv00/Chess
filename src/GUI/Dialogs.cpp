@@ -1,9 +1,11 @@
+#include <random>
 #include <cstdio>
 
 #include "GUI/Application.hpp"
 #include "GUI/Tables.hpp"
 
 namespace Limits = Tables::Limits;
+using Tables::Widgets::DialogHeight;
 
 // the step grows 5x with every decade past 20 * base
 static UI::StepFunction ScaledStep(int base) {
@@ -290,138 +292,218 @@ void Application::openMenu(std::size_t tab) {
 
     tabs->SetActive(tab);
 
-    showDialog(std::make_unique<Dialog>(m_Ctx, std::move(tabs), 720.f, 540.f, 0.f));
+    showDialog(std::make_unique<Dialog>(m_Ctx, std::move(tabs), 720.f, DialogHeight, 0.f));
 }
 
-void Application::openNewGame() {
+void Application::openNewGame(std::optional<NewGameTab> tab) {
     using namespace UI;
 
-    m_NewGameMode = m_Mode;
-    m_NewGameBlack = m_Mode != GameMode::Local && m_PlayerColor == Chess::PieceColor::Black;
+    auto tabs = std::make_unique<TabView>(m_Ctx, [this]() { closeDialog(); });
+    tabs->SetSidebar("NEW GAME", 210.f);
+
     m_NewGameFen.clear();
+
+    // the position is shared, so every field shows the same text
+    const auto fields = std::make_shared<std::vector<TextField*>>();
+    // what the start button does on each tab
+    std::vector<std::function<void()>> actions;
+
+    // 0 white, 1 random, 2 black
+    const auto playsBlack = [](int side) {
+        std::random_device device;
+        return side == 2 || (side == 1 && std::uniform_int_distribution<int>(0, 1)(device) == 1);
+        };
+
+    const auto makePage = [&](NewGameTab kind) {
+        auto page = std::make_unique<Column>(m_Ctx, 12.f);
+
+        TextField* code = nullptr;
+
+        if (kind == NewGameTab::Join) {
+            // the host's position and options apply, so only the code is asked for
+            page->Add<Label>("GAME CODE", 11.5f, Tone::Dim, true);
+
+            Row& codeRow = page->Add<Row>(8.f);
+            TextField& field = codeRow.Add<TextField>("Enter the code, like K7Q-M2X");
+            codeRow.Add<Button>("Paste", ButtonKind::Standard, std::nullopt, [&field]() { field.Paste(); }).Width(90.f);
+
+            if (!m_JoinCode.empty()) field.SetValue(Net::FormatCode(m_JoinCode));
+            code = &field;
+
+            page->Add<Label>("Ask your friend for their code. They choose the colours and game options.", 13.f, Tone::Dim);
+        } else {
+            page->Add<Label>("STARTING POSITION", 11.5f, Tone::Dim, true);
+
+            Row& position = page->Add<Row>(8.f);
+            TextField& fen = position.Add<TextField>("Standard position, or paste a FEN");
+            position.Add<Button>("Paste", ButtonKind::Standard, std::nullopt, [&fen]() { fen.Paste(); }).Width(90.f);
+
+            fields->push_back(&fen);
+            fen.SetOnChange([this, &fen, fields]() {
+                m_NewGameFen = fen.Value();
+                for (TextField* other : *fields) other->SetValue(m_NewGameFen);
+            });
+        }
+
+        if (kind == NewGameTab::Engine) {
+            // the same settings as in the menu
+            std::vector<Choice> profiles;
+            for (const char* name : ProfileNames) profiles.push_back({name, "", std::nullopt});
+
+            page->Add<Label>("ENGINE PROFILE", 11.5f, Tone::Dim, true);
+            page->Add<ChoiceBar>(
+                std::move(profiles),
+                [this]() { return static_cast<int>(m_Settings.ActiveProfile); },
+                [this](int index) {
+                    m_Settings.ActiveProfile = static_cast<std::size_t>(index);
+                    m_Engine.StopPonder();
+                    scheduleEngineConfig();
+                }
+            );
+
+            page->Add<Label>("PLAY AS", 11.5f, Tone::Dim, true);
+            page->Add<SidePicker>(m_EngineSide);
+
+            page->Add<FormRow>("Gotta Catch'em All!", "Captures all your pieces before mating",
+                std::make_unique<Toggle>(m_Ctx, m_Settings.CatchAll, [this]() { scheduleEngineConfig(); }));
+        }
+
+        if (kind == NewGameTab::Host) {
+            page->Add<Label>("PLAY AS", 11.5f, Tone::Dim, true);
+            page->Add<SidePicker>(m_HostSide);
+
+            page->Add<FormRow>("Evaluation bar", "Shown to both players", std::make_unique<Toggle>(m_Ctx, m_NewGameEval));
+            page->Add<FormRow>("Use engine", "Hint and Best Move for both players", std::make_unique<Toggle>(m_Ctx, m_NewGameAssist));
+        }
+
+        Label& error = page->Add<Label>("", 12.5f, Tone::Danger);
+
+        actions.emplace_back([this, kind, code, &error, playsBlack]() {
+            if (kind == NewGameTab::Join) {
+                const std::string normalized = Net::NormalizeCode(code->Value());
+
+                if (normalized.empty()) {
+                    error.SetText("Codes are 6 letters and numbers, like K7Q-M2X.");
+                    return;
+                }
+
+                closeDialog();
+                startJoining(normalized);
+                return;
+            }
+
+            if (!m_NewGameFen.empty()) {
+                const std::optional<Chess::Placement> placement = Chess::Notation::ParseFen(m_NewGameFen);
+
+                if (!placement || !Chess::Notation::IsPlausible(*placement)) {
+                    error.SetText("That position can't be played. Check the FEN.");
+                    return;
+                }
+            }
+
+            closeDialog();
+
+            if (kind == NewGameTab::Host) {
+                startHosting(m_NewGameFen, playsBlack(m_HostSide), m_NewGameEval, m_NewGameAssist);
+                return;
+            }
+
+            // a changed setting has to reach the engine before it moves
+            if (m_ConfigDirty) applyEngineConfig();
+
+            const bool engine = kind == NewGameTab::Engine;
+            (void)startNewGame(engine ? GameMode::Engine : GameMode::Local, engine && playsBlack(m_EngineSide), m_NewGameFen);
+        });
+
+        return page;
+        };
+
+    tabs->AddSection("OFFLINE");
+    tabs->AddPage("Engine", makePage(NewGameTab::Engine), Icon::Cpu);
+    tabs->AddPage("Local", makePage(NewGameTab::Local), Icon::Users);
+    tabs->AddSection("ONLINE");
+    tabs->AddPage("Host", makePage(NewGameTab::Host), Icon::Host);
+    tabs->AddPage("Join", makePage(NewGameTab::Join), Icon::Join);
+
+    // without a pick, opens on the kind of game being played
+    NewGameTab current = NewGameTab::Local;
+    if (m_Mode == GameMode::Engine) current = NewGameTab::Engine;
+    else if (online()) current = m_NetHost ? NewGameTab::Host : NewGameTab::Join;
+
+    tabs->SetActive(static_cast<std::size_t>(tab.value_or(current)));
+
+    TabView* view = tabs.get();
+    tabs->SetAction(
+        [view]() -> std::string {
+            switch (static_cast<NewGameTab>(view->Active())) {
+            case NewGameTab::Host: return "Host Game";
+            case NewGameTab::Join: return "Join Game";
+            default: return "Start Game";
+            }
+        },
+        [actions = std::move(actions)](std::size_t index) { actions[index](); }
+    );
+
+    showDialog(std::make_unique<Dialog>(m_Ctx, std::move(tabs), 720.f, DialogHeight, 0.f));
+}
+
+void Application::openImport() {
+    using namespace UI;
+
+    constexpr float BoxHeight = 220.f;
 
     auto content = std::make_unique<Column>(m_Ctx, 12.f);
 
-    content->Add<Header>("New Game", [this]() { closeDialog(); });
+    content->Add<Header>("Import PGN", [this]() { closeDialog(); });
 
-    content->Add<Label>("MODE", 11.5f, Tone::Dim, true);
-    content->Add<ChoiceBar>(
-        std::vector<Choice>{
-            {"Engine", "Play the computer", Icon::Cpu},
-            {"Local", "Two players, one screen", Icon::Users},
-            {"Online", "Play a friend with a code", Icon::Globe}
-    },
-        [this]() { return static_cast<int>(m_NewGameMode); },
-        [this](int index) { m_NewGameMode = static_cast<GameMode>(index); }
-    );
+    // what was pasted, shared by both buttons
+    const auto pgn = std::make_shared<std::string>();
 
-    const auto isOnline = [this]() { return m_NewGameMode == GameMode::Online; };
-    const auto joining = [this]() { return m_NewGameMode == GameMode::Online && m_NewGameJoin; };
-    const auto hosting = [this]() { return m_NewGameMode == GameMode::Online && !m_NewGameJoin; };
-    const auto choosesSide = [this]() { return m_NewGameMode == GameMode::Engine; };
-    const auto plainPosition = [this]() { return m_NewGameMode != GameMode::Online; };
+    // laid out like the Share dialog, with Paste where Copy is
+    Row& heading = content->Add<Row>(8.f);
+    heading.Add<Label>("PGN", 11.5f, Tone::Dim, true).Middle();
+    Button& paste = heading.Add<Button>("Paste", ButtonKind::Small);
 
-    content->Add<Label>("ONLINE", 11.5f, Tone::Dim, true).ShowIf(isOnline);
-    content->Add<ChoiceBar>(
-        std::vector<Choice>{{"Host", "", std::nullopt}, {"Join", "", std::nullopt}},
-        [this]() { return m_NewGameJoin ? 1 : 0; },
-        [this](int index) { m_NewGameJoin = index == 1; }
-    ).ShowIf(isOnline);
+    auto text = std::make_unique<TextBlock>(m_Ctx, "", 13.f);
+    TextBlock& preview = *text;
+    preview.Placeholder("Copy a game's PGN, then paste it here.").MinHeight(BoxHeight);
 
-    content->Add<Label>("PLAY AS", 11.5f, Tone::Dim, true).ShowIf(choosesSide);
-    content->Add<ChoiceBar>(
-        std::vector<Choice>{{"White", "", std::nullopt}, {"Black", "", std::nullopt}},
-        [this]() { return m_NewGameBlack ? 1 : 0; },
-        [this](int index) { m_NewGameBlack = index == 1; }
-    ).ShowIf(choosesSide);
+    Column& box = content->Add<Column>(0.f, 12.f, 12.f);
+    box.Background(m_Ctx.Pal.Inset, std::nullopt, 8.f);
+    box.Add<ScrollView>(std::move(text), BoxHeight);
 
-    content->Add<Label>("GAME CODE", 11.5f, Tone::Dim, true).ShowIf(joining);
+    // the error sits beside the button, so showing one moves nothing
+    Row& footer = content->Add<Row>(12.f);
+    Label& error = footer.Add<Label>("", 12.5f, Tone::Danger);
+    error.Middle();
+    Button& import = footer.Add<Button>("Import", ButtonKind::Primary);
+import.Width(120.f);
+import.SetEnabled(false);
 
-    Row& codeRow = content->Add<Row>(8.f);
-    codeRow.ShowIf(joining);
-    TextField& codeField = codeRow.Add<TextField>("Enter the code, like K7Q-M2X");
-    codeRow.Add<Button>("Paste", ButtonKind::Standard, std::nullopt, [&codeField]() { codeField.Paste(); }).Width(90.f);
+    paste.SetOnClick([pgn, &preview, &error, &import]() {
+        *pgn = sf::Clipboard::getString().toAnsiString();
+        std::erase(*pgn, '\r');
 
-    if (!m_JoinCode.empty()) codeField.SetValue(Net::FormatCode(m_JoinCode));
-
-    // room settings, fixed for the whole game
-    content->Add<Label>("ROOM", 11.5f, Tone::Dim, true).ShowIf(hosting);
-
-    content->Add<FormRow>("Evaluation bar", "Shown to both players during the game", std::make_unique<Toggle>(m_Ctx, m_NewGameEval)).ShowIf(hosting);
-    content->Add<FormRow>("Use engine", "Turns on Hint and Best Move for both players", std::make_unique<Toggle>(m_Ctx, m_NewGameAssist)).ShowIf(hosting);
-
-    // one position in two fields, the mode decides which one shows
-    content->Add<Label>("STARTING POSITION", 11.5f, Tone::Dim, true).ShowIf(plainPosition);
-
-    Row& plain = content->Add<Row>(8.f);
-    plain.ShowIf(plainPosition);
-    TextField& plainField = plain.Add<TextField>("Standard position, or paste a FEN");
-    plain.Add<Button>("Paste", ButtonKind::Standard, std::nullopt, [&plainField]() { plainField.Paste(); }).Width(90.f);
-
-    auto roomRow = std::make_unique<Row>(m_Ctx, 8.f);
-    TextField& roomField = roomRow->Add<TextField>("Standard position");
-    roomField.Width(190.f);
-    roomRow->Add<Button>("Paste", ButtonKind::Standard, std::nullopt, [&roomField]() { roomField.Paste(); }).Width(90.f);
-
-    content->Add<FormRow>("Starting position", "Paste a FEN, or leave empty", std::move(roomRow)).ShowIf(hosting);
-
-    const auto mirror = [this](TextField& from, TextField& to) {
-        from.SetOnChange([this, &from, &to]() {
-            m_NewGameFen = from.Value();
-            to.SetValue(m_NewGameFen);
+        preview.SetText(*pgn);
+        error.SetText("");
+    import.SetEnabled(!pgn->empty());
         });
-        };
 
-    mirror(plainField, roomField);
-    mirror(roomField, plainField);
+import.SetOnClick([this, pgn, &error]() {
+    std::string problem;
+    const auto parsed = Chess::Notation::ParsePgn(*pgn, problem);
 
-    Label& error = content->Add<Label>("", 12.5f, Tone::Danger);
+    if (!parsed) {
+        m_Sfx.Play(Sfx::Illegal);
+        error.SetText(problem);
+        return;
+    }
 
-    Row& footer = content->Add<Row>(10.f);
-    footer.Add<Button>("Cancel", ButtonKind::Standard, std::nullopt, [this]() { closeDialog(); });
+    closeDialog();
+    loadPgn(*parsed);
+    });
 
-    footer.Add<Button>("Start Game", ButtonKind::Primary, std::nullopt, [this, &error]() {
-        const std::optional<Chess::Placement> placement = m_NewGameFen.empty() ? std::nullopt : Chess::Notation::ParseFen(m_NewGameFen);
-
-        if (!m_NewGameFen.empty() && !placement) {
-            error.SetText("That doesn't look like a valid FEN.");
-            return;
-        }
-
-        if (placement && !Chess::Notation::IsPlausible(*placement)) {
-            error.SetText("That position can't be played.");
-            return;
-        }
-
-        closeDialog();
-        (void)startNewGame(m_NewGameMode, m_NewGameBlack, m_NewGameFen);
-    }).ShowIf(plainPosition);
-
-    footer.Add<Button>("Host Game", ButtonKind::Primary, std::nullopt, [this, &error]() {
-        const std::optional<Chess::Placement> placement = m_NewGameFen.empty() ? std::nullopt : Chess::Notation::ParseFen(m_NewGameFen);
-
-        if (!m_NewGameFen.empty() && !(placement && Chess::Notation::IsPlausible(*placement))) {
-            error.SetText("That position can't be played online.");
-            return;
-        }
-
-        closeDialog();
-        startHosting(m_NewGameFen, m_NewGameEval, m_NewGameAssist);
-    }).ShowIf(hosting);
-
-    footer.Add<Button>("Join Game", ButtonKind::Primary, std::nullopt, [this, &codeField, &error]() {
-        const std::string code = Net::NormalizeCode(codeField.Value());
-
-        if (code.empty()) {
-            error.SetText("Codes are 6 letters and numbers, like K7Q-M2X.");
-            return;
-        }
-
-        closeDialog();
-        startJoining(code);
-    }).ShowIf(joining);
-
-    showDialog(std::make_unique<Dialog>(m_Ctx, std::move(content), 560.f));
+        showDialog(std::make_unique<Dialog>(m_Ctx, std::move(content), 520.f));
 }
 
 void Application::openOnlineWait() {
@@ -460,12 +542,12 @@ void Application::openOnlineWait() {
     showDialog(std::move(dialog));
 }
 
-void Application::openNotation() {
+void Application::openShare() {
     using namespace UI;
 
     auto content = std::make_unique<Column>(m_Ctx, 12.f);
 
-    content->Add<Header>("Notation", [this]() { closeDialog(); });
+    content->Add<Header>("Share", [this]() { closeDialog(); });
 
     // titled box with a copy button
     const auto addSection = [&](const std::string& title, std::string text, float height) {

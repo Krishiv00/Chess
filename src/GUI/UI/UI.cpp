@@ -577,12 +577,13 @@ void Label::Render(const Painter& painter) const {
 }
 
 float Button::PreferredHeight(float) const {
+    if (m_Kind == ButtonKind::Card) return m_Ctx.Px(64.f);
     return m_Ctx.Px(m_Kind == ButtonKind::Tool ? 64.f : m_Kind == ButtonKind::Small ? 32.f : 44.f);
 }
 
 float Button::PreferredWidth() const {
     if (m_Width > 0.f) return m_Ctx.Px(m_Width);
-    if (m_Kind == ButtonKind::Small && m_Icon) return m_Ctx.Px(32.f);
+    if (m_Kind == ButtonKind::Small && m_Icon) return m_Ctx.Px(29.f);
     if (m_Kind == ButtonKind::Small) return m_Ctx.TextWidth(m_Label, m_Ctx.FontPx(12.5f), true) + m_Ctx.Px(28.f);
 
     return m_Kind == ButtonKind::IconOnly ? m_Ctx.Px(44.f) : 0.f;
@@ -612,7 +613,14 @@ void Button::Render(const Painter& painter) const {
 
     const float x = m_Rect.position.x, y = m_Rect.position.y, w = m_Rect.size.x, h = m_Rect.size.y;
 
-    if (m_Kind == ButtonKind::Tool) {
+    if (m_Kind == ButtonKind::Card) {
+        const float icon = m_Ctx.Px(28.f), left = x + m_Ctx.Px(60.f);
+
+        if (m_Icon) painter.Icon(*m_Icon, Box(Snap(x + m_Ctx.Px(16.f)), Snap(y + (h - icon) * 0.5f), icon, icon), ink);
+
+        painter.Text(m_Label, Box(left, y + h * 0.2f, w, h * 0.32f), m_Ctx.FontPx(15.f), ink, Align::Left, true);
+        painter.Text(m_Note, Box(left, y + h * 0.54f, w, h * 0.26f), m_Ctx.FontPx(12.f), filled ? ink : pal.TextDim, Align::Left);
+    } else if (m_Kind == ButtonKind::Tool) {
         const float icon = m_Ctx.Px(24.f);
 
         if (m_Icon) painter.Icon(*m_Icon, Box(Snap(x + (w - icon) * 0.5f), Snap(y + h * 0.17f), icon, icon), ink);
@@ -919,7 +927,7 @@ void TextField::Render(const Painter& painter) const {
 CursorKind TextField::CursorAt(sf::Vector2f position) const {
     if (!m_Rect.contains(position)) return CursorKind::Arrow;
 
-    return m_Focused ? CursorKind::Text : CursorKind::Hand;
+    return CursorKind::Text;
 }
 
 bool TextField::OnPressed(sf::Vector2f position) {
@@ -1227,7 +1235,7 @@ void TextBlock::wrap(float width) const {
 
 float TextBlock::PreferredHeight(float width) const {
     wrap(width);
-    return static_cast<float>(m_Lines.size()) * m_Ctx.Px(m_Size * 1.5f);
+    return std::max(m_Ctx.Px(m_MinHeight), static_cast<float>(m_Lines.size()) * m_Ctx.Px(m_Size * 1.5f));
 }
 
 void TextBlock::Render(const Painter& painter) const {
@@ -1235,6 +1243,8 @@ void TextBlock::Render(const Painter& painter) const {
 
     const sf::FloatRect& visible = painter.VisibleRect();
     const float lineHeight = m_Ctx.Px(m_Size * 1.5f);
+
+    if (m_Text.empty()) painter.Text(m_Placeholder, Box(m_Rect.position.x, m_Rect.position.y, m_Rect.size.x, lineHeight), m_Ctx.FontPx(m_Size), m_Ctx.Pal.TextDim);
 
     for (std::size_t i = 0; i < m_Lines.size(); ++i) {
         const sf::FloatRect line = Box(m_Rect.position.x, m_Rect.position.y + static_cast<float>(i) * lineHeight, m_Rect.size.x, lineHeight);
@@ -1309,8 +1319,54 @@ void FormRow::OnReleased(sf::Vector2f position) {
     if (std::exchange(m_Pressed, false)) m_Control->OnReleased(position);
 }
 
-void TabView::AddPage(std::string name, std::unique_ptr<Widget> content) {
-    m_Pages.push_back({std::move(name), std::make_unique<ScrollView>(m_Ctx, std::move(content))});
+sf::FloatRect SidePicker::cell(int index) const {
+    const float side = m_Ctx.Px(44.f);
+    return Box(m_Rect.position.x + m_Ctx.Px(4.f) + static_cast<float>(index) * (side + m_Ctx.Px(14.f)), m_Rect.position.y + m_Ctx.Px(4.f), side, side);
+}
+
+int SidePicker::indexAt(sf::Vector2f position) const {
+    for (int i = 0; i < 3; ++i) {
+        if (cell(i).contains(position)) return i;
+    }
+    return -1;
+}
+
+void SidePicker::Render(const Painter& painter) const {
+    const Palette& pal = m_Ctx.Pal;
+    const sf::Color white(240, 239, 237), black(20, 20, 20);
+    constexpr const char* Names[] = {"White", "Random", "Black"};
+
+    for (int i = 0; i < 3; ++i) {
+        const sf::FloatRect rect = cell(i);
+
+        painter.Fill(rect, i == 2 ? black : white);
+        if (i == 1) painter.Fill(Box(rect.position.x + rect.size.x * 0.5f, rect.position.y, rect.size.x * 0.5f, rect.size.y), black);
+
+        const bool chosen = i == m_Value;
+
+        painter.Ring(rect, chosen ? pal.Accent : pal.Border, m_Ctx.Px(2.f), m_Ctx.Px(chosen ? 3.f : 1.f));
+    }
+
+    const sf::FloatRect last = cell(2);
+    painter.Text(Names[m_Value], Box(last.position.x + last.size.x + m_Ctx.Px(16.f), last.position.y, m_Ctx.Px(100.f), last.size.y), m_Ctx.FontPx(14.f), pal.Text, Align::Left);
+}
+
+bool SidePicker::OnPressed(sf::Vector2f position) {
+    m_Pressed = indexAt(position);
+    return m_Pressed >= 0;
+}
+
+void SidePicker::OnReleased(sf::Vector2f position) {
+    const int index = indexAt(position);
+    if (index >= 0 && index == std::exchange(m_Pressed, -1)) m_Value = index;
+}
+
+CursorKind SidePicker::CursorAt(sf::Vector2f position) const {
+    return indexAt(position) < 0 ? CursorKind::Arrow : CursorKind::Hand;
+}
+
+void TabView::AddPage(std::string name, std::unique_ptr<Widget> content, std::optional<UI::Icon> icon) {
+    m_Pages.push_back({std::move(name), std::make_unique<ScrollView>(m_Ctx, std::move(content)), icon, std::exchange(m_NextSection, {})});
 
     if (m_Pages.size() == 1) m_Header.SetTitle(m_Pages[0].Name);
 }
@@ -1323,21 +1379,29 @@ void TabView::SetActive(std::size_t index) {
 }
 
 sf::FloatRect TabView::tabRect(std::size_t index) const {
+    float y = TabsTop;
+
+    for (std::size_t i = 0; i <= index; ++i) {
+        if (i) y += TabHeight + TabGap;
+
+        if (i < m_Pages.size() && !m_Pages[i].Section.empty()) y += SectionHeight + (i ? SectionSpacing : 0.f);
+    }
+
     return Box(
-        m_Rect.position.x + m_Ctx.Px(16.f), m_Rect.position.y + m_Ctx.Px(56.f) + static_cast<float>(index) * m_Ctx.Px(48.f),
-        m_Ctx.Px(136.f), m_Ctx.Px(44.f)
+        m_Rect.position.x + m_Ctx.Px(16.f), m_Rect.position.y + m_Ctx.Px(y),
+        m_Ctx.Px(m_Rail - 32.f), m_Ctx.Px(TabHeight)
     );
 }
 
 sf::FloatRect TabView::resetRect() const {
     return Box(
         m_Rect.position.x + m_Ctx.Px(16.f), m_Rect.position.y + m_Rect.size.y - m_Ctx.Px(56.f),
-        m_Ctx.Px(136.f), m_Ctx.Px(40.f)
+        m_Ctx.Px(m_Rail - 32.f), m_Ctx.Px(40.f)
     );
 }
 
 sf::FloatRect TabView::contentRect() const {
-    const float left = m_Ctx.Px(168.f + 28.f), pad = m_Ctx.Px(20.f);
+    const float left = m_Ctx.Px(m_Rail + 28.f), pad = m_Ctx.Px(20.f);
 
     return Box(m_Rect.position.x + left, m_Rect.position.y + pad, m_Rect.size.x - left - m_Ctx.Px(28.f), m_Rect.size.y - 2.f * pad);
 }
@@ -1374,30 +1438,52 @@ void TabView::Update(float deltaTime, sf::Vector2f mouse) {
 void TabView::Render(const Painter& painter) const {
     const Palette& pal = m_Ctx.Pal;
 
-    const float rail = m_Ctx.Px(168.f), radius = m_Ctx.Px(14.f);
+    const float rail = m_Ctx.Px(m_Rail), radius = m_Ctx.Px(14.f);
     painter.Round(Box(m_Rect.position.x, m_Rect.position.y, rail, m_Rect.size.y), pal.Panel, radius);
     painter.Fill(Box(m_Rect.position.x + radius, m_Rect.position.y, rail - radius, m_Rect.size.y), pal.Panel);
 
     painter.Text(
-        "MENU", Box(m_Rect.position.x + m_Ctx.Px(28.f), m_Rect.position.y + m_Ctx.Px(20.f), rail, m_Ctx.Px(24.f)),
+        m_Caption, Box(m_Rect.position.x + m_Ctx.Px(28.f), m_Rect.position.y + m_Ctx.Px(20.f), rail, m_Ctx.Px(24.f)),
         m_Ctx.FontPx(11.5f), pal.TextDim, Align::Left, true
     );
 
     for (std::size_t i = 0; i < m_Pages.size(); ++i) {
         const sf::FloatRect tab = tabRect(i);
         const bool active = i == m_Active;
+        const bool hovered = m_Hover == static_cast<int>(i);
 
-        if (active || m_Hover == static_cast<int>(i)) painter.Round(tab, active ? pal.Raised : Fade(pal.Raised, 0.5f), m_Ctx.Px(8.f));
+        if (!m_Pages[i].Section.empty()) {
+            painter.Text(
+                m_Pages[i].Section,
+                Box(tab.position.x + m_Ctx.Px(4.f), tab.position.y - m_Ctx.Px(SectionHeight), tab.size.x, m_Ctx.Px(SectionHeight - 4.f)),
+                m_Ctx.FontPx(11.f), pal.TextDim, Align::Left, true
+            );
+        }
+
+        if (active || hovered) painter.Round(tab, active ? pal.Raised : Fade(pal.Raised, 0.5f), m_Ctx.Px(8.f));
 
         if (active) painter.Round(Box(tab.position.x + m_Ctx.Px(5.f), tab.position.y + tab.size.y * 0.25f, m_Ctx.Px(3.f), tab.size.y * 0.5f), pal.Accent, m_Ctx.Px(1.5f));
 
+        float indent = m_Ctx.Px(18.f);
+
+        if (m_Pages[i].Icon) {
+            const float icon = m_Ctx.Px(20.f);
+            painter.Icon(*m_Pages[i].Icon, Box(Snap(tab.position.x + indent), Snap(tab.position.y + (tab.size.y - icon) * 0.5f), icon, icon), active ? pal.Text : pal.TextDim);
+            indent += m_Ctx.Px(30.f);
+        }
+
         painter.Text(
-            m_Pages[i].Name, Box(tab.position.x + m_Ctx.Px(18.f), tab.position.y, tab.size.x - m_Ctx.Px(18.f), tab.size.y),
+            m_Pages[i].Name, Box(tab.position.x + indent, tab.position.y, tab.size.x - indent, tab.size.y),
             m_Ctx.FontPx(15.f), active ? pal.Text : pal.TextDim, Align::Left, active
         );
     }
 
-    if (m_OnReset) {
+    if (m_ActionLabel) {
+        const sf::FloatRect action = resetRect();
+
+        painter.Round(action, m_ResetHover ? pal.AccentHover : pal.Accent, m_Ctx.Px(8.f));
+        painter.Text(m_ActionLabel(), action, m_Ctx.FontPx(14.f), pal.OnAccent, Align::Center, true);
+    } else if (m_OnReset) {
         const sf::FloatRect reset = resetRect();
         const float radius = m_Ctx.Px(8.f);
 

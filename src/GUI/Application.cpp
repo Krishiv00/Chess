@@ -557,6 +557,7 @@ bool Application::LoadResources(const std::filesystem::path& root) {
     applyEngineConfig();
     // always starts local, other modes are picked on purpose
     (void)startNewGame(GameMode::Local, false, "", false);
+    m_Home = true;
 
     if (m_FirstRun) openWelcome();
 
@@ -661,7 +662,12 @@ Chess::PieceColor Application::humanSide() const noexcept {
 }
 
 bool Application::humanCanMove() const noexcept {
-    if (m_Game.Over() || m_Game.Viewing() || m_Engine.Thinking() || m_Dialog) return false;
+    if (m_Engine.Thinking() || m_Dialog) return false;
+
+    // any shown position of an imported game can be played from, unless it is final
+    if (review()) return !m_Game.Over() || m_Game.Viewing();
+
+    if (m_Game.Over() || m_Game.Viewing()) return false;
 
     // the board is held while waiting for a take back answer
     if (online()) return m_Game.Inspecting() || (m_Net.Connected() && m_Takeback != Takeback::Sent && m_Game.SideToMove() == m_PlayerColor);
@@ -711,6 +717,7 @@ bool Application::startNewGame(GameMode mode, bool playAsBlack, const std::strin
     m_StartFen = position;
     m_Rematch = Rematch::None;
     m_Mode = mode;
+    m_Home = false;
     m_PlayerColor = playAsBlack ? Chess::PieceColor::Black : Chess::PieceColor::White;
 
     m_BoardView.NewGame();
@@ -729,7 +736,9 @@ bool Application::startNewGame(GameMode mode, bool playAsBlack, const std::strin
 void Application::applyMove(Chess::Move move, bool animate) {
     // back to the live board before it changes
     // every played move comes through here
+    branchHere();
     snapToLive();
+    m_Home = false;
 
     const Chess::PieceColor mover = m_Game.SideToMove();
 
@@ -767,6 +776,9 @@ void Application::browseTo(std::size_t ply) {
 
     if (ply == from) return;
 
+    // a search belongs to the position being left
+    if (review()) m_Engine.Reset();
+
     const Chess::Board before = m_Game.ViewBoard();
 
     m_BoardView.NewGame();
@@ -785,6 +797,37 @@ void Application::browseTo(std::size_t ply) {
 
     // only the live position of a finished game has a result
     if (m_Game.ViewResult() != GameResult::None) m_Sfx.Play(Sfx::GameEnd);
+}
+
+void Application::loadPgn(const Chess::Notation::ParsedPgn& pgn) {
+    // also closes any online session
+    if (!startNewGame(GameMode::Local, false, pgn.Game.StartFen)) return;
+
+    for (const Chess::Move move : pgn.Moves) m_Game.DoMove(move);
+
+    m_Mode = GameMode::Review;
+    m_Imported = pgn.Game;
+    m_MessageTimer = 0.f;
+
+    m_Game.View(0);
+    m_BoardView.NewGame();
+}
+
+void Application::branchHere() {
+    if (!review() || (m_Game.Inspecting() && !m_Game.Viewing())) return;
+
+    const std::size_t ply = m_Game.ViewPly();
+
+    if (!m_Game.Inspecting()) {
+        m_Game.BeginInspection();
+    } else if (ply >= m_Game.MinPly()) {
+        m_Game.Undo(m_Game.History().size() - ply);
+    } else {
+        // back before the old side line, start over from here
+        m_Game.EndInspection();
+        m_Game.View(ply);
+        m_Game.BeginInspection();
+    }
 }
 
 void Application::snapToLive() {
@@ -813,6 +856,7 @@ std::size_t Application::availableUndo() const noexcept {
 
     switch (m_Mode) {
     case GameMode::Local: return moves ? 1u : 0u;
+    case GameMode::Review: return 0u;
     case GameMode::Engine: return undoPlies(m_PlayerColor);
     case GameMode::Online:
         if (m_Game.Over() || !m_Net.Connected() || m_Takeback != Takeback::None || m_Game.DrawOfferedBy() || m_TakebackDeclined == moves) return 0u;
@@ -913,7 +957,7 @@ void Application::startPonderWhenFree() {
 }
 
 void Application::startSearch(bool suggestion) {
-    if (m_Game.Over() || m_Engine.Thinking() || !engineAssist()) return;
+    if ((m_Game.Over() && !m_Game.Viewing()) || m_Engine.Thinking() || !engineAssist()) return;
 
     const Chess::PieceColor side = m_Game.SideToMove();
     const bool ownMove = !suggestion && m_Mode == GameMode::Engine && side == engineColor();
@@ -924,7 +968,7 @@ void Application::startSearch(bool suggestion) {
 
     m_Engine.Engine().SetEngineColor(side);
 
-    m_Engine.Search(m_Game.Position(), searchLimit(), suggestion, ownMove);
+    m_Engine.Search(suggestion ? m_Game.ViewPosition() : m_Game.Position(), searchLimit(), suggestion, ownMove);
 }
 
 SearchLimit Application::searchLimit() const {
@@ -947,7 +991,10 @@ void Application::restartEngineGame() {
 
 void Application::playBestMove() {
     if (m_Engine.Thinking()) m_Engine.Skip();
-    else if (!m_Game.Viewing()) startSearch(false);
+    else {
+        branchHere();
+        if (!m_Game.Viewing()) startSearch(false);
+    }
 }
 
 void Application::toggleInspection() {
@@ -1124,6 +1171,14 @@ std::string Application::buildPgn() const {
     // only up to the position on screen
     for (std::size_t ply = 0; ply < m_Game.ViewPly(); ++ply) game.Moves.push_back(m_Game.History()[ply].San);
 
+    if (review()) {
+        game.Event = m_Imported.Event;
+        game.Date = m_Imported.Date;
+        game.White = m_Imported.White;
+        game.Black = m_Imported.Black;
+        game.Result = m_Game.Inspecting() || m_Game.Viewing() ? "*" : m_Imported.Result;
+    }
+
     return Chess::Notation::ToPgn(game);
 }
 
@@ -1138,14 +1193,12 @@ Net::Session::Config Application::netConfig() const {
     return {m_Settings.PlayerName.empty() ? "Player" : m_Settings.PlayerName, Tables::Network::RelayUrl};
 }
 
-void Application::startHosting(const std::string& fen, bool evalBar, bool assist) {
+void Application::startHosting(const std::string& fen, bool playAsBlack, bool evalBar, bool assist) {
     const std::optional<Chess::Placement> placement = Chess::Notation::ParseFen(fen.empty() ? std::string(Chess::DefaultFEN) : fen);
 
-    // the color is random, rematches swap it
-    std::random_device device;
-
     m_NetHost = true;
-    m_NetHostBlack = std::uniform_int_distribution<int>(0, 1)(device) == 1;
+    // the host picks, rematches swap it
+    m_NetHostBlack = playAsBlack;
     m_NetEval = evalBar;
     m_NetAssist = assist;
     m_NetBegun = false;
@@ -1196,8 +1249,11 @@ void Application::leaveInspection() {
     m_Engine.Reset();
 
     const Chess::Board before = m_Game.ViewBoard();
+    const std::size_t branch = m_Game.MinPly();
 
     m_Game.EndInspection();
+    // an imported game comes back where it was left
+    if (review()) m_Game.View(branch);
     m_BoardView.NewGame();
     m_BoardView.AnimateJump(before);
 }
@@ -1506,12 +1562,42 @@ void Application::buildPanel() {
 
     m_Panel = std::make_unique<Column>(m_Ctx, 12.f, 16.f, 16.f);
 
+    const auto playing = [this]() { return !m_Home; };
+    const auto atHome = [this]() { return m_Home; };
+
+    // start screen
+    m_Panel->AddFlex<Spacer>().ShowIf(atHome);
+    // greeting, the text follows the time of day and the player's name, see syncPanel
+    Column& welcome = m_Panel->Add<Column>(4.f);
+    welcome.ShowIf(atHome);
+    m_GreetingText = &welcome.Add<Label>("", 20.f, Tone::Normal, true);
+    welcome.Add<Label>("Ready for a game? Pick a mode, or just move a piece.", 13.f, Tone::Dim);
+
+    const auto card = [&](const std::string& title, const std::string& note, Icon icon, std::function<void()> onClick) {
+        Button& button = m_Panel->Add<Button>(title, ButtonKind::Card, icon, std::move(onClick));
+        button.Note(note).ShowIf(atHome);
+        };
+
+    card("Local", "Two players, one screen", Icon::Users, [this]() { (void)startNewGame(GameMode::Local, false, ""); });
+    card("Engine", "Play the computer", Icon::Cpu, [this]() { openNewGame(NewGameTab::Engine); });
+    card("Host", "Invite a friend with a code", Icon::Host, [this]() { openNewGame(NewGameTab::Host); });
+    card("Join", "Enter a friend's code", Icon::Join, [this]() { openNewGame(NewGameTab::Join); });
+    card("Import PGN", "Review a saved game", Icon::Import, [this]() { openImport(); });
+
+    m_Panel->AddFlex<Spacer>().ShowIf(atHome);
+
+    Grid& homeTools = m_Panel->Add<Grid>(2, 8.f);
+    homeTools.ShowIf(atHome);
+    homeTools.Add<Button>("Flip", ButtonKind::Tool, Icon::Flip, [this]() { m_BoardView.SetFlipped(!m_BoardView.Flipped()); });
+    homeTools.Add<Button>("Menu", ButtonKind::Tool, Icon::Menu, [this]() { openMenu(); });
+
     m_TopCard = &m_Panel->Add<Panel::PlayerCard>();
+    m_TopCard->ShowIf(playing);
 
     m_MoveList = &m_Panel->AddFlex<Panel::MoveList>(m_Game, [this](std::size_t ply) { browseTo(ply); });
-    m_MoveList->ShowIf([this]() { return m_Settings.ShowMoveList; });
+    m_MoveList->ShowIf([this]() { return !m_Home && m_Settings.ShowMoveList; });
 
-    m_Panel->AddFlex<Spacer>().ShowIf([this]() { return !m_Settings.ShowMoveList; });
+    m_Panel->AddFlex<Spacer>().ShowIf([this]() { return !m_Home && !m_Settings.ShowMoveList; });
 
     // draw offer needing an answer, or a short message like a declined draw
     Column& banner = m_Panel->Add<Column>(10.f, 12.f, 12.f);
@@ -1568,6 +1654,7 @@ void Application::buildPanel() {
     }).ShowIf([this]() { return m_Takeback != Takeback::None || m_Rematch != Rematch::None || m_Game.DrawOfferedBy().has_value(); });
 
     Grid& tools = m_Panel->Add<Grid>(3, 8.f);
+    tools.ShowIf(playing);
     tools.Add<Button>("Flip", ButtonKind::Tool, Icon::Flip, [this]() { m_BoardView.SetFlipped(!m_BoardView.Flipped()); });
     m_HintButton = &tools.Add<Button>("Hint", ButtonKind::Tool, Icon::Hint, [this]() { startSearch(true); });
     m_PlayButton = &tools.Add<Button>("Best Move", ButtonKind::Tool, Icon::Bolt, [this]() { playBestMove(); });
@@ -1576,7 +1663,8 @@ void Application::buildPanel() {
     tools.Add<Button>("Menu", ButtonKind::Tool, Icon::Menu, [this]() { openMenu(); });
 
     Grid& actions = m_Panel->Add<Grid>(2, 8.f);
-    actions.ShowIf([this]() { return !canRematch(); });
+    // stays put, greyed out, unless Rematch takes its place
+    actions.ShowIf([this]() { return !m_Home && !review() && !canRematch(); });
     m_DrawButton = &actions.Add<Button>("Offer Draw", ButtonKind::Standard, std::nullopt, [this]() { offerDraw(); });
     m_ResignButton = &actions.Add<Button>("Resign", ButtonKind::Danger, std::nullopt, [this]() { resign(); });
 
@@ -1584,18 +1672,47 @@ void Application::buildPanel() {
         if (online()) offerRematch();
         else restartEngineGame();
     });
-    m_RematchButton->ShowIf([this]() { return canRematch(); });
+    m_RematchButton->ShowIf([this]() { return !m_Home && !review() && canRematch(); });
 
     m_BottomCard = &m_Panel->Add<Panel::PlayerCard>();
+    m_BottomCard->ShowIf(playing);
 
-    Row& strip = m_Panel->Add<Row>(8.f);
-    strip.Add<Button>("Notation", ButtonKind::Small, Icon::Notation, [this]() { openNotation(); });
+    Row& strip = m_Panel->Add<Row>(4.f);
+    strip.ShowIf(playing);
+    strip.Add<Button>("Share", ButtonKind::Small, Icon::Share, [this]() { openShare(); });
+    strip.Add<Button>("Import", ButtonKind::Small, Icon::Import, [this]() { openImport(); });
     strip.AddFlex<Spacer>();
     m_UndoButton = &strip.Add<Button>("Undo", ButtonKind::Small, Icon::Undo, [this]() { requestUndo(); });
+    m_UndoButton->ShowIf([this]() { return !review() || m_Game.Inspecting(); });
     m_FirstButton = &strip.Add<Button>("First", ButtonKind::Small, Icon::First, [this]() { browseTo(0); });
     m_PrevButton = &strip.Add<Button>("Back", ButtonKind::Small, Icon::Prev, [this]() { if (m_Game.ViewPly()) browseTo(m_Game.ViewPly() - 1); });
     m_NextButton = &strip.Add<Button>("Forward", ButtonKind::Small, Icon::Next, [this]() { browseTo(m_Game.ViewPly() + 1); });
     m_LastButton = &strip.Add<Button>("Live", ButtonKind::Small, Icon::Last, [this]() { browseTo(m_Game.History().size()); });
+}
+
+void Application::syncGreeting() {
+    int hour = 12;
+    const std::time_t now = std::time(nullptr);
+
+    if (const std::tm* local = std::localtime(&now)) hour = local->tm_hour;
+
+    // late nights count as evening
+    const std::string greeting = hour >= 5 && hour < 12 ? "Good morning" : hour >= 12 && hour < 17 ? "Good afternoon" : "Good evening";
+
+    // nobody to name until the player picks one
+    const bool named = !m_Settings.PlayerName.empty() && m_Settings.PlayerName != Settings{}.PlayerName;
+    const float width = std::max(0.f, m_PanelRect.size.x - m_Ctx.Px(32.f));
+
+    if (!named) {
+        m_GreetingText->SetText(greeting);
+        return;
+    }
+
+    // the label wraps between words, only a single word wider than the panel gets cut
+    std::string name = m_Settings.PlayerName;
+    if (name.find(' ') == std::string::npos) name = m_Ctx.Fit(name, m_Ctx.FontPx(20.f), width, true);
+
+    m_GreetingText->SetText(greeting + ", " + name);
 }
 
 void Application::syncPanel() {
@@ -1607,15 +1724,21 @@ void Application::syncPanel() {
     const bool viewing = m_Game.Viewing();
     const bool net = online();
     const bool assist = engineAssist();
+    // the shown position is where the game ended
+    const bool finished = over && !viewing;
+    const bool canPlayHere = review() ? !finished : (!over && !viewing);
+    if (m_Home) syncGreeting();
+
     const bool bestMoveReady = !net || (m_Net.Connected() && !inspecting && m_Game.SideToMove() == m_PlayerColor);
 
-    m_HintButton->SetEnabled(!over && !viewing && !thinking && assist);
+    m_HintButton->SetEnabled(canPlayHere && !thinking && assist);
 
-    m_PlayButton->SetEnabled(thinking || (!over && !viewing && assist && bestMoveReady && m_Takeback != Takeback::Sent));
+    m_PlayButton->SetEnabled(thinking || (canPlayHere && assist && bestMoveReady && m_Takeback != Takeback::Sent));
     m_PlayButton->SetLabel(thinking ? "Skip" : "Best Move");
     m_PlayButton->SetIcon(thinking ? UI::Icon::Skip : UI::Icon::Bolt);
 
     m_InspectButton->SetActive(inspecting);
+    m_InspectButton->SetLabel(inspecting ? "Exit" : "Inspect");
     m_InspectButton->SetEnabled(!thinking && (!over || viewing || inspecting));
 
     m_DrawButton->SetEnabled(
@@ -1628,6 +1751,7 @@ void Application::syncPanel() {
     const bool moved = !m_Game.History().empty();
 
     m_UndoButton->SetEnabled(availableUndo() > 0);
+    m_LastButton->SetLabel(review() ? "End" : "Live");
     m_FirstButton->SetEnabled(moved && m_Game.ViewPly() > 0);
     m_PrevButton->SetEnabled(moved && m_Game.ViewPly() > 0);
     m_NextButton->SetEnabled(viewing);
@@ -1650,13 +1774,14 @@ void Application::syncPanel() {
         m_BannerText->SetText(m_Message);
     }
 
+    const Chess::Board& counted = review() ? m_Game.ViewBoard() : m_Game.Board();
     const int material[] = {
-        m_Game.Board().GetMaterial(Chess::PieceColor::White), m_Game.Board().GetMaterial(Chess::PieceColor::Black)
+        counted.GetMaterial(Chess::PieceColor::White), counted.GetMaterial(Chess::PieceColor::Black)
     };
 
     const auto describe = [&](Chess::PieceColor color) {
         Panel::PlayerCard::Data data;
-        const bool turn = !over && m_Game.SideToMove() == color;
+        const bool turn = review() ? !finished && m_Game.ViewBoard().GetSideToMove() == color : !over && m_Game.SideToMove() == color;
         const bool isEngine = m_Mode == GameMode::Engine && color == engineColor();
 
         data.Turn = turn;
@@ -1695,6 +1820,10 @@ void Application::syncPanel() {
             const bool white = color == Chess::PieceColor::White;
 
             data.Name = ColorName(color);
+            if (review()) {
+                data.Name = white ? m_Imported.White : m_Imported.Black;
+                data.Subtitle = turn ? "To move" : ColorName(color);
+            }
             data.Avatar = white ? "W" : "B";
             data.AvatarFill = white ? pal.Text : pal.Inset;
             data.AvatarInk = white ? pal.Inset : pal.Text;
@@ -1763,7 +1892,7 @@ void Application::Update(float deltaTime, sf::Vector2i mousePosition) {
 
         if (result->Move && !m_Game.Over()) {
             if (result->Suggestion) {
-                snapToLive();
+                if (!review()) snapToLive();
                 m_BoardView.AddMarker(result->Move.StartingSquare);
             } else if (!online()) {
                 applyMove(result->Move, true);

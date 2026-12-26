@@ -63,6 +63,11 @@ public:
 
 class Application final {
 private:
+    // order of the tabs in the New Game dialog
+    enum class NewGameTab : std::size_t {
+        Engine, Local, Host, Join
+    };
+
     [[nodiscard]]
     Chess::PieceColor engineColor() const noexcept;
 
@@ -91,6 +96,16 @@ private:
     void startPonderWhenFree();
     void decideDraw(const Chess::Evaluation& evaluation);
     void playMoveSound(Chess::Move move, Chess::PieceColor mover);
+
+    // start screen and imported games
+    [[nodiscard]]
+    inline bool review() const noexcept {
+        return m_Mode == GameMode::Review;
+    }
+    void openImport();
+    void loadPgn(const Chess::Notation::ParsedPgn& pgn);
+    // in an imported game, a move from the shown position starts a side line there
+    void branchHere();
 
     // looking back at old moves
     void browseTo(std::size_t ply);
@@ -129,7 +144,7 @@ private:
     [[nodiscard]]
     bool evalBarVisible() const noexcept;
 
-    void startHosting(const std::string& fen, bool evalBar, bool assist);
+    void startHosting(const std::string& fen, bool playAsBlack, bool evalBar, bool assist);
     void startJoining(const std::string& code);
     bool beginOnlineGame(bool playAsBlack, const std::string& fen);
     void leaveInspection();
@@ -154,18 +169,23 @@ private:
     // UI
     void buildPanel();
     void syncPanel();
+    void syncGreeting();
     void layout();
     void reapDialogs();
     void showDialog(std::unique_ptr<UI::Dialog> dialog);
     void closeDialog();
     void openMenu(std::size_t tab = 0);
-    void openNewGame();
+    void openNewGame(std::optional<NewGameTab> tab = std::nullopt);
     void openConfirm(std::string title, std::string text, std::string confirmLabel, std::function<void()> onConfirm, std::function<void()> onCancel = {});
     void openOnlineWait();
-    void openNotation();
+    void openShare();
     void openWelcome();
 
     Game m_Game;
+    // start screen, the board is ready for a local game
+    bool m_Home{true};
+    // headers of the imported game
+    Chess::Notation::PgnGame m_Imported;
     EngineRunner m_Engine;
 
     // separate analyser engine so the game search state stays clean
@@ -227,6 +247,7 @@ private:
     Panel::PlayerCard* m_BottomCard{nullptr};
     Panel::MoveList* m_MoveList{nullptr};
     UI::Label* m_BannerText{nullptr};
+    UI::Label* m_GreetingText{nullptr};
     UI::Button* m_HintButton{nullptr};
     UI::Button* m_PlayButton{nullptr};
     UI::Button* m_InspectButton{nullptr};
@@ -253,12 +274,12 @@ private:
     bool m_FirstRun{false};
 
     // new game dialog state, lives as long as the app
-    GameMode m_NewGameMode{GameMode::Local};
-    bool m_NewGameBlack{false};
-    bool m_NewGameJoin{false};
+    // 0 white, 1 random, 2 black
+    int m_EngineSide{0};
+    int m_HostSide{1};
+    std::string m_NewGameFen;
     bool m_NewGameEval{true};
     bool m_NewGameAssist{false};
-    std::string m_NewGameFen;
 
     // online
     Net::Session m_Net;

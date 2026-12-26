@@ -417,7 +417,7 @@ void BoardView::updateKingAlert(float deltaTime) {
 bool BoardView::canMove(int idx) const {
     const Chess::Piece piece = m_Game.ViewBoard().GetPieceAt(idx);
 
-    return m_Interactive && piece.Type != Chess::PieceType::None && piece.Color == m_Game.SideToMove();
+    return m_Interactive && piece.Type != Chess::PieceType::None && piece.Color == m_Game.ViewBoard().GetSideToMove();
 }
 
 bool BoardView::canGrab(int idx) const {
@@ -516,7 +516,7 @@ void BoardView::drop(int idx, bool animate, bool reportIllegal) {
             m_PromotionActive = true;
             m_PromotionAnimate = animate;
             m_PromotionTarget = static_cast<uint8_t>(idx);
-            m_PromotionColor = m_Game.SideToMove();
+            m_PromotionColor = m_Game.ViewBoard().GetSideToMove();
 
             if (OnPromotionPrompt) OnPromotionPrompt();
 

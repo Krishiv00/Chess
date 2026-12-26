@@ -440,6 +440,185 @@ std::string Notation::ToPgn(const PgnGame& game) {
     return pgn + line + "\n";
 }
 
+static std::optional<Move> parseSan(const Board& board, std::string san) {
+    std::erase_if(san,
+        [](char c) -> bool {
+            return (
+                c == '+' || c == '#' || c == '!' ||
+                c == '?' || c == '=' || c == '-'
+            );
+        }
+    );
+
+    const bool shortCastle = san == "OO" || san == "00";
+    const bool longCastle = san == "OOO" || san == "000";
+
+    char piece = 'P';
+    char promotion = 0;
+    std::string from, to;
+
+    if (!shortCastle && !longCastle) {
+        if (!san.empty() && std::string_view("KQRBN").find(san.front()) != std::string_view::npos) {
+            piece = san.front();
+            san.erase(0, 1);
+        }
+
+        if (!san.empty() && std::string_view("QRBNqrn").find(san.back()) != std::string_view::npos) {
+            promotion = static_cast<char>(std::toupper(static_cast<unsigned char>(san.back())));
+            san.pop_back();
+        }
+
+        std::erase(san, 'x');
+        if (san.size() < 2) return std::nullopt;
+
+        to = san.substr(san.size() - 2);
+        from = san.substr(0, san.size() - 2);
+    }
+
+    std::optional<Move> found;
+
+    for (int sq = 0; sq < 64; ++sq) {
+        const Piece mover = board.GetPieceAt(sq);
+        if (mover.Type == PieceType::None || mover.Color != board.GetSideToMove()) continue;
+
+        for (const Move move : board.GetLegalMoves(sq)) {
+            if (shortCastle || longCastle) {
+                if (!IsCastle(move.Flag) || HasFlag(move.Flag, MoveFlag::CastleKingSide) != shortCastle) continue;
+            } else {
+                if (std::toupper(static_cast<unsigned char>(PieceToChar(mover))) != piece) continue;
+                if (Notation::SquareName(move.TargetSquare) != to) continue;
+
+                const std::string name = Notation::SquareName(sq);
+                bool fits = true;
+                for (const char c : from) fits &= name.find(c) != std::string::npos;
+                if (!fits) continue;
+
+                if (IsPromotion(move.Flag) != (promotion != 0)) continue;
+                if (promotion && "PBNRQ"[static_cast<int>(PromotionPiece(move.Flag))] != promotion) continue;
+            }
+
+            if (found) return std::nullopt; // ambiguous
+            found = move;
+        }
+    }
+
+    return found;
+}
+
+std::optional<Notation::ParsedPgn> Notation::ParsePgn(std::string_view text, std::string& error) {
+    ParsedPgn parsed;
+    std::vector<std::string> tokens;
+    std::string token;
+    int depth = 0;
+    bool tagged = false;
+
+    const auto flush = [&]() {
+        if (!token.empty() && depth == 0) tokens.push_back(token);
+        token.clear();
+        };
+    const auto finished = [&]() {
+        return !tokens.empty() && (tokens.back() == "1-0" || tokens.back() == "0-1" || tokens.back() == "1/2-1/2" || tokens.back() == "*");
+        };
+
+    // byte order mark
+    if (text.starts_with("\xEF\xBB\xBF")) text.remove_prefix(3);
+
+    for (std::size_t i = 0; i < text.size() && !finished(); ++i) {
+        const char c = text[i];
+        const bool lineStart = i == 0 || text[i - 1] == '\n';
+
+        if (c == '{') {
+            flush();
+            i = text.find('}', i);
+            if (i == std::string_view::npos) break;
+        } else if (c == ';' || (c == '%' && lineStart)) {
+            flush();
+            i = text.find('\n', i);
+            if (i == std::string_view::npos) break;
+        } else if (c == '[' && depth == 0) {
+            flush();
+            if (!tokens.empty()) break; // the next game starts
+
+            const std::size_t open = text.find('"', i);
+            std::size_t close = open;
+            std::string value;
+
+            if (open != std::string_view::npos) {
+                for (close = open + 1; close < text.size() && text[close] != '"' && text[close] != '\n'; ++close) {
+                    if (text[close] == '\\' && close + 1 < text.size()) ++close;
+                    value += text[close];
+                }
+            }
+
+            const std::size_t end = close == std::string_view::npos ? close : text.find(']', close);
+            if (open == std::string_view::npos || end == std::string_view::npos) {
+                error = "That PGN has a broken header.";
+                return std::nullopt;
+            }
+
+            std::string key(text.substr(i + 1, open - i - 1));
+            std::erase(key, ' ');
+
+            if (key == "Event") parsed.Game.Event = value;
+            else if (key == "Date") parsed.Game.Date = value;
+            else if (key == "White") parsed.Game.White = value;
+            else if (key == "Black") parsed.Game.Black = value;
+            else if (key == "Result") parsed.Game.Result = value;
+            else if (key == "FEN") parsed.Game.StartFen = value;
+
+            tagged = true;
+            i = end;
+        } else if (c == '(') {
+            flush();
+            ++depth;
+        } else if (c == ')') {
+            token.clear();
+            if (depth) --depth;
+        } else if (std::isspace(static_cast<unsigned char>(c))) {
+            flush();
+        } else if (c == '.') {
+            // a move number, possibly glued to its move
+            if (!token.empty() && token.find_first_not_of("0123456789") == std::string::npos) token.clear();
+        } else {
+            token += c;
+        }
+    }
+    flush();
+
+    const std::optional<Placement> placement = ParseFen(parsed.Game.StartFen);
+    if (!placement || !IsPlausible(*placement)) {
+        error = "That PGN has an unplayable starting position.";
+        return std::nullopt;
+    }
+
+    parsed.Game.FirstSide = placement->SideToMove;
+    parsed.Game.FirstMoveNumber = placement->FullMoveNumber;
+
+    Board board(*placement);
+
+    for (const std::string& word : tokens) {
+        if (word == "1-0" || word == "0-1" || word == "1/2-1/2" || word == "*") break;
+        if (word[0] == '$' || word.find_first_not_of("!?0123456789") == std::string::npos) continue;
+
+        const std::optional<Move> move = parseSan(board, word);
+        if (!move) {
+            error = "Couldn't read move " + std::to_string(parsed.Moves.size() / 2 + 1) + ": " + word.substr(0, 16);
+            return std::nullopt;
+        }
+
+        parsed.Game.Moves.push_back(ToSan(board, *move));
+        parsed.Moves.push_back(*move);
+        board.DoMove(*move);
+    }
+
+    if (parsed.Moves.empty() && !tagged) {
+        error = "No PGN game found on the clipboard.";
+        return std::nullopt;
+    }
+
+    return parsed;
+}
+
 #pragma region Debug
 
 std::string Notation::Describe(const Board& board) {

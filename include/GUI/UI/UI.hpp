@@ -15,7 +15,7 @@
 
 namespace UI {
     enum class Icon : uint8_t {
-        Flip, Hint, Bolt, Skip, Inspect, Plus, Menu, Close, Minus, Cpu, Users, Globe, Notation, First, Prev, Next, Last, Undo,
+        Flip, Hint, Bolt, Skip, Inspect, Plus, Menu, Close, Minus, Cpu, Users, Host, Join, Share, First, Prev, Next, Last, Undo, Import,
         Count
     };
 
@@ -394,11 +394,13 @@ namespace UI {
         Tool, // icon above a small label
         IconOnly,
         Small,
+        Card, // icon beside a title and a note
     };
 
     class Button final : public Widget {
     private:
         std::string m_Label;
+        std::string m_Note;
         ButtonKind m_Kind;
         std::optional<UI::Icon> m_Icon;
         std::function<void()> m_OnClick;
@@ -416,6 +418,9 @@ namespace UI {
 
         inline Button& Width(float designUnits) noexcept {
             m_Width = designUnits; return *this;
+        }
+        inline Button& Note(std::string note) {
+            m_Note = std::move(note); return *this;
         }
         inline void SetLabel(std::string label) {
             m_Label = std::move(label);
@@ -707,6 +712,8 @@ namespace UI {
     private:
         std::string m_Text;
         float m_Size;
+        std::string m_Placeholder;
+        float m_MinHeight{0.f};
 
         mutable float m_WrapWidth{-1.f};
         mutable std::vector<std::string> m_Lines;
@@ -716,6 +723,21 @@ namespace UI {
     public:
         TextBlock(const Context& context, std::string text, float size = 13.f) :
             Widget(context), m_Text(std::move(text)), m_Size(size) {}
+
+        void SetText(std::string text) {
+            m_Text = std::move(text);
+            m_WrapWidth = -1.f;
+        }
+
+        // dim text shown while there is nothing else
+        TextBlock& Placeholder(std::string text) {
+            m_Placeholder = std::move(text); return *this;
+        }
+
+        // keeps a box its full size even with little text in it
+        TextBlock& MinHeight(float designUnits) noexcept {
+            m_MinHeight = designUnits; return *this;
+        }
 
         float PreferredHeight(float width) const override;
         void Render(const Painter& painter) const override;
@@ -804,16 +826,46 @@ namespace UI {
         }
     };
 
+    // white, random or black, as three small squares
+    class SidePicker final : public Widget {
+    private:
+        int& m_Value;
+        int m_Pressed{-1};
+
+        [[nodiscard]]
+        sf::FloatRect cell(int index) const;
+
+        [[nodiscard]]
+        int indexAt(sf::Vector2f position) const;
+
+    public:
+        SidePicker(const Context& context, int& value) : Widget(context), m_Value(value) {}
+
+        float PreferredHeight(float) const override {
+            return m_Ctx.Px(52.f);
+        }
+        void Render(const Painter& painter) const override;
+        bool OnPressed(sf::Vector2f position) override;
+        void OnReleased(sf::Vector2f position) override;
+        CursorKind CursorAt(sf::Vector2f position) const override;
+    };
+
     class TabView final : public Widget {
     private:
         struct Page {
             std::string Name;
             std::unique_ptr<ScrollView> View;
+            std::optional<UI::Icon> Icon;
+            std::string Section; // heading above this tab, empty = none
         };
 
         std::vector<Page> m_Pages;
+        std::string m_NextSection;
+        std::string m_Caption{"MENU"};
+        float m_Rail{168.f};
         Header m_Header;
         std::function<void(std::size_t)> m_OnReset;
+        std::function<std::string()> m_ActionLabel; // set when the bottom button is the main action
         std::size_t m_Active{0};
         int m_Hover{-1};
         bool m_ResetHover{false};
@@ -831,8 +883,29 @@ namespace UI {
         TabView(const Context& context, std::function<void()> onClose) :
             Widget(context), m_Header(context, "", std::move(onClose)) {}
 
-        void AddPage(std::string name, std::unique_ptr<Widget> content);
+        void AddPage(std::string name, std::unique_ptr<Widget> content, std::optional<UI::Icon> icon = std::nullopt);
+
+        inline void SetSidebar(std::string caption, float width) {
+            m_Caption = std::move(caption);
+            m_Rail = width;
+        }
         void SetActive(std::size_t index);
+
+        // the next page added starts a new group
+        inline void AddSection(std::string name) {
+            m_NextSection = std::move(name);
+        }
+
+        [[nodiscard]]
+        inline std::size_t Active() const noexcept {
+            return m_Active;
+        }
+
+        // one main button shared by all pages
+        inline void SetAction(std::function<std::string()> label, std::function<void(std::size_t)> onClick) {
+            m_ActionLabel = std::move(label);
+            m_OnReset = std::move(onClick);
+        }
 
         inline void SetOnReset(std::function<void(std::size_t)> onReset) {
             m_OnReset = std::move(onReset);

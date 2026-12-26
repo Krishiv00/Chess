@@ -20,6 +20,7 @@ enum class GameMode : uint8_t {
     Engine,
     Local,
     Online,
+    Review,
 };
 
 constexpr inline const char* ProfileNames[] = {

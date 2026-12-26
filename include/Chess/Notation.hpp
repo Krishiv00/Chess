@@ -51,6 +51,15 @@ namespace Chess::Notation {
     [[nodiscard]]
     std::string ToPgn(const PgnGame& game);
 
+    struct ParsedPgn {
+        PgnGame Game;
+        std::vector<Move> Moves;
+    };
+
+    // main line of the first game only, error says what is wrong
+    [[nodiscard]]
+    std::optional<ParsedPgn> ParsePgn(std::string_view text, std::string& error);
+
     // 1-0, 0-1, 1/2-1/2 or * if ongoing
     [[nodiscard]]
     std::string PgnResult(bool over, std::optional<PieceColor> winner);
