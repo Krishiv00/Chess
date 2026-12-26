@@ -66,8 +66,6 @@ void UciHandler::commandUci() const {
         << "option name Ponder Factor type spin default " << m_Engine.GetPonderFactor() << " min 0 max " << Chess::MaxPonderFactor << std::endl
         << "option name Threads type spin default " << m_Engine.GetThreads() << " min 1 max 128" << std::endl
         << "option name Hash type spin default " << m_Engine.GetHashSize() << " min 1 max 1024" << std::endl
-        << "option name SyzygyPath type string default <empty>" << std::endl
-        << "option name UCI_ShowWDL type check default false" << std::endl
         << "option name Clear Hash type button" << std::endl
         << "option name Minimum Thinking Time type spin default " << m_Engine.GetMinimumThinkingTime() << " min 0 max 5000" << std::endl
         << "option name Ponder type check default false" << std::endl
@@ -137,7 +135,8 @@ void UciHandler::commandPosition(const std::string& command) {
 
     // play the moves if any
     if (hasToken() && consumeToken() == "moves") {
-        while (hasToken()) doUciMove(consumeToken());
+        // the moves after a bad one belong to another position
+        while (hasToken() && doUciMove(consumeToken())) {}
     }
 }
 
@@ -410,12 +409,14 @@ void UciHandler::stopCurrentSearch() {
     m_Ponder.reset();
 }
 
-void UciHandler::doUciMove(const std::string& uci) {
+bool UciHandler::doUciMove(const std::string& uci) {
     if (const std::optional<Chess::Move> move = Chess::Notation::ParseUci(m_Game.GetBoard(), uci)) {
         m_Game.DoMove(*move);
-    } else {
-        std::cerr << "Invalid move: \"" << uci << "\"" << std::endl;
+        return true;
     }
+
+    std::cerr << "Invalid move: \"" << uci << "\"" << std::endl;
+    return false;
 }
 
 UciHandler::GoParams UciHandler::parseGoParams(const std::string& command) const {

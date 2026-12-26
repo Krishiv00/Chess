@@ -295,10 +295,14 @@ struct ThreadData {
         std::memset(ContCorr, 0, sizeof(ContCorr));
     }
 
-    // game length the history last faded at
-    std::size_t FadedAt{0};
+    // move of the game the history last faded at
+    int FadedAt{-1};
 
-    void BeginSearch(uint64_t rootHash, std::size_t gamePly) {
+    void BeginSearch(const Board& root) {
+        // from the board, a position set up from a FEN has no move history
+        const int gamePly = root.GetFullMoveNumber() * 2 + (root.GetSideToMove() == PieceColor::Black);
+        const uint64_t rootHash = root.GetHash();
+
         // history fades once per move of the game: a missed ponder and the search
         // after it are the same move, fading twice would cost ordering
         if (gamePly != FadedAt) {
@@ -581,11 +585,11 @@ private:
 
         // each side's pieces
         for (int c = 0; c < 2; ++c) {
-            const int off = c * 6;
+            const int off = c * Idx::Black;
             const unsigned int key = materialKey(
-                b.GetPieceMask(off + 1) | b.GetPieceMask(off + 2),
-                b.GetPieceMask(off + 3) | (b.GetPieceMask(off + 5) << 1),
-                b.GetPieceMask(off + 4) ^ b.GetPieceMask(off + 2)
+                b.GetPieceMask(off + Idx::Bishop) | b.GetPieceMask(off + Idx::Knight),
+                b.GetPieceMask(off + Idx::Rook) | (b.GetPieceMask(off + Idx::King) << 1),
+                b.GetPieceMask(off + Idx::Queen) ^ b.GetPieceMask(off + Idx::Knight)
             );
 
             out[count++] = &m_Data.NonPawnCorr[side][c][key];
@@ -593,8 +597,8 @@ private:
 
         // minor pieces
         out[count++] = &m_Data.MinorCorr[side][materialKey(
-            b.GetPieceMask(1) | b.GetPieceMask(2), b.GetPieceMask(7) | b.GetPieceMask(8),
-            b.GetPieceMask(5) | b.GetPieceMask(11)
+            b.GetPieceMask(Idx::Bishop) | b.GetPieceMask(Idx::Knight), b.GetPieceMask(Idx::Black + Idx::Bishop) | b.GetPieceMask(Idx::Black + Idx::Knight),
+            b.GetPieceMask(Idx::King) | b.GetPieceMask(Idx::Black + Idx::King)
         )];
 
         // last two moves
@@ -793,9 +797,9 @@ static uint64_t SeeAttackers(
 ) noexcept {
     return occupancy & (
         // white pawn attackers sit where a black pawn on pos would attack
-        (MoveGen::LUTs::PawnAttacks[1][pos] & b.GetPieceMask(0)) |
+        (MoveGen::LUTs::PawnAttacks[1][pos] & b.GetPieceMask(Idx::Pawn)) |
         // black pawn attackers sit where a white pawn on pos would attack
-        (MoveGen::LUTs::PawnAttacks[0][pos] & b.GetPieceMask(6)) |
+        (MoveGen::LUTs::PawnAttacks[0][pos] & b.GetPieceMask(Idx::Black + Idx::Pawn)) |
         // attackers of pos still on the board
         (MoveGen::LUTs::KnightAttacks[pos] & knights) |
         (MoveGen::MagicBitboard::DiagonalAttacks(pos, occupancy) & diagSliders) |
@@ -823,11 +827,11 @@ int Worker::see(const Board& b, Move move) const {
     uint64_t occ = b.GetOccupancyMap() & ~IndexToMask(fromSq);
     if (isEnPassant) occ &= ~IndexToMask(EnPassantVictim(move));
 
-    const uint64_t bishopsMask = b.GetPieceMask(1) | b.GetPieceMask(7);
-    const uint64_t knightsMask = b.GetPieceMask(2) | b.GetPieceMask(8);
-    const uint64_t rooksMask = b.GetPieceMask(3) | b.GetPieceMask(9);
-    const uint64_t queensMask = b.GetPieceMask(4) | b.GetPieceMask(10);
-    const uint64_t kingsMask = b.GetPieceMask(5) | b.GetPieceMask(11);
+    const uint64_t bishopsMask = b.GetPieceMask(Idx::Bishop) | b.GetPieceMask(Idx::Black + Idx::Bishop);
+    const uint64_t knightsMask = b.GetPieceMask(Idx::Knight) | b.GetPieceMask(Idx::Black + Idx::Knight);
+    const uint64_t rooksMask = b.GetPieceMask(Idx::Rook) | b.GetPieceMask(Idx::Black + Idx::Rook);
+    const uint64_t queensMask = b.GetPieceMask(Idx::Queen) | b.GetPieceMask(Idx::Black + Idx::Queen);
+    const uint64_t kingsMask = b.GetPieceMask(Idx::King) | b.GetPieceMask(Idx::Black + Idx::King);
 
     const uint64_t diagSliders = bishopsMask | queensMask;
     const uint64_t orthSliders = rooksMask | queensMask;
@@ -842,7 +846,7 @@ int Worker::see(const Board& b, Move move) const {
     PieceColor side = InvertColor(b.GetPieceAt(fromSq).Color);
 
     while (true) {
-        const int colorOff = side == PieceColor::Black ? 6 : 0;
+        const int colorOff = side == PieceColor::Black ? Idx::Black : 0;
 
         // least valuable attacker of side
         uint64_t attacker = 0ull;
@@ -1229,7 +1233,7 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
         if (score <= alpha) return score;
     }
 
-    const int myOff = sideToMove == PieceColor::Black ? 6 : 0;
+    const int myOff = sideToMove == PieceColor::Black ? Idx::Black : 0;
 
     // null move pruning
     // give them a free move, if we still beat beta a real move will too
@@ -1241,7 +1245,7 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
         pruneEval >= beta &&
         endgameWeight < NullMaxEndgameWeight &&
         // not with only pawns + king, zugzwang
-        (b.GetPieceMask(myOff + 1) | b.GetPieceMask(myOff + 2) | b.GetPieceMask(myOff + 3) | b.GetPieceMask(myOff + 4))
+        (b.GetPieceMask(myOff + Idx::Bishop) | b.GetPieceMask(myOff + Idx::Knight) | b.GetPieceMask(myOff + Idx::Rook) | b.GetPieceMask(myOff + Idx::Queen))
     ) {
         Board copy = b;
         copy.DoNullMove();
@@ -2064,7 +2068,7 @@ struct Engine::Impl {
     }
 
     void beginSearch(const Game& game) {
-        MainData->BeginSearch(game.GetBoard().GetHash(), game.GetHistory().size());
+        MainData->BeginSearch(game.GetBoard());
         TT.NewSearch();
     }
 
@@ -2090,7 +2094,7 @@ private:
 public:
     HelperPool(
         SearchState& state, const Board& root, std::vector<std::unique_ptr<ThreadData>>& data,
-        unsigned int threads, unsigned int pawnTableMb, std::size_t gamePly
+        unsigned int threads, unsigned int pawnTableMb
     ) : m_State(state) {
         const unsigned int count = std::clamp(threads, 1u, 128u) - 1u;
 
@@ -2100,7 +2104,7 @@ public:
         }
 
         for (unsigned int i = 0u; i < count; ++i) {
-            data[i]->BeginSearch(root.GetHash(), gamePly);
+            data[i]->BeginSearch(root);
 
             m_Workers.push_back(std::make_unique<Worker>(state, *data[i], false));
         }
@@ -2302,7 +2306,7 @@ SearchResult Engine::Impl::search(
     Move bestMove = rootMoves[0];
     int bestScore = -Inf;
 
-    HelperPool helpers(state, root, HelperData, Threads.load(), MainData->PawnTT.GetSize(), game.GetHistory().size());
+    HelperPool helpers(state, root, HelperData, Threads.load(), MainData->PawnTT.GetSize());
     helperPool = &helpers;
 
     const int maxDepth = timed ? MaxDepth : limit;

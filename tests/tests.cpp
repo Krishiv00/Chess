@@ -1215,7 +1215,7 @@ static void RegisterTests() {
     RegisterTest("Engine: finds mate in one", []() {
         Chess::Engine engine(8);
         Chess::Game g; load(g, "6k1/5ppp/8/8/8/8/8/R5K1 w - - 0 1");
-        return Chess::Notation::ToUci(engine.FindBestMoveByDepth(g, 4, false)) == "a1a8";
+        return Chess::Notation::ToUci(engine.FindBestMoveByDepth(g, 4, false).Best) == "a1a8";
     });
 
     RegisterTest("Engine: reports mate scores", []() {
@@ -1224,7 +1224,7 @@ static void RegisterTests() {
 
         std::optional<int> mate;
         engine.SetInfoCallback([&](const Chess::SearchInfo& info) { mate = info.Mate; });
-        (void)engine.FindBestMoveByDepth(g, 4, false);
+        (void)engine.FindBestMoveByDepth(g, 4, false).Best;
 
         return mate && *mate == 1;
     });
@@ -1236,7 +1236,7 @@ static void RegisterTests() {
         const auto Run = [&](Chess::Engine& engine) {
             uint64_t nodes = 0; int score = 0;
             engine.SetInfoCallback([&](const Chess::SearchInfo& info) { nodes = info.Nodes; score = info.Score; });
-            const Chess::Move m = engine.FindBestMoveByDepth(g, 8, false);
+            const Chess::Move m = engine.FindBestMoveByDepth(g, 8, false).Best;
             return std::make_tuple(nodes, score, Chess::Notation::ToUci(m));
             };
 
@@ -1256,7 +1256,7 @@ static void RegisterTests() {
 
         Chess::Move best;
         std::jthread worker([&](std::stop_token stop) {
-            best = engine.FindBestMoveByFixedTime(g, std::numeric_limits<int>::max(), false, stop);
+            best = engine.FindBestMoveByFixedTime(g, std::numeric_limits<int>::max(), false, stop).Best;
         });
 
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
@@ -1275,7 +1275,7 @@ static void RegisterTests() {
         source.request_stop();
 
         const auto start = std::chrono::steady_clock::now();
-        const Chess::Move best = engine.FindBestMoveByFixedTime(g, 60000, false, source.get_token());
+        const Chess::Move best = engine.FindBestMoveByFixedTime(g, 60000, false, source.get_token()).Best;
         const auto elapsed = std::chrono::steady_clock::now() - start;
 
         return best && elapsed < std::chrono::seconds(2);
@@ -1286,7 +1286,7 @@ static void RegisterTests() {
         Chess::Game g; load(g, "r1bqkb1r/pppp1ppp/2n2n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4");
 
         const auto start = std::chrono::steady_clock::now();
-        const Chess::Move best = engine.FindBestMoveByFixedTime(g, 200, false);
+        const Chess::Move best = engine.FindBestMoveByFixedTime(g, 200, false).Best;
         const auto elapsed = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
 
         return best && elapsed > 150 && elapsed < 600;
@@ -1297,7 +1297,7 @@ static void RegisterTests() {
         engine.SetThreads(4);
 
         Chess::Game g; load(g, "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1");
-        const Chess::Move best = engine.FindBestMoveByDepth(g, 7, false);
+        const Chess::Move best = engine.FindBestMoveByDepth(g, 7, false).Best;
 
         return best && !g.GetBoard().GetLegalMoves(best.StartingSquare).empty();
     });
@@ -1307,7 +1307,7 @@ static void RegisterTests() {
         Chess::Engine engine(8);
         Chess::Game g; load(g, Chess::DefaultFEN);
 
-        const Chess::Move m = engine.FindBestMoveByDepth(g, 1, true);
+        const Chess::Move m = engine.FindBestMoveByDepth(g, 1, true).Best;
         return m && Chess::Notation::ParseUci(g.GetBoard(), Chess::Notation::ToUci(m)).has_value();
     });
 
@@ -1351,7 +1351,7 @@ static void RegisterTests() {
         Chess::Engine engine(8);
         Chess::Game g; load(g, "4k3/P7/8/8/8/8/8/4K3 w - - 0 1");
 
-        const Chess::Move best = engine.FindBestMoveByDepth(g, 6, false);
+        const Chess::Move best = engine.FindBestMoveByDepth(g, 6, false).Best;
 
         return best && Chess::IsPromotion(best.Flag) && Chess::PromotionPiece(best.Flag) == Chess::PieceType::Queen;
     });
@@ -1365,7 +1365,7 @@ static void RegisterTests() {
         engine.SetInfoCallback([&](const Chess::SearchInfo& info) { depth = info.Depth; });
 
         const auto start = std::chrono::steady_clock::now();
-        const Chess::Move best = engine.FindBestMoveByFixedTime(g, 5000, false);
+        const Chess::Move best = engine.FindBestMoveByFixedTime(g, 5000, false).Best;
         const auto elapsed = std::chrono::steady_clock::now() - start;
 
         return Chess::Notation::ToUci(best) == "a1a8" && depth == 1 && elapsed < std::chrono::seconds(1);
@@ -1378,7 +1378,7 @@ static void RegisterTests() {
         std::optional<int> mate;
         engine.SetInfoCallback([&](const Chess::SearchInfo& info) { mate = info.Mate; });
 
-        const Chess::Move best = engine.FindBestMoveByDepth(g, 10, false);
+        const Chess::Move best = engine.FindBestMoveByDepth(g, 10, false).Best;
 
         return Chess::Notation::ToUci(best) == "f2e1" && mate && *mate == 3;
     });
@@ -1389,7 +1389,7 @@ static void RegisterTests() {
 
         std::optional<int> mate;
         engine.SetInfoCallback([&](const Chess::SearchInfo& info) { mate = info.Mate; });
-        (void)engine.FindBestMoveByDepth(g, 8, false);
+        (void)engine.FindBestMoveByDepth(g, 8, false).Best;
 
         return mate && *mate == -2;
     });
@@ -1401,7 +1401,7 @@ static void RegisterTests() {
         int reports = 0;
         engine.SetInfoCallback([&](const Chess::SearchInfo&) { ++reports; });
 
-        const Chess::Move best = engine.FindBestMoveByDepth(g, 6, false);
+        const Chess::Move best = engine.FindBestMoveByDepth(g, 6, false).Best;
 
         return Chess::Notation::ToUci(best) == "a8b8" && reports == 1;
     });
@@ -1413,7 +1413,7 @@ static void RegisterTests() {
         load(mated, "R5k1/5ppp/8/8/8/8/8/6K1 b - - 0 1");
         load(stalemate, "7k/5Q2/6K1/8/8/8/8/8 b - - 0 1");
 
-        return !engine.FindBestMoveByDepth(mated, 4, false) && !engine.FindBestMoveByDepth(stalemate, 4, false);
+        return !engine.FindBestMoveByDepth(mated, 4, false).Best && !engine.FindBestMoveByDepth(stalemate, 4, false).Best;
     });
 
     // search sees repetitions held in the game history
@@ -1426,7 +1426,7 @@ static void RegisterTests() {
         if (!doMove(g, s, "e1d1") || !doMove(g, s, "e8d8")) return false;
 
         Chess::Engine engine(8);
-        const Chess::Move best = engine.FindBestMoveByDepth(g, 8, false);
+        const Chess::Move best = engine.FindBestMoveByDepth(g, 8, false).Best;
 
         // d1e1 = 3rd occurrence, engine is a rook up
         return best && Chess::Notation::ToUci(best) != "d1e1";

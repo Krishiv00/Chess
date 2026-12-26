@@ -11,7 +11,8 @@ CODE = re.compile(r"^[A-HJKMNP-Z2-9]{6}$")
 KEY = re.compile(r"^[A-HJKMNP-Z2-9]{16}$")
 
 MAX_ROOMS = 500
-MAX_REQUESTS = 200
+MAX_REQUESTS = 2 * MAX_ROOMS + 200
+SOCKET_TIMEOUT = 30
 MAX_BODY = 4096
 MAX_LINES = 32
 LINE_LIMIT = 256
@@ -21,7 +22,7 @@ GAME_MAX_SECONDS = 6 * 3600
 GAME_MAX_BYTES = 1_000_000
 POLL_MAX = 20
 
-lock = threading.Condition()
+lock = threading.Lock()
 rooms = {}
 requests = 0
 
@@ -53,9 +54,14 @@ def new_room(owner):
         "guest_key": None,
         "queue": {"host": [], "guest": []},
         "bytes": {"host": 0, "guest": 0},
+        "changed": threading.Condition(lock),
         "seen": now(),
         "born": now(),
     }
+
+
+def drop_room(code):
+    rooms.pop(code)["changed"].notify_all()
 
 
 def cleanup():
@@ -68,9 +74,7 @@ def cleanup():
             ]
 
             for code in expired:
-                del rooms[code]
-
-            lock.notify_all()
+                drop_room(code)
 
 
 def do_host(code, key):
@@ -86,8 +90,10 @@ def do_host(code, key):
         if room is None and len(rooms) >= MAX_ROOMS:
             return 503, "FULL"
 
+        if room:
+            drop_room(code)
+
         rooms[code] = new_room(key)
-        lock.notify_all()
 
         return 200, "OK " + rooms[code]["host_key"]
 
@@ -103,7 +109,7 @@ def do_join(code):
             room["guest_key"] = new_key()
             room["queue"]["host"].append("PAIRED")
             room["seen"] = now()
-            lock.notify_all()
+            room["changed"].notify_all()
             return 200, "OK " + room["guest_key"]
 
         if room:
@@ -136,7 +142,7 @@ def do_poll(code, key, wait):
             if remaining <= 0:
                 return 204, ""
 
-            lock.wait(remaining)
+            room["changed"].wait(remaining)
 
 
 def do_send(code, key, lines):
@@ -158,13 +164,12 @@ def do_send(code, key, lines):
             room["bytes"][role] += len(line) + 1
 
             if len(line) > LINE_LIMIT or room["bytes"][role] > GAME_MAX_BYTES or len(target) >= QUEUE_LIMIT:
-                del rooms[code]
-                lock.notify_all()
+                drop_room(code)
                 return 404, ""
 
             target.append(line)
 
-        lock.notify_all()
+        room["changed"].notify_all()
 
     return 200, ""
 
@@ -172,6 +177,7 @@ def do_send(code, key, lines):
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "relay"
+    timeout = SOCKET_TIMEOUT
 
     def reply(self, status, body=""):
         data = body.encode("ascii", "replace")
@@ -229,7 +235,7 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     ThreadingHTTPServer.daemon_threads = True
-    ThreadingHTTPServer.request_queue_size = 64
+    ThreadingHTTPServer.request_queue_size = 256
     threading.Thread(target=cleanup, daemon=True).start()
     print(f"Relay listening on port {PORT}", flush=True)
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()

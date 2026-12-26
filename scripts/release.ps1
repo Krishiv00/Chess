@@ -22,17 +22,36 @@ $NotesTemplate = @'
 ### Fixed
 -
 
-## Downloads
-
-- **chess-gui-vX.X.X-windows.zip**: extract it and run `Chess++.exe`.
-- **UCI engine** (single exe): add it to any UCI-compatible GUI such as Arena or Cute Chess. No install needed.
+{DOWNLOADS}
 
 ## Notes
 
-- Windows 64-bit only. No installer or extra DLLs needed.
-- Windows SmartScreen may warn about an unrecognized app because the exe isn't code-signed. Click **More info**, then **Run anyway**.
+- **Windows:** unzip and run `Chess++GUI.exe`. If SmartScreen warns, click **More info**, then **Run anyway**.
+- **macOS 13.3+:** unzip and open `Chess++GUI.app`. It isn't notarized, so the first time go to **System Settings > Privacy & Security** and click **Open Anyway**. For the engine, run `xattr -dr com.apple.quarantine Chess++UCI` in Terminal.
+- **Linux (Ubuntu 24.04 or newer):** make the AppImage executable (**Properties > Permissions**, or `chmod +x` on the file), then double-click it.
+- The UCI engine is for chess programs such as Arena or Cute Chess: add it there as a new engine.
 - Found a bug? Please open an [issue](../../issues).
 '@
+
+function Get-Downloads([string]$version) {
+    $repo = "$(& gh repo view --json url --jq '.url')".Trim()
+    if ($LASTEXITCODE -ne 0 -or -not $repo) { throw "Could not read the repository URL with gh." }
+    $systems = @(
+        @("Windows 64-bit",      "windows-x86_64", "zip",      "exe"),
+        @("Linux x86-64",        "linux-x86_64",   "AppImage", "tar.gz"),
+        @("Linux ARM64",         "linux-arm64",    "AppImage", "tar.gz"),
+        @("macOS Apple Silicon", "macos-arm64",    "zip",      "zip"),
+        @("macOS Intel",         "macos-x86_64",   "zip",      "zip")
+    )
+    $rows = @("## Downloads", "", "| System | GUI | UCI engine |", "| --- | --- | --- |")
+    foreach ($s in $systems) {
+        $cells = foreach ($f in @("chess-gui-$version-$($s[1]).$($s[2])", "chess-uci-$version-$($s[1]).$($s[3])")) {
+            "[$f]($repo/releases/download/$version/$f)"
+        }
+        $rows += "| $($s[0]) | $($cells[0]) | $($cells[1]) |"
+    }
+    return $rows -join "`n"
+}
 
 function Invoke-Checked([string]$exe, [string[]]$arguments) {
     & $exe @arguments
@@ -63,17 +82,9 @@ function Edit-Notes([string]$seed) {
     return $text
 }
 
-function Build-Assets {
-    $make = if (Get-Command mingw32-make -ErrorAction SilentlyContinue) { "mingw32-make" } else { "make" }
-    Write-Host "`n==> Building..." -ForegroundColor Cyan
-    Invoke-Checked $make @("clean")
-    Invoke-Checked $make @("release")
-
-    foreach ($p in @($script:uciExe, "$($script:guiDir)\Chess++.exe", "$($script:guiDir)\Resources")) {
-        if (-not (Test-Path $p)) { throw "Expected build output missing: $p" }
-    }
-    if (Test-Path $script:guiZip) { Remove-Item $script:guiZip -Force }
-    Compress-Archive -Path "$($script:guiDir)\*" -DestinationPath $script:guiZip
+function Start-Build {
+    Invoke-Checked gh @("workflow", "run", "release.yml", "--ref", $Version, "-f", "tag=$Version")
+    Write-Host "`nBuilding on GitHub. Follow it with: gh run watch"
 }
 
 if (-not $Version) {
@@ -91,10 +102,6 @@ if (-not $Version) {
 }
 if ($Version -notmatch '^v') { $Version = "v$Version" }
 
-$script:uciExe = "dist\Chess++.exe"
-$script:guiDir = "dist\GUI"
-$script:guiZip = Join-Path $env:TEMP "chess-gui-$Version-windows.zip"
-
 $branch = (git rev-parse --abbrev-ref HEAD).Trim()
 $sha = (git rev-parse HEAD).Trim()
 
@@ -111,9 +118,18 @@ if (Test-ReleaseExists $Version) {
     $doNotes = $choice -in @("1", "3")
     $doAssets = $choice -in @("2", "3")
 
+    $moveTag = $false
+    if ($doAssets) {
+        $moveTag = (Read-Host "Also move tag $Version to your current commit ($($sha.Substring(0,7)))? (y/N)") -match '^[yY]'
+    }
+
     $notesText = ""
     if ($doNotes) {
         $current = (& gh release view $Version --json body --jq ".body") -join "`n"
+        if ($moveTag) {
+            $table = (Get-Downloads $Version) + "`n`n"
+            $current = [regex]::Replace($current, '(?ms)^## Downloads.*?(?=^## |\z)', { $table })
+        }
         $notesText = Edit-Notes $current
         if (-not $notesText) {
             Write-Host "Notes came back empty, so the existing notes will be left alone." -ForegroundColor Yellow
@@ -121,11 +137,6 @@ if (Test-ReleaseExists $Version) {
         }
     }
 
-    $moveTag = $false
-    if ($doAssets) {
-        $moveTag = (Read-Host "Also move tag $Version to your current commit ($($sha.Substring(0,7)))? (y/N)") -match '^[yY]'
-        Build-Assets
-    }
     if (-not $doNotes -and -not $doAssets) {
         Write-Host "Nothing to do."
         exit 0
@@ -133,7 +144,7 @@ if (Test-ReleaseExists $Version) {
 
     Write-Host "`nReady to update $Version" -ForegroundColor Yellow
     if ($doNotes) { Write-Host "  - replace release notes" }
-    if ($doAssets) { Write-Host "  - replace files: $(Split-Path $script:uciExe -Leaf), $(Split-Path $script:guiZip -Leaf)" }
+    if ($doAssets) { Write-Host "  - rebuild and replace the files" }
     if ($moveTag) { Write-Host "  - move tag $Version to $($sha.Substring(0,7))" }
     Write-Host ""
     if ((Read-Host "Apply? (y/N)") -notmatch '^[yY]') {
@@ -141,34 +152,27 @@ if (Test-ReleaseExists $Version) {
         exit 0
     }
 
-    if ($doAssets) {
-        if ($moveTag) {
-            Invoke-Checked git @("push", "origin", $branch)
-            Invoke-Checked git @("tag", "-f", $Version, $sha)
-            Invoke-Checked git @("push", "-f", "origin", "refs/tags/$Version")
-        }
-        foreach ($name in (& gh release view $Version --json assets --jq ".assets[].name")) {
-            if ($name) { Invoke-Checked gh @("release", "delete-asset", $Version, $name, "--yes") }
-        }
-        Invoke-Checked gh @("release", "upload", $Version, $script:uciExe, $script:guiZip)
+    if ($moveTag) {
+        Invoke-Checked git @("push", "origin", $branch)
+        Invoke-Checked git @("tag", "-f", $Version, $sha)
+        Invoke-Checked git @("push", "-f", "origin", "refs/tags/$Version")
     }
     if ($doNotes) { Invoke-Checked gh @("release", "edit", $Version, "--notes-file", $script:notesFile) }
+    if ($doAssets) { Start-Build }
 
-    Remove-Item $script:guiZip, $script:notesFile -Force -ErrorAction SilentlyContinue
+    Remove-Item $script:notesFile -Force -ErrorAction SilentlyContinue
     Write-Host "`nDone: $Version updated." -ForegroundColor Green
     exit 0
 }
 
 $Prerelease = $Prerelease -or ((Read-Host "Pre-release? (y/N)") -match '^[yY]')
 
-$notesText = Edit-Notes ($NotesTemplate.Replace("vX.X.X", $Version))
+$notesText = Edit-Notes ($NotesTemplate.Replace("vX.X.X", $Version).Replace("{DOWNLOADS}", (Get-Downloads $Version)))
 if (-not $notesText) { Write-Host "Notes are empty; GitHub will auto-generate them from commits." -ForegroundColor Yellow }
 
-Build-Assets
-
-Write-Host "`nReady to publish $Version" -ForegroundColor Yellow
-Write-Host "  - $(Split-Path $script:uciExe -Leaf)"
-Write-Host "  - $(Split-Path $script:guiZip -Leaf)"
+Write-Host "`nReady to publish $Version from $($sha.Substring(0,7))" -ForegroundColor Yellow
+Write-Host "  - GitHub builds Windows, Linux and macOS"
+Write-Host "  - the release stays a draft until all of them succeed"
 Write-Host ""
 if ((Read-Host "Publish? (y/N)") -notmatch '^[yY]') {
     Write-Host "Aborted. Nothing published."
@@ -176,13 +180,13 @@ if ((Read-Host "Publish? (y/N)") -notmatch '^[yY]') {
 }
 
 Invoke-Checked git @("push", "origin", $branch)
+Invoke-Checked git @("tag", "-f", $Version, $sha)
+Invoke-Checked git @("push", "-f", "origin", "refs/tags/$Version")
 
-$ghArgs = @("release", "create", $Version, $script:uciExe, $script:guiZip,
-            "--target", $sha, "--title", "Chess++ $Version")
+$ghArgs = @("release", "create", $Version, "--draft", "--verify-tag", "--title", "Chess++ $Version")
 if ($notesText) { $ghArgs += @("--notes-file", $script:notesFile) } else { $ghArgs += "--generate-notes" }
 if ($Prerelease) { $ghArgs += "--prerelease" }
 Invoke-Checked gh $ghArgs
+Start-Build
 
-Remove-Item $script:guiZip, $script:notesFile -Force -ErrorAction SilentlyContinue
-Invoke-Checked git @("fetch", "--tags", "origin")
-Write-Host "`nDone: $Version published." -ForegroundColor Green
+Remove-Item $script:notesFile -Force -ErrorAction SilentlyContinue

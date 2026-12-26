@@ -30,7 +30,7 @@ private:
     void runSearch(const Chess::Game& game, const GoParams& params, const std::shared_ptr<Chess::PonderControl>& control, bool ownBook, bool ponder, std::stop_token stop);
     void commandPonderHit();
 
-    void doUciMove(const std::string& uci);
+    bool doUciMove(const std::string& uci);
 
     void commandStop();
     void commandUci() const;

@@ -164,8 +164,8 @@ static inline Score MobilityScore(int pt, int n) noexcept {
 [[nodiscard]]
 static inline int NonPawnMaterial(const uint64_t* pm, int c) noexcept {
     return (
-        300 * (NumBitsOn(pm[c * 6 + 1]) + NumBitsOn(pm[c * 6 + 2])) +
-        500 * NumBitsOn(pm[c * 6 + 3]) + 900 * NumBitsOn(pm[c * 6 + 4])
+        300 * (NumBitsOn(pm[c * Idx::Black + Idx::Bishop]) + NumBitsOn(pm[c * Idx::Black + Idx::Knight])) +
+        500 * NumBitsOn(pm[c * Idx::Black + Idx::Rook]) + 900 * NumBitsOn(pm[c * Idx::Black + Idx::Queen])
     );
 }
 
@@ -213,11 +213,11 @@ static constexpr inline uint64_t PawnDoubleAttacksBB(int c, uint64_t pawns) noex
 
 static Score EvalPawnsAndKing(const Board& b, int c, uint64_t& passedOut) noexcept {
     const bool black = c == 1;
-    const int off = c * 6;
+    const int off = c * Idx::Black;
     const int e = c ^ 1;
 
-    const uint64_t pawns = b.GetPieceMasks()[off];
-    const uint64_t enemyPawns = b.GetPieceMasks()[e * 6];
+    const uint64_t pawns = b.GetPieceMasks()[off + Idx::Pawn];
+    const uint64_t enemyPawns = b.GetPieceMasks()[e * Idx::Black + Idx::Pawn];
 
     Score s;
     int fileCounts[Files] = {};
@@ -304,7 +304,7 @@ static Score EvalPawnsAndKing(const Board& b, int c, uint64_t& passedOut) noexce
 
     // king: pst + pawn shield + open files in front
     {
-        const int kingSq = MaskToIndex(b.GetPieceMasks()[off + 5]);
+        const int kingSq = MaskToIndex(b.GetPieceMasks()[off + Idx::King]);
 
         s += Score(Tables::Pst::Mg(5, kingSq, black), Tables::Pst::Eg(5, kingSq, black));
 
@@ -357,15 +357,15 @@ static Score EvalPassers(
     const int e = c ^ 1;
     const uint64_t* pm = b.GetPieceMasks();
 
-    const int ownKing = MaskToIndex(pm[c * 6 + 5]);
-    const int oppKing = MaskToIndex(pm[e * 6 + 5]);
+    const int ownKing = MaskToIndex(pm[c * Idx::Black + Idx::King]);
+    const int oppKing = MaskToIndex(pm[e * Idx::Black + Idx::King]);
 
     // enemy has only king + pawns, only its king can stop a passer
-    const bool onlyKingDefends = !(pm[e * 6 + 1] | pm[e * 6 + 2] | pm[e * 6 + 3] | pm[e * 6 + 4]);
+    const bool onlyKingDefends = !(pm[e * Idx::Black + Idx::Bishop] | pm[e * Idx::Black + Idx::Knight] | pm[e * Idx::Black + Idx::Rook] | pm[e * Idx::Black + Idx::Queen]);
 
     const uint64_t ownOcc = b.GetOccupancyMap(static_cast<PieceColor>(c));
     const uint64_t enemyOcc = b.GetOccupancyMap(static_cast<PieceColor>(e));
-    const uint64_t rooksAndQueens = pm[3] | pm[4] | pm[9] | pm[10];
+    const uint64_t rooksAndQueens = pm[Idx::Rook] | pm[Idx::Queen] | pm[Idx::Black + Idx::Rook] | pm[Idx::Black + Idx::Queen];
 
     Score s;
 
@@ -434,10 +434,10 @@ static Score EvalPieces(
 ) noexcept {
     const uint64_t* pm = b.GetPieceMasks();
     const uint64_t colorOcc[2] = {occW, occB};
-    const uint64_t allPawns = pm[0] | pm[6];
+    const uint64_t allPawns = pm[Idx::Pawn] | pm[Idx::Black + Idx::Pawn];
 
-    am.byPiece[0][0] = PawnAttacksBB(0, pm[0]);
-    am.byPiece[1][0] = PawnAttacksBB(1, pm[6]);
+    am.byPiece[0][Idx::Pawn] = PawnAttacksBB(0, pm[Idx::Pawn]);
+    am.byPiece[1][Idx::Pawn] = PawnAttacksBB(1, pm[Idx::Black + Idx::Pawn]);
 
     int kingSq[2];
     // everything attacked so far by a color
@@ -445,17 +445,17 @@ static Score EvalPieces(
 
     // attack maps start with pawns and kings
     for (int c = 0; c < 2; ++c) {
-        kingSq[c] = MaskToIndex(pm[c * 6 + 5]);
-        am.byPiece[c][5] = MoveGen::LUTs::KingAttacks[kingSq[c]];
+        kingSq[c] = MaskToIndex(pm[c * Idx::Black + Idx::King]);
+        am.byPiece[c][Idx::King] = MoveGen::LUTs::KingAttacks[kingSq[c]];
 
-        running[c] = am.byPiece[c][0] | am.byPiece[c][5];
-        am.twice[c] = (am.byPiece[c][0] & am.byPiece[c][5]) | PawnDoubleAttacksBB(c, pm[c * 6]);
+        running[c] = am.byPiece[c][Idx::Pawn] | am.byPiece[c][Idx::King];
+        am.twice[c] = (am.byPiece[c][Idx::Pawn] & am.byPiece[c][Idx::King]) | PawnDoubleAttacksBB(c, pm[c * Idx::Black + Idx::Pawn]);
     }
 
     // squares an enemy pawn can ever attack
-    const uint64_t pawnSpan[2] = {ForwardFill(0, am.byPiece[0][0]), ForwardFill(1, am.byPiece[1][0])};
+    const uint64_t pawnSpan[2] = {ForwardFill(0, am.byPiece[0][Idx::Pawn]), ForwardFill(1, am.byPiece[1][Idx::Pawn])};
     // blocked pawns
-    const uint64_t blockedPawns[2] = {pm[0] & (occ << 8), pm[6] & (occ >> 8)};
+    const uint64_t blockedPawns[2] = {pm[Idx::Pawn] & (occ << 8), pm[Idx::Black + Idx::Pawn] & (occ >> 8)};
 
     // mobility squares: not own pieces, not enemy pawn controlled
     uint64_t mobilityArea[2];
@@ -469,20 +469,20 @@ static Score EvalPieces(
 
     // piece terms for both sides
     for (int c = 0; c < 2; ++c) {
-        const int off = c * 6;
+        const int off = c * Idx::Black;
         const int e = c ^ 1;
         const uint64_t myOcc = colorOcc[c];
-        const uint64_t enemyPawnAttacks = am.byPiece[e][0];
+        const uint64_t enemyPawnAttacks = am.byPiece[e][Idx::Pawn];
 
         const uint64_t area = ~myOcc & ~enemyPawnAttacks;
         mobilityArea[c] = area;
 
         const uint64_t zone = EvalLUTs::KingZone[e][kingSq[e]];
 
-        const uint64_t forkTargets = pm[e * 6 + 3] | pm[e * 6 + 4] | pm[e * 6 + 5];
+        const uint64_t forkTargets = pm[e * Idx::Black + Idx::Rook] | pm[e * Idx::Black + Idx::Queen] | pm[e * Idx::Black + Idx::King];
 
         // outposts: enemy half, defended by our pawn, no enemy pawn can attack
-        const uint64_t outposts = OutpostRanks[c] & am.byPiece[c][0] & ~pawnSpan[e];
+        const uint64_t outposts = OutpostRanks[c] & am.byPiece[c][Idx::Pawn] & ~pawnSpan[e];
 
         Score s;
 
@@ -518,7 +518,7 @@ static Score EvalPieces(
             };
 
         // bishops
-        for (uint64_t tmp = pm[off + 1]; tmp; tmp &= tmp - 1) {
+        for (uint64_t tmp = pm[off + Idx::Bishop]; tmp; tmp &= tmp - 1) {
             const int sq = MaskToIndex(tmp);
             const uint64_t atk = MoveGen::MagicBitboard::DiagonalAttacks(sq, occ);
             addAttacks(1, atk);
@@ -531,7 +531,7 @@ static Score EvalPieces(
                 minorTerms(sq, atk, true);
 
                 // bad bishop: own pawns on its color, worse if the central ones are blocked
-                const int sameColor = NumBitsOn(pm[off] & (IsLightSquare(sq) ? LightSquaresMask : ~LightSquaresMask));
+                const int sameColor = NumBitsOn(pm[off + Idx::Pawn] & (IsLightSquare(sq) ? LightSquaresMask : ~LightSquaresMask));
                 s += BadBishop * (sameColor * (1 + NumBitsOn(blockedPawns[c] & CenterFilesMask)));
 
                 // long diagonal bishop seeing both center squares through pawns
@@ -539,10 +539,10 @@ static Score EvalPieces(
             }
         }
 
-        if (NumBitsOn(pm[off + 1]) >= 2) s += BishopPair;
+        if (NumBitsOn(pm[off + Idx::Bishop]) >= 2) s += BishopPair;
 
         // knights
-        for (uint64_t tmp = pm[off + 2]; tmp; tmp &= tmp - 1) {
+        for (uint64_t tmp = pm[off + Idx::Knight]; tmp; tmp &= tmp - 1) {
             const int sq = MaskToIndex(tmp);
             const uint64_t atk = MoveGen::LUTs::KnightAttacks[sq];
             addAttacks(2, atk);
@@ -558,7 +558,7 @@ static Score EvalPieces(
         }
 
         // rooks
-        for (uint64_t tmp = pm[off + 3]; tmp; tmp &= tmp - 1) {
+        for (uint64_t tmp = pm[off + Idx::Rook]; tmp; tmp &= tmp - 1) {
             const int sq = MaskToIndex(tmp);
             const uint64_t atk = MoveGen::MagicBitboard::OrthogonalAttacks(sq, occ);
             addAttacks(3, atk);
@@ -568,8 +568,8 @@ static Score EvalPieces(
 
             // open / semi open file
             const uint64_t file = FileMask(ToFile(sq));
-            const bool noMine = !(file & pm[off]);
-            const bool noOpp = !(file & pm[e * 6]);
+            const bool noMine = !(file & pm[off + Idx::Pawn]);
+            const bool noOpp = !(file & pm[e * Idx::Black + Idx::Pawn]);
             if (noMine && noOpp) s += RookOpen;
             else if (noMine) s += RookSemi;
 
@@ -585,7 +585,7 @@ static Score EvalPieces(
 
                 // rook on 5th rank or beyond hitting pawns
                 if (Advance(c, sq) >= 4) {
-                    s += RookOnPawn * NumBitsOn(pm[e * 6] & MoveGen::MagicBitboard::OrthogonalAttacks(sq, 0ull));
+                    s += RookOnPawn * NumBitsOn(pm[e * Idx::Black + Idx::Pawn] & MoveGen::MagicBitboard::OrthogonalAttacks(sq, 0ull));
                 }
 
                 // behind our own passed pawn
@@ -596,7 +596,7 @@ static Score EvalPieces(
         }
 
         // queens
-        for (uint64_t tmp = pm[off + 4]; tmp; tmp &= tmp - 1) {
+        for (uint64_t tmp = pm[off + Idx::Queen]; tmp; tmp &= tmp - 1) {
             const int sq = MaskToIndex(tmp);
             const uint64_t atk = MoveGen::MagicBitboard::CombinedAttacks(sq, occ);
             addAttacks(4, atk);
@@ -611,15 +611,15 @@ static Score EvalPieces(
     }
 
     for (int c = 0; c < 2; ++c) {
-        am.all[c] = am.byPiece[c][0] | am.byPiece[c][1] | am.byPiece[c][2] |
-            am.byPiece[c][3] | am.byPiece[c][4] | am.byPiece[c][5];
+        am.all[c] = am.byPiece[c][Idx::Pawn] | am.byPiece[c][Idx::Bishop] | am.byPiece[c][Idx::Knight] |
+            am.byPiece[c][Idx::Rook] | am.byPiece[c][Idx::Queen] | am.byPiece[c][Idx::King];
     }
 
     // king danger, threats, space, from attacker c's view
     for (int c = 0; c < 2; ++c) {
         const int e = c ^ 1;
-        const int off = c * 6;
-        const int eoff = e * 6;
+        const int off = c * Idx::Black;
+        const int eoff = e * Idx::Black;
 
         Score s; // positive = good for c
 
@@ -635,23 +635,23 @@ static Score EvalPieces(
             const uint64_t bishopChecks = MoveGen::MagicBitboard::DiagonalAttacks(kingSq[e], occ);
             const uint64_t rookChecks = MoveGen::MagicBitboard::OrthogonalAttacks(kingSq[e], occ);
 
-            if (am.byPiece[c][2] & knightChecks & safe) units[e] += CheckKnight;
-            if (am.byPiece[c][1] & bishopChecks & safe) units[e] += CheckBishop;
-            if (am.byPiece[c][3] & rookChecks & safe) units[e] += CheckRook;
-            if (am.byPiece[c][4] & (bishopChecks | rookChecks) & safe) units[e] += CheckQueen;
+            if (am.byPiece[c][Idx::Knight] & knightChecks & safe) units[e] += CheckKnight;
+            if (am.byPiece[c][Idx::Bishop] & bishopChecks & safe) units[e] += CheckBishop;
+            if (am.byPiece[c][Idx::Rook] & rookChecks & safe) units[e] += CheckRook;
+            if (am.byPiece[c][Idx::Queen] & (bishopChecks | rookChecks) & safe) units[e] += CheckQueen;
 
             {
                 // squares next to the king we hit that the defender barely covers (only king or queen,
                 // not twice)
                 const uint64_t zone = EvalLUTs::KingZone[e][kingSq[e]];
                 const uint64_t weakRing =
-                    zone & am.all[c] & ~am.twice[e] & (~am.all[e] | am.byPiece[e][5] | am.byPiece[e][4]);
+                    zone & am.all[c] & ~am.twice[e] & (~am.all[e] | am.byPiece[e][Idx::King] | am.byPiece[e][Idx::Queen]);
 
                 units[e] += WeakRingUnit * NumBitsOn(weakRing);
 
                 // knight / bishop covering the king's squares weakens the attack
-                if (am.byPiece[e][2] & am.byPiece[e][5]) units[e] += KnightDefUnit;
-                if (am.byPiece[e][1] & am.byPiece[e][5]) units[e] += BishopDefUnit;
+                if (am.byPiece[e][Idx::Knight] & am.byPiece[e][Idx::King]) units[e] += KnightDefUnit;
+                if (am.byPiece[e][Idx::Bishop] & am.byPiece[e][Idx::King]) units[e] += BishopDefUnit;
 
                 // attacks on the king's flank, in the defender's half
                 const uint64_t flank = am.all[c] & KingFlank[ToFile(kingSq[e])] & KingCamp[e];
@@ -664,7 +664,7 @@ static Score EvalPieces(
         int danger = units[e] * AttackerScale[std::min(attackers[e], 8)] / 100 + zoneHits[e] * ZoneHitUnit;
 
         // no queen = much weaker king attack
-        if (!pm[off + 4]) danger = danger * QueenlessPct / 100;
+        if (!pm[off + Idx::Queen]) danger = danger * QueenlessPct / 100;
 
         danger = std::clamp(danger, 0, DangerCap);
 
@@ -672,13 +672,13 @@ static Score EvalPieces(
 
         // threats
         {
-            const uint64_t eMinors = pm[eoff + 1] | pm[eoff + 2];
-            const uint64_t eRooks = pm[eoff + 3];
-            const uint64_t eQueens = pm[eoff + 4];
+            const uint64_t eMinors = pm[eoff + Idx::Bishop] | pm[eoff + Idx::Knight];
+            const uint64_t eRooks = pm[eoff + Idx::Rook];
+            const uint64_t eQueens = pm[eoff + Idx::Queen];
 
-            const uint64_t pawnAtk = am.byPiece[c][0];
-            const uint64_t minorAtk = am.byPiece[c][1] | am.byPiece[c][2];
-            const uint64_t rookAtk = am.byPiece[c][3];
+            const uint64_t pawnAtk = am.byPiece[c][Idx::Pawn];
+            const uint64_t minorAtk = am.byPiece[c][Idx::Bishop] | am.byPiece[c][Idx::Knight];
+            const uint64_t rookAtk = am.byPiece[c][Idx::Rook];
 
             // pawns attacking pieces
             s += PawnAttackMinor * NumBitsOn(pawnAtk & eMinors);
@@ -695,38 +695,38 @@ static Score EvalPieces(
             {
                 // weak = attacked and not strongly protected:
                 // pawn protected, or defended twice while we don't attack twice
-                const uint64_t eNoKing = colorOcc[e] & ~pm[eoff + 5];
-                const uint64_t stronglyProtected = am.byPiece[e][0] | (am.twice[e] & ~am.twice[c]);
+                const uint64_t eNoKing = colorOcc[e] & ~pm[eoff + Idx::King];
+                const uint64_t stronglyProtected = am.byPiece[e][Idx::Pawn] | (am.twice[e] & ~am.twice[c]);
                 const uint64_t weak = eNoKing & ~stronglyProtected & am.all[c];
 
                 // minors hitting weak pieces (rooks / queens covered above)
                 uint64_t t = weak & minorAtk;
-                s += WeakPawnByMinor * NumBitsOn(t & pm[eoff]);
-                s += WeakKnightByMinor * NumBitsOn(t & pm[eoff + 2]);
-                s += WeakBishopByMinor * NumBitsOn(t & pm[eoff + 1]);
+                s += WeakPawnByMinor * NumBitsOn(t & pm[eoff + Idx::Pawn]);
+                s += WeakKnightByMinor * NumBitsOn(t & pm[eoff + Idx::Knight]);
+                s += WeakBishopByMinor * NumBitsOn(t & pm[eoff + Idx::Bishop]);
 
                 // rooks hitting weak pieces
                 t = weak & rookAtk;
-                s += WeakPawnByRook * NumBitsOn(t & pm[eoff]);
+                s += WeakPawnByRook * NumBitsOn(t & pm[eoff + Idx::Pawn]);
                 s += WeakMinorByRook * NumBitsOn(t & eMinors);
                 s += WeakRookByRook * NumBitsOn(t & eRooks);
 
                 // our king can take a weak piece
-                if (weak & am.byPiece[c][5]) s += KingThreat;
+                if (weak & am.byPiece[c][Idx::King]) s += KingThreat;
 
                 // hanging: weak and undefended, or attacked twice with a non pawn target
                 const uint64_t hanging = weak & (~am.all[e] | (ePieces & am.twice[c]));
                 s += HangingPiece * NumBitsOn(hanging & ePieces);
-                s += HangingPawn * NumBitsOn(hanging & pm[eoff]);
+                s += HangingPawn * NumBitsOn(hanging & pm[eoff + Idx::Pawn]);
 
                 // restricting enemy pieces
                 s += Restricted * NumBitsOn(am.all[e] & ~stronglyProtected & am.all[c]);
 
                 // safe pawn pushes that would attack something valuable
                 {
-                    uint64_t push = Forward(c, pm[off]) & ~occ;
+                    uint64_t push = Forward(c, pm[off + Idx::Pawn]) & ~occ;
                     push |= Forward(c, push & (c ? 0x0000000000FF0000ull : 0x0000FF0000000000ull)) & ~occ;
-                    push &= ~am.byPiece[e][0] & (~am.all[e] | am.all[c]);
+                    push &= ~am.byPiece[e][Idx::Pawn] & (~am.all[e] | am.all[c]);
 
                     s += PawnPush * NumBitsOn(PawnAttacksBB(c, push) & ePieces);
                 }
@@ -736,11 +736,11 @@ static Score EvalPieces(
                     const int qs = MaskToIndex(eQueens);
                     const uint64_t safeSq = mobilityArea[c] & ~stronglyProtected;
 
-                    s += KnightOnQueen * NumBitsOn(am.byPiece[c][2] & MoveGen::LUTs::KnightAttacks[qs] & safeSq);
+                    s += KnightOnQueen * NumBitsOn(am.byPiece[c][Idx::Knight] & MoveGen::LUTs::KnightAttacks[qs] & safeSq);
 
                     const uint64_t sliders =
-                        (am.byPiece[c][1] & MoveGen::MagicBitboard::DiagonalAttacks(qs, occ)) |
-                        (am.byPiece[c][3] & MoveGen::MagicBitboard::OrthogonalAttacks(qs, occ));
+                        (am.byPiece[c][Idx::Bishop] & MoveGen::MagicBitboard::DiagonalAttacks(qs, occ)) |
+                        (am.byPiece[c][Idx::Rook] & MoveGen::MagicBitboard::OrthogonalAttacks(qs, occ));
 
                     s += SliderOnQueen * NumBitsOn(sliders & safeSq & am.twice[c]);
                 }
@@ -757,10 +757,10 @@ static Score EvalPieces(
 [[nodiscard]]
 static Score PositionalTerms(const uint64_t* pm, int c) noexcept {
     const int them = c ^ 1;
-    const uint64_t pawns = pm[c * 6], enemyPawns = pm[them * 6];
-    const uint64_t rooks = pm[c * 6 + 3], enemyRooks = pm[them * 6 + 3];
-    const uint64_t queens = pm[c * 6 + 4];
-    const int king = MaskToIndex(pm[c * 6 + 5]);
+    const uint64_t pawns = pm[c * Idx::Black + Idx::Pawn], enemyPawns = pm[them * Idx::Black + Idx::Pawn];
+    const uint64_t rooks = pm[c * Idx::Black + Idx::Rook], enemyRooks = pm[them * Idx::Black + Idx::Rook];
+    const uint64_t queens = pm[c * Idx::Black + Idx::Queen];
+    const int king = MaskToIndex(pm[c * Idx::Black + Idx::King]);
 
     // all squares on the ranks in front of sq
     const auto ahead = [c](int sq) {
@@ -826,7 +826,7 @@ static Score PositionalTerms(const uint64_t* pm, int c) noexcept {
     const uint64_t zone = centre & (c == 0 ? 0x00FFFFFF00000000ull : 0x00000000FFFFFF00ull);
     const uint64_t covered = PawnAttacksBB(them, enemyPawns);
 
-    if (pm[them * 6 + 4]) score += Space * NumBitsOn(zone & ~pawns & ~covered);
+    if (pm[them * Idx::Black + Idx::Queen]) score += Space * NumBitsOn(zone & ~pawns & ~covered);
 
     // pawn storm on the files around the king
     const int kingFile = ToFile(king);
@@ -858,7 +858,7 @@ static Score PositionalTerms(const uint64_t* pm, int c) noexcept {
         if (Advance(c, MaskToIndex(m)) >= 4) score += QueenInfiltration;
     }
 
-    const uint64_t bishops = pm[c * 6 + 1];
+    const uint64_t bishops = pm[c * Idx::Black + Idx::Bishop];
     // bishop pair, worth more with pawns on
     if ((bishops & LightSquaresMask) && (bishops & ~LightSquaresMask)) score += BishopPairPawns * NumBitsOn(pawns | enemyPawns);
 
@@ -904,10 +904,10 @@ int Eval::Evaluate(const Board& b, PawnTable& pawnTable, float endgameWeight) no
     {
         // knights like pawns, rooks want open lines, baseline is 5 own pawns
         for (int c = 0; c < 2; ++c) {
-            const int delta = NumBitsOn(pm[c * 6]) - 5;
+            const int delta = NumBitsOn(pm[c * Idx::Black + Idx::Pawn]) - 5;
             const Score adj =
-                KnightPerPawn * (delta * NumBitsOn(pm[c * 6 + 2])) +
-                RookPerPawn * (delta * NumBitsOn(pm[c * 6 + 3]));
+                KnightPerPawn * (delta * NumBitsOn(pm[c * Idx::Black + Idx::Knight])) +
+                RookPerPawn * (delta * NumBitsOn(pm[c * Idx::Black + Idx::Rook]));
 
             if (c == 0) total += adj;
             else total -= adj;
@@ -929,19 +929,19 @@ int Eval::Evaluate(const Board& b, PawnTable& pawnTable, float endgameWeight) no
         const int strong = total.eg > 0 ? 0 : 1;
         const int weak = strong ^ 1;
 
-        const int strongPawns = NumBitsOn(pm[strong * 6]);
-        const int weakPawns = NumBitsOn(pm[weak * 6]);
+        const int strongPawns = NumBitsOn(pm[strong * Idx::Black + Idx::Pawn]);
+        const int weakPawns = NumBitsOn(pm[weak * Idx::Black + Idx::Pawn]);
         const int npmDiff = NonPawnMaterial(pm, strong) - NonPawnMaterial(pm, weak);
 
         if (!strongPawns && npmDiff < 400) {
             // no pawns and less than a rook up: no forced mate
             scale = weakPawns ? ScaleNoPawnsWeakPawns : ScaleNoPawns;
-        } else if (!((pm[2] | pm[8]) | (pm[4] | pm[10]))) {
-            const uint64_t sb = pm[strong * 6 + 1];
-            const uint64_t wb = pm[weak * 6 + 1];
+        } else if (!((pm[Idx::Knight] | pm[Idx::Black + Idx::Knight]) | (pm[Idx::Queen] | pm[Idx::Black + Idx::Queen]))) {
+            const uint64_t sb = pm[strong * Idx::Black + Idx::Bishop];
+            const uint64_t wb = pm[weak * Idx::Black + Idx::Bishop];
 
-            const int strongRooks = NumBitsOn(pm[strong * 6 + 3]);
-            const int weakRooks = NumBitsOn(pm[weak * 6 + 3]);
+            const int strongRooks = NumBitsOn(pm[strong * Idx::Black + Idx::Rook]);
+            const int weakRooks = NumBitsOn(pm[weak * Idx::Black + Idx::Rook]);
 
             // opposite colored bishops: drawish
             if (
@@ -959,29 +959,29 @@ int Eval::Evaluate(const Board& b, PawnTable& pawnTable, float endgameWeight) no
             if (npmDiff < 400) scale = std::min(scale, ScaleBase + ScalePerPawn * strongPawns);
 
             // a minor each and one pawn left: the defender can usually give its piece for it
-            const uint64_t strongMinors = pm[strong * 6 + 1] | pm[strong * 6 + 2];
-            const uint64_t weakMinors = pm[weak * 6 + 1] | pm[weak * 6 + 2];
+            const uint64_t strongMinors = pm[strong * Idx::Black + Idx::Bishop] | pm[strong * Idx::Black + Idx::Knight];
+            const uint64_t weakMinors = pm[weak * Idx::Black + Idx::Bishop] | pm[weak * Idx::Black + Idx::Knight];
 
             if (
                 strongPawns == 1 && NumBitsOn(strongMinors) == 1 && NumBitsOn(weakMinors) == 1 &&
-                !(pm[3] | pm[9] | pm[4] | pm[10])
+                !(pm[Idx::Rook] | pm[Idx::Black + Idx::Rook] | pm[Idx::Queen] | pm[Idx::Black + Idx::Queen])
             ) {
                 scale = std::min(scale, ScaleLastPawnMinors);
             }
 
             // wrong bishop + rook pawns vs bare king in the corner = draw
-            const uint64_t strongPawnMask = pm[strong * 6];
-            const uint64_t sb = pm[strong * 6 + 1];
+            const uint64_t strongPawnMask = pm[strong * Idx::Black + Idx::Pawn];
+            const uint64_t sb = pm[strong * Idx::Black + Idx::Bishop];
 
             if (
                 strongPawnMask && sb && !(sb & (sb - 1)) &&
-                !(pm[strong * 6 + 2] | pm[strong * 6 + 3] | pm[strong * 6 + 4]) &&
+                !(pm[strong * Idx::Black + Idx::Knight] | pm[strong * Idx::Black + Idx::Rook] | pm[strong * Idx::Black + Idx::Queen]) &&
                 !weakPawns && !NonPawnMaterial(pm, weak) &&
                 (!(strongPawnMask & ~FileA) || !(strongPawnMask & ~FileH))
             ) {
                 const int cornerFile = (strongPawnMask & FileA) ? 0 : (Files - 1);
                 const int queeningSq = (strong == 0 ? 0 : Ranks * (Ranks - 1)) + cornerFile;
-                const int weakKing = MaskToIndex(pm[weak * 6 + 5]);
+                const int weakKing = MaskToIndex(pm[weak * Idx::Black + Idx::King]);
 
                 if (IsLightSquare(MaskToIndex(sb)) != IsLightSquare(queeningSq) && ChebDist(weakKing, queeningSq) <= 1) {
                     scale = 0;
@@ -1001,12 +1001,12 @@ int Eval::Evaluate(const Board& b, PawnTable& pawnTable, float endgameWeight) no
         const int lose = win ^ 1;
 
         if (
-            !pm[lose * 6] &&
-            (pm[win * 6 + 1] | pm[win * 6 + 2] | pm[win * 6 + 3] | pm[win * 6 + 4]) &&
+            !pm[lose * Idx::Black + Idx::Pawn] &&
+            (pm[win * Idx::Black + Idx::Bishop] | pm[win * Idx::Black + Idx::Knight] | pm[win * Idx::Black + Idx::Rook] | pm[win * Idx::Black + Idx::Queen]) &&
             NonPawnMaterial(pm, win) - NonPawnMaterial(pm, lose) >= 400
         ) {
-            const int loserKing = MaskToIndex(pm[lose * 6 + 5]);
-            const int winnerKing = MaskToIndex(pm[win * 6 + 5]);
+            const int loserKing = MaskToIndex(pm[lose * Idx::Black + Idx::King]);
+            const int winnerKing = MaskToIndex(pm[win * Idx::Black + Idx::King]);
 
             const int rank = ToRank(loserKing);
             const int file = ToFile(loserKing);
@@ -1015,10 +1015,10 @@ int Eval::Evaluate(const Board& b, PawnTable& pawnTable, float endgameWeight) no
 
             // B+N only mates in the corner matching the bishop's color
             if (
-                NumBitsOn(pm[win * 6 + 1]) == 1 && NumBitsOn(pm[win * 6 + 2]) == 1 &&
-                !(pm[win * 6 + 3] | pm[win * 6 + 4])
+                NumBitsOn(pm[win * Idx::Black + Idx::Bishop]) == 1 && NumBitsOn(pm[win * Idx::Black + Idx::Knight]) == 1 &&
+                !(pm[win * Idx::Black + Idx::Rook] | pm[win * Idx::Black + Idx::Queen])
             ) {
-                const bool light = IsLightSquare(MaskToIndex(pm[win * 6 + 1]));
+                const bool light = IsLightSquare(MaskToIndex(pm[win * Idx::Black + Idx::Bishop]));
                 // a8 (0) and h1 (63) are light, h8 (7) and a1 (56) are dark
                 const int c1 = light ? 0 : 7;
                 const int c2 = light ? 63 : 56;

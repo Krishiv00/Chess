@@ -1,10 +1,19 @@
+# editor sidecar
 .vscode/
 .zed/
 
+compiler_flags.txt
+
+# build output
 build/
 dist/
+__pycache__/
 
+icon.ico
+resource.rc
+xcopy_exclude.txt
+*.exe
+
+# local only
 Settings.cfg
 *.pgn
-
-*.exe

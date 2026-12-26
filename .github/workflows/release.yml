@@ -1,0 +1,117 @@
+name: release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to build and attach to
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  TAG: ${{ inputs.tag }}
+  SFML_VERSION: 3.1.0
+  MACOSX_DEPLOYMENT_TARGET: "13.3"
+
+jobs:
+  unix:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, platform: linux-x86_64 }
+          - { runner: ubuntu-24.04-arm, platform: linux-arm64 }
+          - { runner: macos-15, platform: macos-arm64 }
+          - { runner: macos-15-intel, platform: macos-x86_64 }
+    runs-on: ${{ matrix.runner }}
+
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.TAG }}
+
+      - name: Install system packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libx11-dev libxrandr-dev libxcursor-dev libxi-dev libudev-dev libgl1-mesa-dev desktop-file-utils
+
+      - name: Build SFML
+        run: |
+          git clone --depth 1 --branch "$SFML_VERSION" https://github.com/SFML/SFML.git "$RUNNER_TEMP/sfml-src"
+          cmake -S "$RUNNER_TEMP/sfml-src" -B "$RUNNER_TEMP/sfml-build" -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DSFML_USE_SYSTEM_DEPS=OFF -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/sfml" -DCMAKE_INSTALL_LIBDIR=lib
+          cmake --build "$RUNNER_TEMP/sfml-build" --parallel
+          cmake --install "$RUNNER_TEMP/sfml-build"
+
+      - name: Test
+        run: make -j4 test
+
+      - name: Build release
+        run: make -j4 release SFML_INCLUDE="$RUNNER_TEMP/sfml/include" SFML_LIB="$RUNNER_TEMP/sfml/lib"
+
+      - name: Package
+        run: sh scripts/package.sh "$TAG" "${{ matrix.platform }}" "$RUNNER_TEMP/sfml/lib"
+
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" out/* --clobber
+
+  windows:
+    runs-on: windows-2025
+
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.TAG }}
+
+      - name: Install MinGW
+        id: msys2
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-make
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-ffmpeg
+
+      - name: Add MinGW to PATH
+        run: Add-Content $env:GITHUB_PATH "${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin"
+
+      - name: Build SFML
+        run: |
+          git clone --depth 1 --branch $env:SFML_VERSION https://github.com/SFML/SFML.git "$env:RUNNER_TEMP\sfml-src"
+          cmake -G Ninja -S "$env:RUNNER_TEMP\sfml-src" -B "$env:RUNNER_TEMP\sfml-build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ -DBUILD_SHARED_LIBS=OFF -DCMAKE_INSTALL_PREFIX="$env:RUNNER_TEMP\sfml" -DCMAKE_INSTALL_LIBDIR=lib
+          cmake --build "$env:RUNNER_TEMP\sfml-build"
+          cmake --install "$env:RUNNER_TEMP\sfml-build"
+
+      - name: Test
+        run: mingw32-make -j4 test SHELL=cmd.exe
+
+      - name: Build release
+        run: |
+          $sfml = "$env:RUNNER_TEMP\sfml" -replace '\\', '/'
+          mingw32-make -j4 release SHELL=cmd.exe "SFML_INCLUDE=$sfml/include" "SFML_LIB=$sfml/lib"
+
+      - name: Package and attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          New-Item -ItemType Directory -Force out, stage\Chess++GUI | Out-Null
+          Copy-Item dist\GUI\* stage\Chess++GUI -Recurse
+          Compress-Archive -Path stage\Chess++GUI -DestinationPath "out\chess-gui-$env:TAG-windows-x86_64.zip"
+          Copy-Item dist\UCI\Chess++UCI.exe "out\chess-uci-$env:TAG-windows-x86_64.exe"
+          gh release upload $env:TAG (Get-ChildItem out).FullName --clobber
+
+  publish:
+    needs: [unix, windows]
+    runs-on: ubuntu-24.04
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false

@@ -3,7 +3,7 @@
 A high-performance chess engine written from scratch in **C++**, featuring a bitboard-based move generator, advanced search techniques, and multiple interfaces:
 
 * an interactive **SFML GUI**
-* a fully compliant **UCI (Universal Chess Interface) implementation**
+* a **UCI (Universal Chess Interface)** engine
 
 The project demonstrates systems programming, algorithm design, and performance-oriented architecture, with all core engine logic implemented without external libraries.
 
@@ -65,7 +65,6 @@ Enhancements include:
 * lock-free transposition table, shared across search threads
 * repetition detection
 * pondering (background thinking)
-* multithreaded search (Lazy SMP)
 
 These techniques significantly reduce the search space and improve playing strength.
 
@@ -109,7 +108,7 @@ All special moves are correctly flagged for search and evaluation purposes.
 
 # Graphical Interface
 
-The GUI is built using **SFML 3** and plays against the engine, between two people on one screen, or between two people online. It is built separately from the UCI implementation (`make gui`) and only uses `src/Engine` and `src/GUI`.
+The GUI is built using **SFML 3** and plays against the engine, between two people on one screen, or between two people online. It is built separately from the UCI implementation (`make gui`) and only uses `src/Chess` and `src/GUI`.
 
 ## Playing
 
@@ -121,6 +120,9 @@ The GUI is built using **SFML 3** and plays against the engine, between two peop
 * arrow drawing and square markers
 * move list in standard algebraic notation, with check and mate marks
 * **Best Move** plays the engine's best move for the side to move (turning into **Skip** while it thinks), **Hint** only draws it as an arrow
+* **takebacks:** the Undo button or `Ctrl+Z`. Online, the opponent has to accept
+* **browsing earlier moves** with the arrow keys, `Home` and `End`
+* PGN of the current game, next to the FEN
 * **Offer Draw** and **Resign**. The engine only accepts a draw when the position is about equal. In local and online play the offer appears as an Accept / Decline banner, and online games can offer a rematch afterwards
 * game over detection (checkmate, stalemate, fifty-move rule, repetition, insufficient material, agreement, resignation) with a result card and particle effects
 * evaluation bar with live updating
@@ -134,9 +136,9 @@ The GUI is built using **SFML 3** and plays against the engine, between two peop
 Everything that isn't needed during a game lives in the menu (scrollable, tabbed):
 
 * **Game:** new game, copy FEN, switch the side to move
-* **Engine:** three editable profiles that each keep their own search limit (time or depth), think time, search depth, opening book and hash size. Pondering, catch-all mode and thread count are shared by all profiles. Steppers repeat while held, and the think time step grows with the value
+* **Engine:** three editable profiles that each keep their own search limit (time or depth), think time, search depth, opening book and hash size. Pondering and its limit, catch-all mode and thread count are shared by all profiles. Steppers repeat while held, and the think time step grows with the value
 * **Online:** your player name
-* **Display:** board theme, piece set, evaluation bar, move list and coordinate labels
+* **Display:** board theme, piece set, evaluation bar (its depth is set on the Engine tab), move list and coordinate labels
 * **Sound:** sound effects and volume
 
 Settings are saved to `Settings.cfg` and restored on the next launch. **Restore defaults**, at the bottom of the menu sidebar, resets the current tab (on the Engine tab, all profiles included).
@@ -151,7 +153,7 @@ Piece sets are discovered at startup: drop a `.png` with the six pieces of both 
 
 **Custom piece sets**
 
-A Python utility (`scripts/generate_piece_set.py`) is provided to generate compatible sprite sheets from individual piece images.
+A Python utility (`scripts/generate-piece-set.py`) is provided to generate compatible sprite sheets from individual piece images.
 
 - Supports **PNG** and **SVG** (SVG requires `resvg-py`).
 - Expects 12 files named `wP`, `wB`, ..., `bK`, all using the same format.
@@ -161,7 +163,7 @@ A Python utility (`scripts/generate_piece_set.py`) is provided to generate compa
 
 ```bash
 pip install pillow resvg-py
-python scripts/generate_piece_set.py set1 set2
+python scripts/generate-piece-set.py set1 set2
 ```
 
 The script generates `set1.png` and `set2.png` alongside the input folder. Place it in `Resources/Textures/Pieces/` and it will be automatically detected at startup.
@@ -174,7 +176,7 @@ Pick **Online** in New Game. The host gets a short game code, the guest types it
 
 * the game first looks for the host on the **local network**, so nothing else is needed to play at home (it works even with no internet)
 * otherwise it falls back to a small **relay** (`scripts/relay.py`, plain Python, no packages) that passes moves between the two players
-* the host chooses the color, a custom starting FEN and whether the evaluation bar is shown to both players
+* the host chooses the color, a custom starting FEN, whether the evaluation bar is shown and whether both players may use the engine (**Hint** and **Best Move**)
 * a dropped connection is given a minute to come back, after that the player who stayed wins
 
 Nothing from the other player is trusted blindly: every move is checked against the local legal moves, and a starting position is validated before the engine sees it.
@@ -187,7 +189,7 @@ The project includes a standalone **UCI-compatible executable**.
 
 Features:
 
-* full UCI protocol support
+* the standard UCI commands for playing games and engine matches (`go nodes`, `go mate`, `searchmoves` and MultiPV are not supported, and `info` lines report only the first move of the PV)
 * compatibility with external GUIs (Arena, Cute Chess, etc.)
 * efficient command parsing and move handling
 * configurable hash table size
@@ -200,7 +202,7 @@ This enables engine testing, benchmarking, and engine-vs-engine play.
 
 ### Supported Commands
 
-The engine implements all **mandatory UCI commands** plus additional configuration options:
+The engine supports these commands and options:
 
 * `uci` - initialize UCI mode
 * `isready` - synchronization check
@@ -215,7 +217,7 @@ The engine implements all **mandatory UCI commands** plus additional configurati
 
 # Playing Strength
 
-Rating is measured via a gauntlet against Stockfish at limited strength levels (2950 / 3000 / 3050 / 3100, 3150, 3200) using `cutechess-cli`, rated with `Ordo`. With time control of 60+0.6.
+Rating is measured with a gauntlet at 60+0.6 against reference engines, including Stockfish at limited strength, using `cutechess-cli`, rated with `Ordo`. The gauntlet setup is not part of this repository.
 
 ---
 
@@ -236,7 +238,7 @@ Rating is measured via a gauntlet against Stockfish at limited strength levels (
 
 # Requirements
 
-* **C++20 or later**
+* **C++23** (GCC 13 or later is known to work)
 * **SFML 3.1 or later** (for GUI only)
 
 ---
@@ -249,23 +251,24 @@ The project includes separate executables for GUI and UCI interfaces.
 
 **UCI**: Requires only standard C++ (no external dependencies).
 
-The repo ships a `Makefile` (MinGW/Windows) that builds both executables, with separate dev and release configurations.
+The repo ships a `Makefile` that builds everything with one command, on Windows (MinGW) and on Linux. It also has a macOS branch, which has not been tested.
 
-* `make` / `make dev` - builds both executables as unoptimized dev builds (dynamic SFML) in the project root
-* `make release` - builds both executables as optimized, statically-linked release builds in `dist/`, with assets copied alongside
+* `make` / `make dev` - builds both executables as quick dev builds (dynamic SFML) in the project root
+* `make release` - builds both executables as optimized release builds in `dist/`, with assets copied alongside (statically linked on Windows)
 * `make gui` / `make uci` - build a single executable (dev)
 * `make release-gui` / `make release-uci` - build a single executable (release)
+* `make test` - builds and runs the test suite
 * `make clean` - removes `build/` and `dist/`
 
-Set `SFML_INCLUDE` and `SFML_LIB` at the top of the Makefile to point at your local SFML install.
+On Windows, set `SFML_INCLUDE` and `SFML_LIB` near the top of the Makefile to point at your local SFML install. On Linux, a system-wide SFML is found automatically.
 
-If your system doesn't have ffmpeg in PATH, you'll have to manually convert `Resources/icon.png` to .ico for the GUI.exe's icon.
+On Windows the GUI icon needs `Resources/icon.ico`, or `ffmpeg` in PATH to make it from `Resources/icon.png`.
 
 ---
 
 # Testing
 
-The engine includes a comprehensive test suite (`tests.cpp`) covering:
+`make test` runs the suite in `tests/tests.cpp`. It covers:
 
 * Perft validation across many standard test positions
 * Check detection accuracy
@@ -273,19 +276,18 @@ The engine includes a comprehensive test suite (`tests.cpp`) covering:
 * En passant edge cases
 * Castling legality
 * Draw detection (50-move rule, threefold repetition, insufficient material)
+* Engine behaviour (mates, stopping, book moves)
 
-Run tests to verify correctness after modifications.
+Run it after any change.
 
-## Benchmarking
+## Sanity checks
 
-A standalone benchmark script (`benchmark.py`) plays two engine builds against each other to measure relative strength.
+Two scripts in `benchmark/` catch regressions quickly. They are not how the rating above is measured.
 
-* concurrent game workers with a live TUI (board view, per-worker status, progress)
-* live Elo estimate with confidence interval, updated as games complete
-* randomized opening plies for game variety, with colors swapped each pair
-* statistical significance check to confirm whether one build is actually stronger, not just luckier
+* `strength.py` plays two builds against each other and reports an Elo difference with a confidence interval (needs `python-chess` and `rich`)
+* `eval.py` compares the evaluation of two builds against Stockfish on random positions (needs `python-chess`, `numpy` and `rich`)
 
-Used to verify that engine changes are genuine improvements before merging them.
+---
 
 ## AI-Usage Note
 

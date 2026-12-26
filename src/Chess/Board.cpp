@@ -163,7 +163,7 @@ void Board::refreshDerivedState() {
 
     for (int i = 0; i < 6; ++i) {
         m_ColorOcc[0] |= m_PieceMask[i];
-        m_ColorOcc[1] |= m_PieceMask[i + 6];
+        m_ColorOcc[1] |= m_PieceMask[i + Idx::Black];
     }
 
     m_IncMg = 0;
@@ -173,7 +173,7 @@ void Board::refreshDerivedState() {
     for (int c = 0; c < 2; ++c) {
         // bishop, knight, rook, queen
         for (int t = 1; t <= 4; ++t) {
-            for (uint64_t mask = m_PieceMask[c * 6 + t]; mask; mask &= mask - 1) {
+            for (uint64_t mask = m_PieceMask[c * Idx::Black + t]; mask; mask &= mask - 1) {
                 UpdateIncremental(m_IncMg, m_IncEg, m_Phase, static_cast<PieceType>(t), c == 1, MaskToIndex(mask), 1);
             }
         }
@@ -212,7 +212,7 @@ void Board::DoMove(Move move) {
     const Piece mover = m_Mailbox[move.StartingSquare];
     const bool moverIsBlack = mover.Color == PieceColor::Black;
 
-    const int srcColorOff = moverIsBlack ? 6 : 0;
+    const int srcColorOff = moverIsBlack ? Idx::Black : 0;
     const int srcIdx = static_cast<int>(mover.Type) + srcColorOff;
 
     const int myColor = moverIsBlack ? 1 : 0;
@@ -351,7 +351,7 @@ void Board::DoMove(Move move) {
     // en passant
     else if (isEnPassant) {
         const Piece enemyPawn(PieceType::Pawn, InvertColor(mover.Color));
-        const int enemyPawnIdx = (!moverIsBlack) * 6;
+        const int enemyPawnIdx = (!moverIsBlack) * Idx::Black;
         const int capturedPos = EnPassantVictim(move);
 
         m_Hash = Zobrist::HashPiece(m_Hash, enemyPawn, capturedPos);
@@ -421,10 +421,10 @@ bool Board::IsThreefoldRepetition(std::span<const uint64_t> history) const noexc
 }
 
 bool Board::hasInsufficientMinors() const noexcept {
-    const uint64_t whiteBishops = m_PieceMask[1];
-    const uint64_t blackBishops = m_PieceMask[7];
-    const uint64_t whiteKnights = m_PieceMask[2];
-    const uint64_t blackKnights = m_PieceMask[8];
+    const uint64_t whiteBishops = m_PieceMask[Idx::Bishop];
+    const uint64_t blackBishops = m_PieceMask[Idx::Black + Idx::Bishop];
+    const uint64_t whiteKnights = m_PieceMask[Idx::Knight];
+    const uint64_t blackKnights = m_PieceMask[Idx::Black + Idx::Knight];
 
     const int whiteBishopCount = NumBitsOn(whiteBishops);
     const int blackBishopCount = NumBitsOn(blackBishops);
@@ -469,7 +469,7 @@ bool Board::hasInsufficientMinors() const noexcept {
 }
 
 int Board::GetMaterial(PieceColor color) const noexcept {
-    const int off = color == PieceColor::Black ? 6 : 0;
+    const int off = color == PieceColor::Black ? Idx::Black : 0;
 
     int material = 0;
 

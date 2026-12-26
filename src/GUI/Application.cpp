@@ -633,6 +633,9 @@ void Application::applyEngineConfig() {
 
     const EngineProfile& profile = m_Settings.Active();
 
+    // scores gathered under the other rules, some maybe since the toggle, no longer hold
+    if (engine.GetCatchAll() != m_Settings.CatchAll) m_Readings.clear();
+
     engine.SetHashSize(static_cast<unsigned int>(profile.HashMB));
     engine.SetCatchAll(m_Settings.CatchAll);
     engine.SetThreads(static_cast<unsigned int>(m_Settings.Threads));

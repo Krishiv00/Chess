@@ -69,6 +69,16 @@ namespace Chess {
         PieceType::Rook, PieceType::Bishop
     };
 
+    namespace Idx {
+        constexpr inline const int Pawn = static_cast<int>(PieceType::Pawn);
+        constexpr inline const int Bishop = static_cast<int>(PieceType::Bishop);
+        constexpr inline const int Knight = static_cast<int>(PieceType::Knight);
+        constexpr inline const int Rook = static_cast<int>(PieceType::Rook);
+        constexpr inline const int Queen = static_cast<int>(PieceType::Queen);
+        constexpr inline const int King = static_cast<int>(PieceType::King);
+        constexpr inline const int Black = 6;
+    }
+
     constexpr inline const int PieceValues[] = {
         1, 3, 3, 5, 9, 0
     };
