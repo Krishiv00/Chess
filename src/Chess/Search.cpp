@@ -52,8 +52,15 @@ private:
     // slots per bucket, all probed
     static constexpr inline const std::size_t Ways = 4;
 
-    std::unique_ptr<Slot[]> m_Slots;
-    std::size_t m_Count{0};
+    // one cache line, so a probe costs one memory access and the prefetch covers all of it
+    struct alignas(64) Bucket {
+        Slot Slots[Ways];
+    };
+
+    static_assert(sizeof(Bucket) == 64);
+
+    std::unique_ptr<Bucket[]> m_Buckets;
+    std::size_t m_Count{0}; // buckets
     uint8_t m_Age{0};
 
     // 6 bits per square + 3 for promotion, no move = from == to
@@ -134,15 +141,17 @@ private:
     }
 
     [[nodiscard]]
-    inline std::size_t bucketStart(uint64_t key) const noexcept {
-        return FastRange(key, m_Count / Ways) * Ways;
+    inline Bucket& bucketOf(uint64_t key) const noexcept {
+        return m_Buckets[FastRange(key, m_Count)];
     }
 
 public:
     void Clear() {
         for (std::size_t i = 0; i < m_Count; ++i) {
-            m_Slots[i].Check.store(0, std::memory_order_relaxed);
-            m_Slots[i].Data.store(0, std::memory_order_relaxed);
+            for (Slot& slot : m_Buckets[i].Slots) {
+                slot.Check.store(0, std::memory_order_relaxed);
+                slot.Data.store(0, std::memory_order_relaxed);
+            }
         }
     }
 
@@ -153,16 +162,13 @@ public:
 
     inline void Prefetch(uint64_t key) const noexcept {
         if (!m_Count) return;
-        PrefetchAddress(&m_Slots[bucketStart(key)]);
+        PrefetchAddress(&bucketOf(key));
     }
 
     bool Peek(uint64_t key, Entry& out) const noexcept {
         if (!m_Count) return false;
 
-        const std::size_t start = bucketStart(key);
-
-        for (std::size_t w = 0; w < Ways; ++w) {
-            const Slot& slot = m_Slots[start + w];
+        for (const Slot& slot : bucketOf(key).Slots) {
             const uint64_t data = slot.Data.load(std::memory_order_relaxed);
             const uint64_t check = slot.Check.load(std::memory_order_relaxed);
 
@@ -178,15 +184,12 @@ public:
     void Store(uint64_t key, int depth, int score, Flag flag, Move bestMove, int eval, bool pv) {
         if (!m_Count) return;
 
-        const std::size_t start = bucketStart(key);
-
         Slot* target = nullptr;
         Entry targetEntry;
         bool samePosition = false;
         int worst = 1 << 30;
 
-        for (std::size_t w = 0; w < Ways; ++w) {
-            Slot& slot = m_Slots[start + w];
+        for (Slot& slot : bucketOf(key).Slots) {
             const uint64_t data = slot.Data.load(std::memory_order_relaxed);
             const uint64_t check = slot.Check.load(std::memory_order_relaxed);
             const Entry e = Unpack(data);
@@ -228,8 +231,8 @@ public:
     }
 
     void SetSize(unsigned int sizeMb) {
-        m_Count = std::max<std::size_t>(Ways, (static_cast<std::size_t>(sizeMb) * 1024 * 1024) / sizeof(Slot) / Ways * Ways);
-        m_Slots.reset(new Slot[m_Count]);
+        m_Count = std::max<std::size_t>(1, (static_cast<std::size_t>(sizeMb) * 1024 * 1024) / sizeof(Bucket));
+        m_Buckets.reset(new Bucket[m_Count]);
     }
 };
 
