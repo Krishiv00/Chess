@@ -48,6 +48,16 @@ namespace Utils {
 
         return value;
     }
+
+    [[nodiscard]]
+    static uint64_t ParseNodes(const std::string& string) noexcept {
+        uint64_t value = 0ull;
+        const char* end = string.data() + string.size();
+        const auto [last, error] = std::from_chars(string.data(), end, value);
+
+        // 0 = not a whole positive number
+        return error == std::errc() && last == end ? value : 0ull;
+    }
 }
 
 #pragma region Commands
@@ -112,15 +122,20 @@ void UciHandler::commandPosition(const std::string& command) {
 
     if (consumeToken() == "fen") {
         std::string fen;
+        int fields = 0;
 
-        for (int i = 0; i < 6; ++i) {
-            if (!hasToken()) {
-                std::cerr << "Invalid FEN\n"; return;
-            }
-
+        while (fields < 6 && hasToken() && tokens[currentToken] != "moves") {
+            if (fields++) fen += " ";
             fen += consumeToken();
-            if (i < 5) fen += " ";
         }
+
+        // placement, side, castling and en passant are needed, the counters may be left out
+        if (fields < 4) {
+            std::cerr << "Invalid FEN\n"; return;
+        }
+
+        if (fields == 4) fen += " 0 1";
+        else if (fields == 5) fen += " 1";
 
         const std::optional<Chess::Placement> placement = Chess::Notation::ParseFen(fen);
 
@@ -141,6 +156,15 @@ void UciHandler::commandPosition(const std::string& command) {
 }
 
 void UciHandler::commandGo(const std::string& command) {
+    const std::vector<std::string> tokens = Utils::Tokenize(command);
+
+    // nodes stands alone: "go nodes x" and nothing else
+    if (std::find(tokens.begin(), tokens.end(), "nodes") != tokens.end() &&
+        (tokens.size() != 3 || tokens[1] != "nodes" || Utils::ParseNodes(tokens[2]) == 0)) {
+        std::cerr << "Invalid usage, expected \"go nodes <x>\": \"" << command << "\"" << std::endl;
+        return;
+    }
+
     GoParams params = parseGoParams(command);
 
     // "go ponder" clocks are not from our turn yet
@@ -213,6 +237,8 @@ void UciHandler::runSearch(const Chess::Game& game, const GoParams& params, cons
         result = params.Depth > 0
             ? m_Engine.PonderByDepth(game, *control, params.Depth, ownBook, stop)
             : m_Engine.PonderByClock(game, *control, params.Time, ownBook, stop);
+    } else if (params.Nodes > 0) {
+        result = m_Engine.FindBestMoveByNodes(game, params.Nodes, ownBook, stop);
     } else if (params.Infinite) {
         result = m_Engine.FindBestMoveByFixedTime(game, std::numeric_limits<int>::max(), false, stop);
     } else if (params.Depth > 0) {
@@ -352,7 +378,21 @@ UciHandler::~UciHandler() {
     stopCurrentSearch();
 }
 
-void UciHandler::HandleCommand(const std::string& command) {
+std::string UciHandler::Trim(const std::string& command) {
+    std::istringstream words(command);
+    std::string result, word;
+
+    while (words >> word) {
+        if (!result.empty()) result += ' ';
+        result += word;
+    }
+
+    return result;
+}
+
+void UciHandler::HandleCommand(const std::string& line) {
+    const std::string command = Trim(line);
+
     // searches run on their own thread, so stop and ponderhit can arrive meanwhile
     if (command == "stop") {
         commandStop();
@@ -440,6 +480,7 @@ UciHandler::GoParams UciHandler::parseGoParams(const std::string& command) const
         else if (token == "movestogo") params.Time.Movestogo = Utils::ParseInt(consumeToken(), params.Time.Movestogo);
         else if (token == "movetime") params.Time.Movetime = Utils::ParseInt(consumeToken(), params.Time.Movetime);
         else if (token == "depth") params.Depth = Utils::ParseInt(consumeToken(), params.Depth);
+        else if (token == "nodes") params.Nodes = Utils::ParseNodes(consumeToken());
         else if (token == "infinite") params.Infinite = true;
         else if (token == "ponder") params.Ponder = true;
         else if (token == "perft") {

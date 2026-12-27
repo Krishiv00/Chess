@@ -143,6 +143,10 @@ namespace Chess {
         [[nodiscard]]
         SearchResult FindBestMoveByClock(const Game& game, const TimeControl& timeControl, bool useOpeningBook = true, std::stop_token stop = {});
 
+        // visits at most that many nodes, no clock
+        [[nodiscard]]
+        SearchResult FindBestMoveByNodes(const Game& game, uint64_t nodes, bool useOpeningBook = true, std::stop_token stop = {});
+
         // no clock, thinks around base time, more or less by position
         [[nodiscard]]
         SearchResult FindBestMoveByBaseTime(const Game& game, int baseTimeMs, bool useOpeningBook = true, std::stop_token stop = {});

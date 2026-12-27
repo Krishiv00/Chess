@@ -7,9 +7,11 @@ int main() {
 
     UciHandler uciHandler;
 
-    std::string command;
+    std::string line;
 
-    while (std::getline(std::cin, command)) {
+    while (std::getline(std::cin, line)) {
+        const std::string command = UciHandler::Trim(line);
+
         if (command.empty()) {
             std::cerr << "Invalid UCI: empty command received" << std::endl; continue;
         }

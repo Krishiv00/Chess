@@ -352,6 +352,9 @@ struct SearchState {
     PieceColor EngineColor;
     bool CatchAll;
     std::atomic<bool> Cancelled{false};
+    // most nodes all threads together may visit, 0 = no limit
+    uint64_t NodeLimit{0};
+    std::atomic<uint64_t> LimitedNodes{0};
 
     // set up before the threads start
     std::stop_token Stop;
@@ -542,16 +545,26 @@ private:
     Move m_PlyOneBest;
     int m_BestMoveChanges{0};
 
-    inline void countNode(int ply) noexcept {
+    // false = the node limit is used up, this node may not be searched
+    [[nodiscard]]
+    inline bool countNode(int ply) noexcept {
+        // a counter shared by all threads, only touched when there is a limit
+        if (m_State.NodeLimit && m_State.LimitedNodes.fetch_add(1, std::memory_order_relaxed) >= m_State.NodeLimit) {
+            m_State.Cancel();
+            return false;
+        }
+
         const uint64_t nodes = m_Nodes.load(std::memory_order_relaxed) + 1;
         m_Nodes.store(nodes, std::memory_order_relaxed);
 
         if (ply > m_SelDepth.load(std::memory_order_relaxed)) m_SelDepth.store(ply, std::memory_order_relaxed);
         // only the main thread watches the clock, helpers just rest with it
-        if ((nodes & 2047u) != 0u) return;
+        if ((nodes & 2047u) != 0u) return true;
 
         if (m_IsMain) m_State.CheckDeadline();
         else if (m_State.PonderPaused.load(std::memory_order_relaxed)) m_State.WaitForHit();
+
+        return true;
     }
 
 #pragma region History
@@ -939,7 +952,7 @@ int Worker::scoreMove(const Board& b, Move move) const noexcept {
 #pragma region Quiescence
 
 int Worker::quiescence(const Board& b, int alpha, int beta, int ply) {
-    countNode(ply);
+    if (!countNode(ply)) return CancelScore;
 
     // only captures and queen promotions, all moves in check,
     // so eval is never taken in the middle of an exchange
@@ -1066,6 +1079,9 @@ int Worker::quiescence(const Board& b, int alpha, int beta, int ply) {
 
         const int score = -quiescence(copy, -beta, -alpha, ply + 1);
 
+        // out of nodes, this score is from an unfinished search
+        if (m_State.NodeLimit && m_State.IsCancelled()) return CancelScore;
+
         if (score > bestScore) {
             bestScore = score;
             bestMove = moves[i].Move;
@@ -1098,7 +1114,7 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
     if (m_State.IsCancelled()) return CancelScore;
 
     // qsearch counts its own nodes
-    if (depth > 0) countNode(ply);
+    if (depth > 0 && !countNode(ply)) return CancelScore;
 
     ThreadData& td = m_Data;
 
@@ -2082,7 +2098,7 @@ struct Engine::Impl {
     [[nodiscard]]
     SearchResult search(
         const Game& game, bool timed, TimeBudget budget, bool useOpeningBook, std::stop_token stop,
-        PonderControl* ponder = nullptr, bool analysis = false
+        PonderControl* ponder = nullptr, bool analysis = false, uint64_t nodeLimit = 0
     );
 };
 
@@ -2195,7 +2211,7 @@ Move Engine::Impl::predictReply(const Game& game, Move best) {
 
 SearchResult Engine::Impl::search(
     const Game& game, bool timed, TimeBudget budget, bool useOpeningBook, std::stop_token stop,
-    PonderControl* ponder, bool analysis
+    PonderControl* ponder, bool analysis, uint64_t nodeLimit
 ) {
     // budget.Soft is the depth limit when not timed
     const int limit = budget.Soft;
@@ -2245,6 +2261,7 @@ SearchResult Engine::Impl::search(
     applyPendingChanges();
 
     SearchState state = makeState(game);
+    state.NodeLimit = nodeLimit;
     if (timed && !ponder) SetDeadline(state, requestStart, std::max(budget.Soft, budget.Hard));
 
     MoveTimer timer(budget, requestStart, ponder != nullptr);
@@ -2525,6 +2542,10 @@ SearchResult Engine::FindBestMoveByFixedTime(const Game& game, int thinkTimeMs, 
     }
 
     return result;
+}
+
+SearchResult Engine::FindBestMoveByNodes(const Game& game, uint64_t nodes, bool useOpeningBook, std::stop_token stop) {
+    return m_Impl->search(game, false, {MaxDepth, MaxDepth}, useOpeningBook, stop, nullptr, false, nodes);
 }
 
 SearchResult Engine::FindBestMoveByClock(const Game& game, const TimeControl& timeControl, bool useOpeningBook, std::stop_token stop) {

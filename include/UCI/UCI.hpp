@@ -18,6 +18,7 @@ private:
     struct GoParams {
         Chess::TimeControl Time;
         int Depth{-1};
+        uint64_t Nodes{0}; // 0 = no limit
         bool Perft{false};
         bool Infinite{false};
         bool Ponder{false};
@@ -61,5 +62,9 @@ public:
     UciHandler();
     ~UciHandler();
 
-    void HandleCommand(const std::string& command);
+    void HandleCommand(const std::string& line);
+
+    // any run of spaces, tabs or line ends becomes one space, none at either end
+    [[nodiscard]]
+    static std::string Trim(const std::string& command);
 };
