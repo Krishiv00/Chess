@@ -28,7 +28,7 @@ bool Game::Reset(const std::string& fen) {
 
     m_Timeline.assign(1, Ply{});
     m_Timeline.back().Position.Reset(Chess::Board(*placement));
-    m_Timeline.back().Opening.Reset(Board());
+    if (m_TrackOpenings) m_Timeline.back().Opening.Reset(Board());
 
     m_DrawOfferedBy.reset();
 
@@ -47,7 +47,7 @@ void Game::DoMove(Chess::Move move) {
     Ply next = m_Timeline.back();
     next.Position.DoMove(move);
     next.LastMove = move;
-    next.Opening.Update(next.Position.GetBoard());
+    if (m_TrackOpenings) next.Opening.Update(next.Position.GetBoard());
 
     m_Timeline.push_back(std::move(next));
     m_History.push_back({move, std::move(san)});
@@ -69,6 +69,26 @@ void Game::Undo(std::size_t plies) {
     m_View.reset();
 
     updateResult();
+}
+
+void Game::TrackOpenings(bool enabled) {
+    if (enabled == m_TrackOpenings) return;
+
+    m_TrackOpenings = enabled;
+
+    const auto rebuild = [enabled](std::vector<Ply>& timeline) {
+        OpeningTracker tracker;
+        if (enabled) tracker.Reset(timeline.front().Position.GetBoard());
+
+        for (std::size_t i = 0; i < timeline.size(); ++i) {
+            if (enabled && i) tracker.Update(timeline[i].Position.GetBoard());
+
+            timeline[i].Opening = tracker;
+        }
+        };
+
+    rebuild(m_Timeline);
+    if (m_Inspection) rebuild(m_Inspection->Timeline);
 }
 
 void Game::Resign(Chess::PieceColor loser) {

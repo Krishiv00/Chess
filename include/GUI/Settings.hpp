@@ -61,6 +61,8 @@ struct Settings {
     bool ShowEvalBar{true};
     bool ShowMoveList{true};
     bool ShowCoordinates{true};
+    bool ShowOpening{true};
+    bool SmoothAnimations{true};
 
     // sound
     bool SoundEnabled{true};

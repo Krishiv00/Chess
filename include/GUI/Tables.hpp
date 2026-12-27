@@ -46,7 +46,7 @@ namespace Tables {
     namespace Analysis {
         constexpr inline const int DrawDepth = 18; // enough to answer a draw offer
         constexpr inline const int MinDepth = 10;
-        constexpr inline const int DefaultDepth = 20; // where the bar stops, unless set otherwise
+        constexpr inline const int DefaultDepth = 16; // where the bar stops, unless set otherwise
         constexpr inline const int MaxDepth = 40;
         constexpr inline const unsigned int HashMB = 32;
     }
@@ -56,6 +56,11 @@ namespace Tables {
     namespace Panel {
         // share of the board height
         constexpr inline const float EvalBarWidth = 0.05f;
+
+        // review graph
+        constexpr inline const float GraphHeight = 84.f;
+        // how far from the middle the biggest lead goes, share of the height. 0.5 touches the edge
+        constexpr inline const float GraphReach = 0.48f;
 
         // move list
         constexpr inline const float RowHeight = 28.f;

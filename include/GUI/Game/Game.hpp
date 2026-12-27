@@ -59,6 +59,7 @@ private:
     std::optional<Chess::PieceColor> m_DrawOfferedBy;
 
     std::optional<Snapshot> m_Inspection;
+    bool m_TrackOpenings{true};
 
     [[nodiscard]]
     inline const Ply& viewed() const noexcept {
@@ -129,6 +130,9 @@ public:
     inline std::size_t MinPly() const noexcept {
         return m_Inspection ? m_Inspection->BranchPly : 0u;
     }
+
+    // off: no opening is looked up at all. on again: the game so far is read back
+    void TrackOpenings(bool enabled);
 
     void Resign(Chess::PieceColor loser);
     void Abandon(Chess::PieceColor loser);

@@ -27,6 +27,7 @@
 namespace Panel {
     class PlayerCard;
     class MoveList;
+    class EvalGraph;
 }
 
 class PieceSets final {
@@ -100,6 +101,13 @@ private:
     void decideDraw(const Chess::Evaluation& evaluation);
     void playMoveSound(Chess::Move move, Chess::PieceColor mover);
 
+    // review graph, one position after another in the background
+    void syncReview();
+    void syncGraph();
+    void pickFromGraph(std::size_t ply);
+
+    void applyDisplay();
+
     // start screen and imported games
     [[nodiscard]]
     inline bool review() const noexcept {
@@ -107,6 +115,8 @@ private:
     }
     void openImport();
     void loadPgn(const Chess::Notation::ParsedPgn& pgn);
+    // opens the game just finished in review
+    void analyseGame();
 
     // looking back at old moves
     void browseTo(std::size_t ply);
@@ -121,7 +131,7 @@ private:
     void requestUndo();
     void performUndo(std::size_t plies);
     void answerUndo(bool accept);
-    void restartEngineGame();
+    void restartGame();
     void startOfferTimer(float seconds);
 
     [[nodiscard]]
@@ -195,6 +205,13 @@ private:
     // separate analyser engine so the game search state stays clean
     AnalysisRunner m_Analysis;
 
+    // fills the review graph, on its own so the bar stays live
+    AnalysisRunner m_Review;
+    // every position of the imported game, side lines don't change it
+    std::vector<Chess::Game> m_ReviewLine;
+    // white's winning confidence for the positions done so far, from the start
+    std::vector<float> m_ReviewScores;
+
     // best score seen per position of this game, so none is searched twice
     std::unordered_map<uint64_t, Reading> m_Readings;
     // waits for the analysis to leave the CPU free
@@ -250,6 +267,7 @@ private:
     Panel::PlayerCard* m_TopCard{nullptr};
     Panel::PlayerCard* m_BottomCard{nullptr};
     Panel::MoveList* m_MoveList{nullptr};
+    Panel::EvalGraph* m_Graph{nullptr};
     UI::Label* m_BannerText{nullptr};
     UI::Label* m_GreetingText{nullptr};
     UI::Button* m_HintButton{nullptr};
@@ -263,6 +281,7 @@ private:
     UI::Button* m_LastButton{nullptr};
     UI::Button* m_UndoButton{nullptr};
     UI::Button* m_RematchButton{nullptr};
+    UI::Button* m_AnalyseButton{nullptr};
 
     std::unique_ptr<UI::Dialog> m_Dialog;
     std::unique_ptr<UI::Dialog> m_NextDialog;

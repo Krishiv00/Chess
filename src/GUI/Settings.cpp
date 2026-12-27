@@ -44,6 +44,8 @@ static void VisitFields(Self& self, Visitor&& visit) {
     visit("EvalDepth", self.EvalDepth);
     visit("ShowMoveList", self.ShowMoveList);
     visit("ShowCoordinates", self.ShowCoordinates);
+    visit("ShowOpening", self.ShowOpening);
+    visit("SmoothAnimations", self.SmoothAnimations);
     visit("SoundEnabled", self.SoundEnabled);
     visit("Volume", self.Volume);
     visit("PlayerName", self.PlayerName);
@@ -174,6 +176,8 @@ void Settings::ResetDisplay() {
     ShowEvalBar = defaults.ShowEvalBar;
     ShowMoveList = defaults.ShowMoveList;
     ShowCoordinates = defaults.ShowCoordinates;
+    ShowOpening = defaults.ShowOpening;
+    SmoothAnimations = defaults.SmoothAnimations;
 }
 
 void Settings::ResetSound() {

@@ -133,9 +133,9 @@ void Application::openMenu(std::size_t tab) {
             [this]() { scheduleEngineConfig(); }
         )).ShowIf([this]() { return m_Settings.Ponder; });
 
-        addRow(*page, "Evaluation depth", "How far the evaluation bar looks into the position", MakeIntStepper(
+        addRow(*page, "Evaluation depth", "Search depth for the evaluation bar and the review graph", MakeIntStepper(
             m_Ctx, m_Settings.EvalDepth, Tables::Analysis::MinDepth, Tables::Analysis::MaxDepth, PlusMinusOne, Plain, {}
-        )).ShowIf([this]() { return m_Settings.ShowEvalBar; });
+        )).ShowIf([this]() { return m_Settings.ShowEvalBar || review(); });
 
         addToggle(*page, "Gotta Catch'em All!", "Captures all your pieces before mating", m_Settings.CatchAll, [this]() { scheduleEngineConfig(); });
 
@@ -216,7 +216,9 @@ void Application::openMenu(std::size_t tab) {
 
         addToggle(*page, "Evaluation bar", "Show the bar beside the board", m_Settings.ShowEvalBar, [this]() { layout(); });
         addToggle(*page, "Move list", "Show played moves in the side panel", m_Settings.ShowMoveList);
+        addToggle(*page, "Opening name", "Name the opening above the moves", m_Settings.ShowOpening, [this]() { applyDisplay(); });
         addToggle(*page, "Coordinates", "Rank and file labels on the board", m_Settings.ShowCoordinates);
+        addToggle(*page, "Smooth animations", "Off draws a still board, easiest on the computer", m_Settings.SmoothAnimations, [this]() { applyDisplay(); });
 
         tabs->AddPage("Display", std::move(page));
     }
@@ -272,6 +274,7 @@ void Application::openMenu(std::size_t tab) {
             m_Settings.ResetDisplay();
             setTheme(Themes::IndexOf(m_Settings.Theme));
             (void)setPieceSet(m_PieceSets.IndexOf(m_Settings.PieceSet));
+            applyDisplay();
             layout();
         }},
         {"Sound", "Sound effects and volume go back to their defaults.", [this]() {
@@ -452,12 +455,12 @@ void Application::openImport() {
     Label& error = footer.Add<Label>("", 12.5f, Tone::Danger);
     error.Middle();
     Button& import = footer.Add<Button>("Import", ButtonKind::Primary);
-    import.Width(120.f);
-    import.SetEnabled(false);
+import.Width(120.f);
+import.SetEnabled(false);
 
     pgn.SetOnChange([&pgn, &error, &import]() {
         error.SetText("");
-        import.SetEnabled(pgn.Value().find_first_not_of(" \n") != std::string::npos);
+    import.SetEnabled(pgn.Value().find_first_not_of(" \n") != std::string::npos);
     });
 
     const auto submit = [this, &pgn, &error]() {
@@ -472,9 +475,9 @@ void Application::openImport() {
 
         closeDialog();
         loadPgn(*parsed);
-    };
+        };
 
-    import.SetOnClick(submit);
+import.SetOnClick(submit);
     pgn.SetOnSubmit(submit);
 
     showDialog(std::make_unique<Dialog>(m_Ctx, std::move(content), 520.f));

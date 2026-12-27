@@ -118,6 +118,26 @@ void BoardView::SetTheme(const Themes::Theme& theme) {
     rebuildBoard();
 }
 
+void BoardView::SetSmooth(bool smooth) {
+    if (smooth == m_Smooth) return;
+
+    m_Smooth = smooth;
+
+    if (smooth) return;
+
+    // drop whatever is in flight
+    m_Animations.clear();
+    m_Returning.clear();
+    m_Ghosts.clear();
+    m_Particles.RemoveAll();
+    m_PromotionPop.Stop();
+    m_TargetFill.Stop();
+    m_IllegalFlash.Stop();
+    m_VersusTimer = 0.f;
+    m_DragTilt = 0.f;
+    if (m_GameOverTimer > 0.f) m_GameOverTimer = std::max(m_GameOverTimer, GameOverFadeIn + 0.001f);
+}
+
 void BoardView::rebuildBoard() {
     if (!m_Theme || m_Square <= 0.f) return;
 
@@ -216,6 +236,8 @@ void BoardView::spawnCaptureGhost(Chess::Move move) {
 }
 
 void BoardView::AnimateMove(Chess::Move move, bool animate) {
+    if (!m_Smooth) return;
+
     spawnCaptureGhost(move);
 
     // drop anything still gliding or fading onto a square this move changes
@@ -243,6 +265,8 @@ void BoardView::AnimateMove(Chess::Move move, bool animate) {
 }
 
 void BoardView::AnimateJump(const Chess::Board& before) {
+    if (!m_Smooth) return;
+
     const Chess::Board& after = m_Game.ViewBoard();
 
     const auto same = [](Chess::Piece a, Chess::Piece b) {
@@ -313,6 +337,8 @@ void BoardView::AnimateJump(const Chess::Board& before) {
 }
 
 void BoardView::ShowVersus(std::string top, std::string bottom) {
+    if (!m_Smooth) return;
+
     m_VersusTop = std::move(top);
     m_VersusBottom = std::move(bottom);
     m_VersusTimer = 0.0001f;
@@ -323,9 +349,10 @@ void BoardView::ShowGameOver(BannerTone tone, std::string title, std::string sub
     m_GameOverTone = tone;
     m_GameOverTitle = std::move(title);
     m_GameOverSubtitle = std::move(subtitle);
-    m_GameOverTimer = 0.0001f;
+    // static shows the finished card at once
+    m_GameOverTimer = m_Smooth ? 0.0001f : GameOverFadeIn + 0.001f;
 
-    if (confetti) {
+    if (confetti && m_Smooth) {
         m_Particles.Spawn(GameOverParticles, sf::FloatRect(m_Origin, {boardSide(), boardSide()}));
     } else {
         m_Particles.RemoveAll();
@@ -368,7 +395,10 @@ void BoardView::Update(float deltaTime) {
         }
     );
 
-    m_HintGrow = Utils::ExponentiallyMoveTo(m_HintGrow, hasSelection() ? 1.f : 0.f, HintGrowSpeed * deltaTime);
+    // a huge step lands on the target at once
+    const float ease = m_Smooth ? deltaTime : 1000.f;
+
+    m_HintGrow = Utils::ExponentiallyMoveTo(m_HintGrow, hasSelection() ? 1.f : 0.f, HintGrowSpeed * ease);
     if (!hasSelection() && m_HintGrow <= 0.f) m_Hints.clear();
 
     updatePromotion(deltaTime);
@@ -376,12 +406,12 @@ void BoardView::Update(float deltaTime) {
 
     m_Particles.Update(deltaTime);
 
-    m_InspectionT = Utils::ExponentiallyMoveTo(m_InspectionT, m_Inspection ? 1.f : 0.f, 7.5f * deltaTime);
+    m_InspectionT = Utils::ExponentiallyMoveTo(m_InspectionT, m_Inspection ? 1.f : 0.f, 7.5f * ease);
     m_DragTilt = Utils::ExponentiallyMoveTo(m_DragTilt, 0.f, 7.5f * deltaTime);
 }
 
 void BoardView::updatePromotion(float deltaTime) {
-    const float step = deltaTime / PromotionDuration;
+    const float step = m_Smooth ? deltaTime / PromotionDuration : 1.f;
     m_PromotionOpen = std::clamp(m_PromotionOpen + (m_PromotionActive ? step : -step), 0.f, 1.f);
 
     if (!m_PromotionPop.Playing() || m_PromotionOpen > 0.f) return;
@@ -536,7 +566,7 @@ void BoardView::drop(int idx, bool animate, bool reportIllegal) {
         // the flash marks every illegal attempt, the sound only those of a pinned piece
         if (OnIllegalMove && m_Game.ViewBoard().IsPinned(m_Selected)) OnIllegalMove();
 
-        if (m_Theme->DrawIllegalMoveHighlight()) m_IllegalFlash.Start(static_cast<uint8_t>(idx));
+        if (m_Smooth && m_Theme->DrawIllegalMoveHighlight()) m_IllegalFlash.Start(static_cast<uint8_t>(idx));
     }
 
     // a missed drop keeps the selection to try again, so does trying a move before its turn
@@ -638,7 +668,7 @@ void BoardView::HandleMoved(sf::Vector2i position) {
 
         const float speed = Length(delta);
 
-        if (speed > 0.5f) {
+        if (m_Smooth && speed > 0.5f) {
             m_DragTilt = (delta.x / speed) * std::min(speed / 18.f, 1.f) * MaxTilt;
         }
     }
@@ -715,6 +745,8 @@ void BoardView::renderBoard(const UI::Painter& painter) const {
 
 PieceTransform BoardView::pieceTransform(int idx) const {
     PieceTransform transform;
+
+    if (!m_Smooth) return transform;
 
     if (idx == m_Selected && m_Theme->PopSelectedPiece()) {
         transform.Scale = Pop(m_SelectWatch.Progress(SelectPopDuration), SelectPopAmount);
@@ -802,7 +834,7 @@ void BoardView::renderDraggedPiece(sf::RenderTarget& target, sf::Vector2i mouse)
     drawPieceBatch(target);
 }
 
-void BoardView::renderPieces(const UI::Painter& painter, bool mouseHeld) const {
+void BoardView::renderPieces(const UI::Painter& painter, bool mouseHeld, sf::Vector2i mouse) const {
     const Chess::Board& board = m_Game.ViewBoard();
 
     // dragged piece is drawn at the mouse
@@ -857,6 +889,15 @@ void BoardView::renderPieces(const UI::Painter& painter, bool mouseHeld) const {
         );
     }
 
+    // static: the dragged piece and the one it leaves behind join the same draw call
+    if (!m_Smooth && dragged != Chess::NullPos) {
+        const Chess::Piece piece = board.GetPieceAt(dragged);
+
+        if (m_Theme->DrawSelectedPieceGhost()) appendPiece(batch, piece, squarePosition(dragged));
+
+        appendPiece(batch, piece, sf::Vector2f(mouse) - squareExtent() * 0.5f);
+    }
+
     drawPieceBatch(painter.Target);
 }
 
@@ -887,7 +928,10 @@ void BoardView::renderIllegalFlash(sf::RenderTarget& target) const {
 void BoardView::renderKingAlert(sf::RenderTarget& target) const {
     if (m_KingAlert.Square == Chess::NullPos) return;
 
-    const sf::Color color = KingEffects::Pulse(m_KingAlert.Watch.Seconds(), m_KingAlert.Mate);
+    // static keeps a steady highlight instead of the pulse
+    const sf::Color color = m_Smooth
+        ? KingEffects::Pulse(m_KingAlert.Watch.Seconds(), m_KingAlert.Mate)
+        : KingEffects::Pulse(KingEffects::MatePulseIn, true);
 
     Utils::RenderQuad(target, color, squarePosition(m_KingAlert.Square), squareExtent());
 }
@@ -948,9 +992,9 @@ void BoardView::renderHighlights(const UI::Painter& painter, sf::Vector2i mouse)
     renderKingAlert(target);
 
     if (hasSelection()) {
-        if (m_Theme->DrawSelectedPieceGhost()) renderPiece(target, m_Game.ViewBoard().GetPieceAt(m_Selected), squarePosition(m_Selected));
+        if (m_Smooth && m_Theme->DrawSelectedPieceGhost()) renderPiece(target, m_Game.ViewBoard().GetPieceAt(m_Selected), squarePosition(m_Selected));
 
-        highlightSquare(target, m_Selected, m_Theme->GetSelectedHighlight(), EaseOut(m_SelectWatch.Progress(FillDuration)));
+        highlightSquare(target, m_Selected, m_Theme->GetSelectedHighlight(), m_Smooth ? EaseOut(m_SelectWatch.Progress(FillDuration)) : 1.f);
     }
 
     renderHints(target, hovered);
@@ -1223,12 +1267,12 @@ void BoardView::Render(const UI::Painter& painter, sf::Vector2i mouse) const {
     if (m_InspectionT > 0.f) fillBoard(target, sf::Color(255, 245, 255, static_cast<uint8_t>(38 * m_InspectionT)));
 
     renderHighlights(painter, mouse);
-    renderPieces(painter, mouseHeld);
+    renderPieces(painter, mouseHeld, mouse);
 
     if (m_DrawingArrow) renderArrow(target, m_DrawingArrow);
     for (const Arrow arrow : m_Arrows) renderArrow(target, arrow);
 
-    if (mouseHeld && hasSelection()) renderDraggedPiece(target, mouse);
+    if (m_Smooth && mouseHeld && hasSelection()) renderDraggedPiece(target, mouse);
 
     if (m_VersusTimer > 0.f) renderVersus(painter);
     if (m_GameOverTimer > 0.f) renderGameOver(painter);

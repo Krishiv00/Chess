@@ -107,7 +107,7 @@ private:
     void renderDraggedPiece(sf::RenderTarget& target, sf::Vector2i mouse) const;
 
     void rebuildCoordinates(const sf::Font& font) const;
-    void renderPieces(const UI::Painter& painter, bool mouseHeld) const;
+    void renderPieces(const UI::Painter& painter, bool mouseHeld, sf::Vector2i mouse) const;
     void renderArrow(sf::RenderTarget& target, Arrow arrow) const;
     void renderPromotionMenu(const UI::Painter& painter) const;
     void renderGameOver(const UI::Painter& painter) const;
@@ -133,6 +133,8 @@ private:
     // the player's color when the opponent isn't at this board, empty otherwise
     std::optional<Chess::PieceColor> m_OwnColor;
     bool m_ShowCoordinates{true};
+    // off: nothing moves, pulses or fades
+    bool m_Smooth{true};
 
     // NullPos when nothing is selected
     uint8_t m_Selected{Chess::NullPos};
@@ -200,6 +202,8 @@ private:
 
 public:
     BoardView(const Game& game, const sf::Texture& pieces) : m_Game(game), m_Pieces(pieces) {}
+
+    void SetSmooth(bool smooth);
 
     std::function<void(Chess::Move, bool animate)> OnMove;
     std::function<void()> OnIllegalMove;
