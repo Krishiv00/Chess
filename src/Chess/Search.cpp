@@ -1326,8 +1326,9 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
 
     const bool ttMoveIsCapture = ttMove && b.GetPieceAt(ttMove.TargetSquare).Type != PieceType::None;
 
-    // reduced search can't see the mate, would look like a fail low
-    const bool mateHunt = alpha >= MateThreshold;
+    // reduced search can't see the mate, would look like a fail low.
+    // only close to the end of it: full width over a long mate never finishes
+    const bool mateHunt = alpha >= MateThreshold && Inf - alpha - ply <= MateHuntMaxPly;
 
     // internal iterative reduction: no tt move, bad ordering, not worth full depth
     if (!inCheck && !mateHunt && depth >= IirMinDepth && !ttMove) {
@@ -1773,7 +1774,7 @@ bool Worker::searchRoot(
                 if (
                     !rootInCheck && depth >= LmrMinDepth && i >= RootLmrMinMoveIndex &&
                     !HasFlag(move.Flag, MoveFlag::Capture) && !HasFlag(move.Flag, MoveFlag::Check) && !IsPromotion(move.Flag) &&
-                    std::abs(alpha) < MateThreshold
+                    (std::abs(alpha) < MateThreshold || Inf - std::abs(alpha) > MateHuntMaxPly)
                 ) {
                     rootReduction = std::clamp(DepthReduction(depth, static_cast<int>(i) + 1), 0, depth - 2);
                 }

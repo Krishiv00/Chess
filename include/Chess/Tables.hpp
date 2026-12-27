@@ -463,6 +463,9 @@ namespace Chess::Tables {
         constexpr inline const int SingularDoubleMargin = 27;
         constexpr inline const int MaxExtensionPerMove = 2;
 
+        // a shorter mate is searched for without reductions only this close to it
+        constexpr inline const int MateHuntMaxPly = 6;
+
     #pragma region Reductions
 
         constexpr inline const int LmrMinDepth = 3;
