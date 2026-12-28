@@ -81,6 +81,16 @@ static bool IsMoveToken(const std::string& text) {
     return text.size() == 4 || std::string_view("qrbn").find(text[4]) != std::string_view::npos;
 }
 
+static bool IsMillis(const std::string& text) {
+    return !text.empty() && text.size() <= 8 && std::all_of(text.begin(), text.end(), [](char c) { return c >= '0' && c <= '9'; });
+}
+
+static bool IsTimedMove(const std::string& text) {
+    const std::size_t space = text.find(' ');
+
+    return IsMoveToken(text.substr(0, space)) && (space == std::string::npos || IsMillis(text.substr(space + 1)));
+}
+
 // digits only, a few of them, separated by single spaces
 static bool IsNumbers(const std::string& text, int count) {
     int fields = 0;
@@ -735,12 +745,18 @@ void Net::Session::lostPeer(const std::string& reason) {
 
 #pragma region Sending
 
-void Net::Session::Send(EventType type, const std::string& text, bool flag, bool option, bool assist) {
+void Net::Session::Send(EventType type, const std::string& text, bool flag, bool option, bool assist, int minutes) {
     if (!Connected()) return;
 
     switch (type) {
-    case EventType::Start: if (IsFenText(text)) m_Peer.Send(std::string("START ") + (flag ? "w " : "b ") + static_cast<char>('0' + (option ? 1 : 0) + (assist ? 2 : 0)) + " " + text); break;
-    case EventType::Move: if (IsMoveToken(text)) m_Peer.Send("MOVE " + text); break;
+    case EventType::Start:
+        if (IsFenText(text)) {
+            m_Peer.Send(std::string("START ") + (flag ? "w " : "b ") + static_cast<char>('0' + (option ? 1 : 0) + (assist ? 2 : 0)) + " " + std::to_string(minutes) + " " + text);
+        }
+        break;
+    case EventType::Move: if (IsTimedMove(text)) m_Peer.Send("MOVE " + text); break;
+    case EventType::Clock: if (IsMillis(text)) m_Peer.Send("CLOCK " + text); break;
+    case EventType::Flag: if (IsNumbers(text, 1)) m_Peer.Send("FLAG " + text); break;
     case EventType::Resign: m_Peer.Send("RESIGN"); break;
     case EventType::DrawOffer: m_Peer.Send("DRAW"); break;
     case EventType::DrawAccept: m_Peer.Send("DRAWYES"); break;
@@ -1073,14 +1089,26 @@ void Net::Session::handleLine(const std::string& line) {
             m_PeerName = CleanName(argument.substr(second + 1));
         }
     } else if (command == "START") {
-        // "w|b options fen", color is the host's, options: 1 eval bar, 2 assist
-        if (argument.size() > 4 && argument[1] == ' ' && (argument[0] == 'w' || argument[0] == 'b') && argument[2] >= '0' && argument[2] <= '3' && argument[3] == ' ' && IsFenText(argument.substr(4))) {
-            queue(EventType::Start, argument.substr(4), argument[0] == 'w');
+        // "w|b options minutes fen", color is the host's, options: 1 eval bar, 2 assist
+        if (argument.size() > 4 && argument[1] == ' ' && (argument[0] == 'w' || argument[0] == 'b') && argument[2] >= '0' && argument[2] <= '3' && argument[3] == ' ') {
+            const std::size_t end = argument.find(' ', 4);
+            int minutes = 0;
+
+            if (end == std::string::npos || end > 7 || !IsFenText(argument.substr(end + 1))) return;
+
+            (void)std::from_chars(argument.data() + 4, argument.data() + end, minutes);
+
+            queue(EventType::Start, argument.substr(end + 1), argument[0] == 'w');
             m_Events.back().Option = (argument[2] - '0') & 1;
             m_Events.back().Assist = (argument[2] - '0') & 2;
+            m_Events.back().Minutes = minutes;
         }
     } else if (command == "MOVE") {
-        if (IsMoveToken(argument)) queue(EventType::Move, argument);
+        if (IsTimedMove(argument)) queue(EventType::Move, argument);
+    } else if (command == "CLOCK") {
+        if (IsMillis(argument)) queue(EventType::Clock, argument);
+    } else if (command == "FLAG") {
+        if (IsNumbers(argument, 1)) queue(EventType::Flag, argument);
     } else if (command == "SYNC") {
         if (IsNumbers(argument, 3)) queue(EventType::Sync, argument);
     } else if (command == "UNDO") {

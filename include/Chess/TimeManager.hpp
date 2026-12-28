@@ -1,6 +1,5 @@
 #pragma once
 
-#include <array>
 #include <chrono>
 #include <cstdint>
 #include <deque>
@@ -84,7 +83,7 @@ namespace Chess {
         float m_ClockScale{1.f};
         float m_RootChanges{0.f};
         int m_ChangeDepth{0};
-        std::array<int, 4> m_Scores{}; // scores of the last iterations
+        int m_Scores[4]{}; // scores of the last iterations
         int m_ScoreSlot{0};
         float m_TimeReduction{1.f};
         float m_LastTimeReduction{1.f};

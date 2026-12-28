@@ -10,7 +10,7 @@
 #include "SFML/Network.hpp"
 
 namespace Net {
-    constexpr inline const int ProtocolVersion = 2;
+    constexpr inline const int ProtocolVersion = 3;
     constexpr inline const std::size_t CodeLength = 6;
 
     [[nodiscard]]
@@ -40,6 +40,8 @@ namespace Net {
         UndoRequest,
         UndoAccept,
         UndoDecline,
+        Clock,
+        Flag,
     };
 
     struct Event {
@@ -49,6 +51,7 @@ namespace Net {
         bool Flag{false};   // receiver plays black
         bool Option{true};  // eval bar shown
         bool Assist{false}; // engine help allowed
+        int Minutes{0};     // time control
     };
 
     // connection through the relay server, over http
@@ -248,7 +251,8 @@ namespace Net {
         [[nodiscard]]
         std::optional<Event> Poll();
 
-        void Send(EventType type, const std::string& text = {}, bool flag = false, bool option = true, bool assist = false);
+        // Move takes "uci" or "uci milliseconds"
+        void Send(EventType type, const std::string& text = {}, bool flag = false, bool option = true, bool assist = false, int minutes = 0);
 
         [[nodiscard]]
         inline State GetState() const noexcept {

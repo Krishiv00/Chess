@@ -12,6 +12,32 @@ namespace Tables {
         constexpr inline const char* SettingsFile = "Settings.cfg";
     }
 
+    namespace Clock {
+        struct Option {
+            int Minutes; // 0 = no clock
+            const char* Name;
+        };
+
+        constexpr inline const Option Options[] = {
+            {0, "Unlimited"}, {1, "1 min"}, {3, "3 min"}, {5, "5 min"}, {10, "10 min"}
+        };
+
+        // below this the clock turns red, shows tenths and warns
+        constexpr inline const int LowTimeMs = 10000;
+
+        // an opponent's empty clock is claimed after this long without a word from them
+        constexpr inline const float FlagGrace = 5.f;
+
+        [[nodiscard]]
+        constexpr inline std::size_t IndexOf(int minutes) noexcept {
+            for (std::size_t i = 0; i < sizeof(Options) / sizeof(Options[0]); ++i) {
+                if (Options[i].Minutes == minutes) return i;
+            }
+
+            return 0;
+        }
+    }
+
     // ranges of the user settings
     namespace Limits {
         constexpr inline const int ThinkTimeMin = 50; // ms

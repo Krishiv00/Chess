@@ -79,7 +79,7 @@ static float Ease(const MoveTraits& traits) noexcept {
 void SoftLimit::observeClock(const IterationResult& result) noexcept {
     const int previous = m_LastMoveScore.value_or(result.Score);
 
-    if (!m_HasPrevious) m_Scores.fill(previous);
+    if (!m_HasPrevious) std::fill(std::begin(m_Scores), std::end(m_Scores), previous);
     if (!m_HasPrevious || !(result.BestMove == m_PreviousMove)) m_ChangeDepth = result.Depth;
 
     // score going down, since our last move or over the last iterations
@@ -103,7 +103,7 @@ void SoftLimit::observeClock(const IterationResult& result) noexcept {
     m_ClockScale = static_cast<float>(falling * reduction * instability * effort);
 
     m_Scores[m_ScoreSlot] = result.Score;
-    m_ScoreSlot = (m_ScoreSlot + 1) % static_cast<int>(m_Scores.size());
+    m_ScoreSlot = (m_ScoreSlot + 1) % static_cast<int>(std::size(m_Scores));
 }
 
 void SoftLimit::Observe(const IterationResult& result) noexcept {

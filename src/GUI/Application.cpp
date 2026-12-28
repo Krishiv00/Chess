@@ -56,6 +56,20 @@ static const char* ColorName(Chess::PieceColor color) {
     return color == Chess::PieceColor::White ? "White" : "Black";
 }
 
+static std::string FormatClock(int64_t ms) {
+    char text[16];
+
+    if (ms < Tables::Clock::LowTimeMs) {
+        const int left = static_cast<int>(ms);
+        (void)std::snprintf(text, sizeof(text), "00:%02d:%d", left / 1000, left % 1000 / 100);
+    } else {
+        const int seconds = static_cast<int>((ms + 999) / 1000);
+        (void)std::snprintf(text, sizeof(text), "%d:%02d", seconds / 60, seconds % 60);
+    }
+
+    return text;
+}
+
 struct Outcome {
     BannerTone Tone{BannerTone::Neutral};
     std::string Title;
@@ -76,6 +90,10 @@ static Outcome DescribeResult(const Game& game, std::optional<Chess::PieceColor>
     case GameResult::DrawAgreement: reason = "Draw by agreement"; break;
     case GameResult::Resignation: reason = winner && viewer ? (*winner == *viewer ? "Opponent resigned" : "You resigned") : "By resignation"; break;
     case GameResult::Abandoned: reason = "Opponent left the game"; break;
+    case GameResult::Timeout:
+        if (!winner) reason = "Time ran out, too little left to mate";
+        else reason = viewer ? (*winner == *viewer ? "Opponent ran out of time" : "You ran out of time") : "On time";
+        break;
     default: return {};
     }
 
@@ -172,6 +190,9 @@ namespace Panel {
             sf::Color AvatarFill;
             sf::Color AvatarInk;
             bool Turn{false};
+            std::string Clock; // empty = no clock
+            bool Running{false};
+            bool Low{false};
         };
 
     private:
@@ -229,11 +250,23 @@ namespace Panel {
                 m_Ctx.FontPx(12.f), pal.TextDim
             );
 
-            // no clocks yet, slot keeps the layout ready
             const sf::FloatRect clock({x + m_Rect.size.x - clockWidth, y + (h - m_Ctx.Px(36.f)) * 0.5f}, {clockWidth, m_Ctx.Px(36.f)});
 
-            painter.Round(clock, pal.Inset, m_Ctx.Px(6.f));
-            painter.Text("--:--", clock, m_Ctx.FontPx(17.f), pal.TextDim, UI::Align::Center, true);
+            // the running clock is lit
+            sf::Color fill = m_Data.Running ? pal.Text : pal.Inset;
+            sf::Color ink = m_Data.Running ? pal.Inset : pal.TextDim;
+
+            // low on time: red in every theme, deeper while it waits
+            if (m_Data.Low) {
+                fill = m_Data.Running ? sf::Color(178, 52, 48) : sf::Color(96, 42, 40);
+                ink = m_Data.Running ? sf::Color::White : sf::Color(236, 168, 164);
+            }
+
+            painter.Round(clock, fill, m_Ctx.Px(6.f));
+
+            // an untimed game keeps the box, just with no time in it
+            const bool untimed = m_Data.Clock.empty();
+            painter.Text(untimed ? "--:--" : m_Data.Clock, clock, m_Ctx.FontPx(untimed ? 17.f : 20.f), ink, UI::Align::Center, true);
         }
     };
 
@@ -671,11 +704,12 @@ bool Application::LoadResources(const std::filesystem::path& root) {
 
     const std::filesystem::path soundPath = root / "Sounds";
 
-    constexpr std::array<std::pair<Sfx, const char*>, 10> Sounds = {{
+    constexpr std::pair<Sfx, const char*> Sounds[] = {
         {Sfx::Capture, "Capture.wav"}, {Sfx::Check, "Check.wav"}, {Sfx::GameEnd, "Game End.wav"},
         {Sfx::MoveSelf, "Move Self.wav"}, {Sfx::MoveOpponent, "Move Opp.wav"}, {Sfx::Promotion, "Promotion.wav"},
-        {Sfx::Notify, "Notify.wav"}, {Sfx::Illegal, "Illegal.wav"}, {Sfx::SpecialMove, "Special Move.wav"}, {Sfx::GameStart, "Game Start.wav"}
-        }};
+        {Sfx::Notify, "Notify.wav"}, {Sfx::Illegal, "Illegal.wav"}, {Sfx::SpecialMove, "Special Move.wav"}, {Sfx::GameStart, "Game Start.wav"},
+        {Sfx::TimeLow, "Time Low.wav"}
+    };
 
     for (const auto& [sfx, file] : Sounds) {
         if (!m_Sfx.LoadFromFile(sfx, soundPath / file)) [[unlikely]] {
@@ -696,7 +730,7 @@ bool Application::LoadResources(const std::filesystem::path& root) {
         applyMove(move, animate);
 
         // moves made while inspecting are throwaway
-        if (online() && !m_Game.Inspecting()) m_Net.Send(Net::EventType::Move, Chess::Notation::ToUci(move));
+        if (online() && !m_Game.Inspecting()) sendMove(move);
         };
     m_BoardView.OnIllegalMove = [this]() { m_Sfx.Play(Sfx::Illegal); };
     m_BoardView.OnPromotionPrompt = [this]() { m_Sfx.Play(Sfx::Notify); };
@@ -707,7 +741,7 @@ bool Application::LoadResources(const std::filesystem::path& root) {
     applyEngineConfig();
     applyDisplay();
     // always starts local, other modes are picked on purpose
-    (void)startNewGame(GameMode::Local, false, "", false);
+    (void)startNewGame(GameMode::Local, false, "", false, m_Settings.Minutes);
     m_Home = true;
 
     if (m_FirstRun) openWelcome();
@@ -818,6 +852,8 @@ bool Application::humanCanMove() const noexcept {
     // nothing follows the position a game ended on
     if (m_Game.ViewResult() != GameResult::None) return false;
 
+    // flag down, the result is on its way
+    if (timed() && !m_Game.Inspecting() && !m_Game.Viewing() && m_Clock.Remaining(m_Game.SideToMove()) == 0) return false;
     // side lines, earlier moves and imported games are free to play on, for both sides
     if (m_Game.Inspecting() || m_Game.Viewing() || review()) return true;
 
@@ -840,7 +876,7 @@ bool Application::evalBarVisible() const noexcept {
     return m_Settings.ShowEvalBar && (!online() || m_NetEval);
 }
 
-bool Application::startNewGame(GameMode mode, bool playAsBlack, const std::string& fen, bool playSound) {
+bool Application::startNewGame(GameMode mode, bool playAsBlack, const std::string& fen, bool playSound, int minutes) {
     const std::string position = fen.empty() ? std::string(Chess::DefaultFEN) : fen;
 
     // verify first to avoid invalid positions
@@ -875,6 +911,13 @@ bool Application::startNewGame(GameMode mode, bool playAsBlack, const std::strin
     m_Rematch = Rematch::None;
     m_Mode = mode;
     m_Home = false;
+    m_Minutes = minutes;
+    m_Clock.Reset(minutes * 60000ll);
+    m_Reported[0] = m_Reported[1] = minutes * 60000ll;
+    m_FlagWait = 0.f;
+    m_LowWarned[0] = m_LowWarned[1] = false;
+    m_ClockTracker.Reset();
+    m_TimingMove = false;
     m_PlayerColor = playAsBlack ? Chess::PieceColor::Black : Chess::PieceColor::White;
 
     m_BoardView.NewGame();
@@ -909,6 +952,7 @@ void Application::applyMove(Chess::Move move, bool animate) {
     }
 
     concludeIfOver();
+    syncClock();
     playMoveSound(move, mover);
     afterPositionChanged();
 }
@@ -1154,7 +1198,16 @@ void Application::startSearch(bool suggestion) {
 
     m_Engine.Engine().SetEngineColor(side);
 
-    m_Engine.Search(game, searchLimit(), suggestion, ownMove);
+    SearchLimit limit = searchLimit();
+
+    m_TimingMove = ownMove && limit.Clock.has_value();
+
+    if (m_TimingMove) {
+        m_ClockTracker.Observe(game.GetBoard(), *limit.Clock);
+        m_SearchStarted = std::chrono::steady_clock::now();
+    }
+
+    m_Engine.Search(game, limit, suggestion, ownMove);
 }
 
 SearchLimit Application::searchLimit() const {
@@ -1166,6 +1219,16 @@ SearchLimit Application::searchLimit() const {
     limit.Depth = profile.SearchDepth;
     limit.UseBook = profile.OwnBook;
 
+    // as over uci: a depth limit stands, otherwise the clock decides
+    if (timed() && !limit.ByDepth) {
+        Chess::TimeControl clock;
+        clock.Wtime = static_cast<int>(m_Clock.Remaining(Chess::PieceColor::White));
+        clock.Btime = static_cast<int>(m_Clock.Remaining(Chess::PieceColor::Black));
+        clock.StartClock = m_Minutes * 60000;
+        clock.Ponder = m_Mode == GameMode::Engine && m_Settings.Ponder;
+        limit.Clock = clock;
+    }
+
     return limit;
 }
 
@@ -1175,7 +1238,7 @@ void Application::restartGame() {
     // same colour again, swapped if the engine game drew it at random
     const bool black = m_Mode == GameMode::Engine && (m_PlayerColor == Chess::PieceColor::Black) != m_EngineRandomSide;
 
-    (void)startNewGame(m_Mode, black, m_StartFen);
+    (void)startNewGame(m_Mode, black, m_StartFen, true, m_Minutes);
 }
 
 void Application::playBestMove() {
@@ -1272,11 +1335,80 @@ void Application::endGame() {
     // resign or agreed draw, no move was played
     m_Engine.Reset();
     snapToLive();
+    m_BoardView.CancelInput();
 
     m_DrawPending = false;
     m_Takeback = Takeback::None;
 
     concludeIfOver();
+    syncClock();
+}
+
+#pragma region Clock
+
+void Application::syncClock() {
+    std::optional<Chess::PieceColor> running;
+
+    // starts with the first move, a side line doesn't stop it
+    if (timed() && m_Game.LiveResult() == GameResult::None && !m_Game.LiveHistory().empty()) {
+        const Chess::PieceColor side = m_Game.LivePosition().GetBoard().GetSideToMove();
+
+        running = side;
+    }
+
+    m_Clock.Run(running);
+}
+
+void Application::warnLowTime() {
+    const std::optional<Chess::PieceColor> side = m_Clock.Running();
+
+    if (!side || m_Clock.Remaining(*side) >= Tables::Clock::LowTimeMs) return;
+
+    // against the engine or online only my own clock is worth a warning
+    if (m_Mode != GameMode::Local && *side != m_PlayerColor) return;
+
+    bool& warned = m_LowWarned[static_cast<std::size_t>(*side)];
+    if (warned) return;
+
+    warned = true;
+    m_Sfx.Play(Sfx::TimeLow);
+}
+
+void Application::checkFlag(float deltaTime) {
+    const bool live = timed() && m_Game.LiveResult() == GameResult::None && !m_Game.LiveHistory().empty();
+    const Chess::PieceColor side = m_Game.LivePosition().GetBoard().GetSideToMove();
+
+    if (!live || m_Clock.Remaining(side) > 0) {
+        m_FlagWait = 0.f;
+        return;
+    }
+
+    if (online()) {
+        // judged only while both can hear it
+        if (!m_Net.Connected()) return;
+
+        // their move or their own flag may still be on the way
+        if (side != m_PlayerColor && (m_FlagWait += deltaTime) < Tables::Clock::FlagGrace) return;
+
+        m_Net.Send(Net::EventType::Flag, std::to_string(m_Game.LiveHistory().size()));
+    }
+
+    flagGame(side);
+}
+
+void Application::flagGame(Chess::PieceColor loser) {
+    leaveInspection();
+    m_Game.Flag(loser);
+    endGame();
+}
+
+void Application::sendMove(Chess::Move move) {
+    std::string text = Chess::Notation::ToUci(move);
+
+    // the mover is the side that isn't to move anymore
+    if (timed()) text += " " + std::to_string(m_Clock.Remaining(Chess::InvertColor(m_Game.SideToMove())));
+
+    m_Net.Send(Net::EventType::Move, text);
 }
 
 void Application::applyDisplay() {
@@ -1463,10 +1595,10 @@ std::string Application::buildPgn() const {
     game.Tags.emplace_back("UTCDate", stamp(utc, "%Y.%m.%d"));
     game.Tags.emplace_back("UTCTime", stamp(utc, "%H:%M:%S"));
     game.Tags.emplace_back("Variant", m_StartFen == Chess::DefaultFEN ? "Standard" : "From Position");
-    game.Tags.emplace_back("TimeControl", "-"); // no clocks
+    game.Tags.emplace_back("TimeControl", m_Minutes ? std::to_string(m_Minutes * 60) : "-");
 
     if (!opening.empty()) game.Tags.emplace_back("Opening", opening);
-    if (finished) game.Tags.emplace_back("Termination", m_Game.Result() == GameResult::Abandoned ? "abandoned" : "normal");
+    if (finished) game.Tags.emplace_back("Termination", m_Game.Result() == GameResult::Abandoned ? "abandoned" : m_Game.Result() == GameResult::Timeout ? "time forfeit" : "normal");
 
     return Chess::Notation::ToPgn(game);
 }
@@ -1482,7 +1614,7 @@ Net::Session::Config Application::netConfig() const {
     return {m_Settings.PlayerName.empty() ? "Player" : m_Settings.PlayerName, Tables::Network::RelayUrl};
 }
 
-void Application::startHosting(const std::string& fen, bool playAsBlack, bool randomSide, bool evalBar, bool assist) {
+void Application::startHosting(const std::string& fen, bool playAsBlack, bool randomSide, bool evalBar, bool assist, int minutes) {
     const std::optional<Chess::Placement> placement = Chess::Notation::ParseFen(fen.empty() ? std::string(Chess::DefaultFEN) : fen);
 
     m_NetHost = true;
@@ -1491,6 +1623,7 @@ void Application::startHosting(const std::string& fen, bool playAsBlack, bool ra
     m_NetRandomSide = randomSide;
     m_NetEval = evalBar;
     m_NetAssist = assist;
+    m_NetMinutes = minutes;
     m_NetBegun = false;
     m_NetFen = placement ? Chess::Notation::ToFen(*placement) : std::string(Chess::DefaultFEN);
 
@@ -1516,10 +1649,14 @@ bool Application::beginOnlineGame(bool playAsBlack, const std::string& fen) {
 
     const std::string unplayable = "That starting position can't be played, the online game was cancelled.";
 
-    if (!startNewGame(GameMode::Online, playAsBlack, fen)) {
+    if (!startNewGame(GameMode::Online, playAsBlack, fen, true, m_NetMinutes)) {
         dropOnline(unplayable);
         return false;
     }
+
+    // hosting or joining, this is now the last one used
+    m_Settings.Minutes = m_NetMinutes;
+    saveSettings();
 
     {
         const std::string mine = m_Settings.PlayerName.empty() ? "You" : m_Settings.PlayerName;
@@ -1574,7 +1711,7 @@ void Application::restartOnline() {
 
     if (m_NetRandomSide) m_NetHostBlack = !m_NetHostBlack;
 
-    if (beginOnlineGame(m_NetHostBlack, m_NetFen)) m_Net.Send(Net::EventType::Start, m_NetFen, !m_NetHostBlack, m_NetEval, m_NetAssist);
+    if (beginOnlineGame(m_NetHostBlack, m_NetFen)) m_Net.Send(Net::EventType::Start, m_NetFen, !m_NetHostBlack, m_NetEval, m_NetAssist, m_NetMinutes);
 }
 
 void Application::pumpNetwork(float deltaTime) {
@@ -1606,13 +1743,13 @@ void Application::handleNetEvent(const Net::Event& event) {
         event.Type == Net::EventType::DrawOffer || event.Type == Net::EventType::DrawAccept ||
         event.Type == Net::EventType::Resumed || event.Type == Net::EventType::Sync ||
         event.Type == Net::EventType::UndoRequest || event.Type == Net::EventType::UndoAccept ||
-        event.Type == Net::EventType::RematchOffer || event.Type == Net::EventType::Start)) {
+        event.Type == Net::EventType::RematchOffer || event.Type == Net::EventType::Start || event.Type == Net::EventType::Flag)) {
         leaveInspection();
     }
 
     switch (event.Type) {
     case Net::EventType::Connected:
-        if (m_NetHost && beginOnlineGame(m_NetHostBlack, m_NetFen)) m_Net.Send(Net::EventType::Start, m_NetFen, !m_NetHostBlack, m_NetEval, m_NetAssist);
+        if (m_NetHost && beginOnlineGame(m_NetHostBlack, m_NetFen)) m_Net.Send(Net::EventType::Start, m_NetFen, !m_NetHostBlack, m_NetEval, m_NetAssist, m_NetMinutes);
         break;
 
     case Net::EventType::Start:
@@ -1620,6 +1757,7 @@ void Application::handleNetEvent(const Net::Event& event) {
         if (!m_NetHost && (!m_NetBegun || m_Game.Over())) {
             m_NetEval = event.Option;
             m_NetAssist = event.Assist;
+            m_NetMinutes = Tables::Clock::Options[Tables::Clock::IndexOf(event.Minutes)].Minutes;
             (void)beginOnlineGame(event.Flag, event.Text);
         }
         break;
@@ -1641,6 +1779,7 @@ void Application::handleNetEvent(const Net::Event& event) {
         notify("Reconnected");
 
         m_Takeback = Takeback::None;
+        if (timed()) m_Net.Send(Net::EventType::Clock, std::to_string(m_Clock.Remaining(m_PlayerColor)));
         // tell each other where we are, anything lost gets redone
         m_Net.Send(Net::EventType::Sync, std::to_string(m_UndoCount) + " " + std::to_string(m_Game.History().size()) + " " + std::to_string(m_UndoTo));
         break;
@@ -1674,7 +1813,7 @@ void Application::handleNetEvent(const Net::Event& event) {
 
         const std::size_t mine = m_Game.History().size();
 
-        if (mine == theirs + 1) m_Net.Send(Net::EventType::Move, Chess::Notation::ToUci(m_Game.History().back().Move));
+        if (mine == theirs + 1) sendMove(m_Game.History().back().Move);
         else if (mine != theirs && mine + 1 != theirs) dropOnline("The two games got out of sync, the online game was ended.");
         break;
     }
@@ -1773,6 +1912,31 @@ void Application::handleNetEvent(const Net::Event& event) {
         if (m_NetBegun && online()) receiveMove(event.Text);
         break;
 
+    case Net::EventType::Clock:
+        if (m_NetBegun && online() && timed()) {
+            const Chess::PieceColor theirs = Chess::InvertColor(m_PlayerColor);
+            int64_t ms = 0;
+            (void)std::from_chars(event.Text.data(), event.Text.data() + event.Text.size(), ms);
+
+            m_Reported[static_cast<int>(theirs)] = std::min(ms, m_Reported[static_cast<int>(theirs)]);
+            m_Clock.Set(theirs, m_Reported[static_cast<int>(theirs)]);
+        }
+        break;
+
+    case Net::EventType::Flag: {
+        if (!m_NetBegun || !online() || !timed() || m_Game.Over()) break;
+
+        std::size_t ply = 0;
+        (void)std::from_chars(event.Text.data(), event.Text.data() + event.Text.size(), ply);
+
+        // crossed with a move, or a claim against a clock with plenty left
+        const Chess::PieceColor side = m_Game.SideToMove();
+        const bool early = side == m_PlayerColor && m_Clock.Remaining(side) > static_cast<int64_t>(Tables::Clock::FlagGrace * 1000.f);
+
+        if (ply == m_Game.History().size() && !early) flagGame(side);
+        break;
+    }
+
     case Net::EventType::Resign:
         if (m_NetBegun && online() && !m_Game.Over()) {
             m_Game.Resign(Chess::InvertColor(m_PlayerColor));
@@ -1803,7 +1967,9 @@ void Application::handleNetEvent(const Net::Event& event) {
     }
 }
 
-void Application::receiveMove(const std::string& uci) {
+void Application::receiveMove(const std::string& text) {
+    const std::size_t space = text.find(' ');
+    const std::string uci = text.substr(0, space);
     if (m_Game.Over()) return;
 
     const Chess::PieceColor mover = m_Game.SideToMove();
@@ -1815,6 +1981,15 @@ void Application::receiveMove(const std::string& uci) {
 
     if (const std::optional<Chess::Move> move = Chess::Notation::ParseUci(m_Game.Board(), uci)) {
         applyMove(*move, true);
+
+        // their own count of what is left, it never goes back up
+        if (timed() && space != std::string::npos) {
+            int64_t ms = 0;
+            (void)std::from_chars(text.data() + space + 1, text.data() + text.size(), ms);
+
+            m_Reported[static_cast<int>(mover)] = std::min(ms, m_Reported[static_cast<int>(mover)]);
+            m_Clock.Set(mover, m_Reported[static_cast<int>(mover)]);
+        }
         return;
     }
 
@@ -1869,7 +2044,7 @@ void Application::buildPanel() {
         };
 
     card("Engine", "Play the computer", Icon::Cpu, [this]() { openNewGame(NewGameTab::Engine); });
-    card("Local", "Two players, one screen", Icon::Users, [this]() { (void)startNewGame(GameMode::Local, false, ""); });
+    card("Local", "Two players, one screen", Icon::Users, [this]() { (void)startNewGame(GameMode::Local, false, "", true, m_Settings.Minutes); });
     card("Host", "Invite a friend with a code", Icon::Host, [this]() { openNewGame(NewGameTab::Host); });
     card("Join", "Enter a friend's code", Icon::Join, [this]() { openNewGame(NewGameTab::Join); });
     card("Import PGN", "Review a saved game", Icon::Import, [this]() { openImport(); });
@@ -2085,6 +2260,14 @@ void Application::syncPanel() {
 
         data.Turn = turn;
 
+        if (m_Minutes && !review()) {
+            const int64_t left = m_Clock.Remaining(color);
+
+            data.Clock = FormatClock(left);
+            data.Running = m_Clock.Running() == color;
+            data.Low = left < Tables::Clock::LowTimeMs;
+        }
+
         if (turn && thinking) data.Subtitle = "Thinking...";
         else if (m_Mode == GameMode::Engine) data.Subtitle = ColorName(color);
         else if (net) data.Subtitle = std::string(ColorName(color)) + (turn ? " - to move" : "");
@@ -2182,8 +2365,16 @@ void Application::reapDialogs() {
 void Application::Update(float deltaTime, sf::Vector2i mousePosition) {
     reapDialogs();
 
+    checkFlag(deltaTime);
+
     // engine result
     if (const std::optional<EngineRunner::Result> result = m_Engine.Take()) {
+        if (m_TimingMove && !result->Suggestion) {
+            m_ClockTracker.Moved(static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - m_SearchStarted).count()));
+            m_TimingMove = false;
+        }
+
         // the search is over, keep its last score
         if (const std::optional<PositionReading> reading = m_Engine.TakeReading()) {
             recordReading(*reading);
@@ -2197,7 +2388,7 @@ void Application::Update(float deltaTime, sf::Vector2i mousePosition) {
             } else if (m_Net.Connected() && m_Takeback != Takeback::Sent && m_Game.SideToMove() == m_PlayerColor) {
                 // online: my best move has to reach the opponent too
                 applyMove(result->Move, true);
-                m_Net.Send(Net::EventType::Move, Chess::Notation::ToUci(result->Move));
+                sendMove(result->Move);
             }
         }
     }
@@ -2235,6 +2426,8 @@ void Application::Update(float deltaTime, sf::Vector2i mousePosition) {
     syncReview();
     syncEvaluation();
     startPonderWhenFree();
+    syncClock();
+    warnLowTime();
 
     // against the engine or online your pieces can be picked up during the opponent's turn
     const bool canHold = m_Mode != GameMode::Local && !m_Game.Over() && !m_Game.Viewing() && !m_Game.Inspecting() && !m_Dialog;

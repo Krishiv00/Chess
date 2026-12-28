@@ -7,6 +7,7 @@
 #include <thread>
 
 #include "Chess/Chess.hpp"
+#include "Chess/TimeManager.hpp"
 #include "GUI/Tables.hpp"
 
 struct SearchLimit {
@@ -14,6 +15,9 @@ struct SearchLimit {
     int TimeMs{250};
     int Depth{12};
     bool UseBook{true};
+
+    // set in a clock game: the engine budgets its own time, as it does over uci
+    std::optional<Chess::TimeControl> Clock;
 };
 
 // a score for one position, from the analysis or from the engine's own search

@@ -70,6 +70,20 @@ void Application::addProfilePicker(UI::Column& column, const std::string& title)
     );
 }
 
+void Application::addTimePicker(UI::Column& column) {
+    using namespace UI;
+
+    std::vector<Choice> times;
+    for (const auto& option : Tables::Clock::Options) times.push_back({option.Name, "", std::nullopt});
+
+    column.Add<Label>("TIME CONTROL", 11.5f, Tone::Dim, true);
+    column.Add<ChoiceBar>(
+        std::move(times),
+        [this]() { return static_cast<int>(Tables::Clock::IndexOf(m_NewGameMinutes)); },
+        [this](int index) { m_NewGameMinutes = Tables::Clock::Options[index].Minutes; }
+    );
+}
+
 void Application::openMenu(std::size_t tab) {
     using namespace UI;
 
@@ -109,7 +123,7 @@ void Application::openMenu(std::size_t tab) {
                 [&profile](int index) { profile.LimitByDepth = index == 1; }
             )).ShowIf(shown);
 
-            addRow(*page, "Think time", "About how long the engine thinks per move", MakeIntStepper(
+            addRow(*page, "Think time", "Per move in untimed games. Timed games use the clock", MakeIntStepper(
                 m_Ctx, profile.ThinkTimeMs, Limits::ThinkTimeMin, Limits::ThinkTimeMax, ScaledStep(Limits::ThinkTimeStep), FormatTime, {}
             )).ShowIf([&profile, shown]() { return shown() && !profile.LimitByDepth; });
 
@@ -303,6 +317,8 @@ void Application::openMenu(std::size_t tab) {
 }
 
 void Application::openNewGame(std::optional<NewGameTab> tab) {
+    m_NewGameMinutes = m_Settings.Minutes;
+
     using namespace UI;
 
     auto tabs = std::make_unique<TabView>(m_Ctx, [this]() { closeDialog(); });
@@ -337,6 +353,9 @@ void Application::openNewGame(std::optional<NewGameTab> tab) {
 
             page->Add<Label>("Ask your friend for their code. They choose the colours and game options.", 13.f, Tone::Dim);
         } else {
+            // first on every page that has it, so it never moves between them
+            addTimePicker(*page);
+
             page->Add<Label>("STARTING POSITION", 11.5f, Tone::Dim, true);
 
             TextField& fen = page->Add<TextField>("Standard position, or paste a FEN");
@@ -395,7 +414,7 @@ void Application::openNewGame(std::optional<NewGameTab> tab) {
             closeDialog();
 
             if (kind == NewGameTab::Host) {
-                startHosting(m_NewGameFen, playsBlack(m_HostSide), m_HostSide == 1, m_NewGameEval, m_NewGameAssist);
+                startHosting(m_NewGameFen, playsBlack(m_HostSide), m_HostSide == 1, m_NewGameEval, m_NewGameAssist, m_NewGameMinutes);
                 return;
             }
 
@@ -404,7 +423,9 @@ void Application::openNewGame(std::optional<NewGameTab> tab) {
 
             const bool engine = kind == NewGameTab::Engine;
             if (engine) m_EngineRandomSide = m_EngineSide == 1;
-            (void)startNewGame(engine ? GameMode::Engine : GameMode::Local, engine && playsBlack(m_EngineSide), m_NewGameFen);
+            m_Settings.Minutes = m_NewGameMinutes;
+            saveSettings();
+            (void)startNewGame(engine ? GameMode::Engine : GameMode::Local, engine && playsBlack(m_EngineSide), m_NewGameFen, true, m_NewGameMinutes);
         });
 
         return page;

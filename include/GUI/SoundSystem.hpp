@@ -16,6 +16,7 @@ enum class Sfx {
     SpecialMove,
     Illegal,
     GameStart,
+    TimeLow,
     Count
 };
 

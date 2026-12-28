@@ -241,6 +241,12 @@ public:
 
     void NewGame();
 
+    // drops a half made move, the game can end while one is being picked
+    inline void CancelInput() noexcept {
+        m_PromotionActive = false;
+        clearSelection();
+    }
+
     void ClearAnnotations();
     void AddArrow(uint8_t start, uint8_t end);
     void AddMarker(int idx);

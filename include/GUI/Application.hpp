@@ -15,6 +15,7 @@
 #include "Chess/Chess.hpp"
 
 #include "GUI/BoardView.hpp"
+#include "GUI/Game/Clock.hpp"
 #include "GUI/Game/EngineRunner.hpp"
 #include "GUI/Game/Game.hpp"
 #include "GUI/Net/Session.hpp"
@@ -80,7 +81,7 @@ private:
     bool humanCanMove() const noexcept;
 
     // game flow
-    bool startNewGame(GameMode mode, bool playAsBlack, const std::string& fen, bool playSound = true);
+    bool startNewGame(GameMode mode, bool playAsBlack, const std::string& fen, bool playSound = true, int minutes = 0);
     void applyMove(Chess::Move move, bool animate);
     // before my own move: from anywhere but the end of the current line it starts a side line
     void branchIfNeeded();
@@ -88,6 +89,7 @@ private:
     void startSearch(bool suggestion);
     [[nodiscard]]
     SearchLimit searchLimit() const;
+    void warnLowTime();
     void playBestMove();
     void toggleInspection();
     void offerDraw();
@@ -100,6 +102,18 @@ private:
     void startPonderWhenFree();
     void decideDraw(const Chess::Evaluation& evaluation);
     void playMoveSound(Chess::Move move, Chess::PieceColor mover);
+
+    // clocks, only running games of the app's own have one
+    [[nodiscard]]
+    inline bool timed() const noexcept {
+        return m_Minutes > 0 && !m_Home && !review();
+    }
+
+    void syncClock();
+    void checkFlag(float deltaTime);
+    void flagGame(Chess::PieceColor loser);
+    // my move to the opponent, with the time I have left after it
+    void sendMove(Chess::Move move);
 
     // review graph, one position after another in the background
     void syncReview();
@@ -156,7 +170,7 @@ private:
     [[nodiscard]]
     bool evalBarVisible() const noexcept;
 
-    void startHosting(const std::string& fen, bool playAsBlack, bool randomSide, bool evalBar, bool assist);
+    void startHosting(const std::string& fen, bool playAsBlack, bool randomSide, bool evalBar, bool assist, int minutes);
     void startJoining(const std::string& code);
     bool beginOnlineGame(bool playAsBlack, const std::string& fen);
     // back to the live position, or to where the side line started
@@ -166,7 +180,7 @@ private:
     void restartOnline();
     void pumpNetwork(float deltaTime);
     void handleNetEvent(const Net::Event& event);
-    void receiveMove(const std::string& uci);
+    void receiveMove(const std::string& text);
     void dropOnline(const std::string& reason);
     void forfeitOpponent(const std::string& reason);
     void kickOpponent(const std::string& reason);
@@ -189,6 +203,7 @@ private:
     void closeDialog();
     void openMenu(std::size_t tab = 0);
     void addProfilePicker(UI::Column& column, const std::string& title);
+    void addTimePicker(UI::Column& column);
     void openNewGame(std::optional<NewGameTab> tab = std::nullopt);
     void openConfirm(std::string title, std::string text, std::string confirmLabel, std::function<void()> onConfirm, std::function<void()> onCancel = {});
     void openOnlineWait();
@@ -307,6 +322,23 @@ private:
     bool m_NewGameEval{true};
     bool m_NewGameAssist{false};
 
+    // time control of the running game, minutes per side, 0 = none
+    int m_Minutes{0};
+    ChessClock m_Clock;
+    // the last time each side reported online, it can only go down
+    int64_t m_Reported[2]{};
+    float m_FlagWait{0.f};
+    // lag and starting clock for the engine's own moves, the same as the uci side keeps
+    Chess::ClockTracker m_ClockTracker;
+    std::chrono::steady_clock::time_point m_SearchStarted{};
+    bool m_TimingMove{false};
+
+    // which sides have had their low time warning
+    bool m_LowWarned[2]{};
+
+    // picked in the new game dialog, remembered once a game starts with it
+    int m_NewGameMinutes{0};
+
     // online
     Net::Session m_Net;
     bool m_NetHost{false};
@@ -316,6 +348,7 @@ private:
     // host's choices, sent with Start
     bool m_NetEval{true};
     bool m_NetAssist{false};
+    int m_NetMinutes{0};
     std::string m_NetFen;
 
     enum class Rematch : uint8_t {

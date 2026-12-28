@@ -51,12 +51,14 @@ bool EngineRunner::adoptPonder(const Chess::Game& game, const SearchLimit& limit
 
     // settings changed since: that search would end on the wrong terms
     if (limit.ByDepth != m_PonderLimit.ByDepth || limit.UseBook != m_PonderLimit.UseBook) return false;
+    if (limit.Clock.has_value() != m_PonderLimit.Clock.has_value()) return false;
     if (limit.ByDepth && limit.Depth != m_PonderLimit.Depth) return false;
 
     // published before the hit, the search thread reads it once released
     m_Thinking = true;
 
     if (limit.ByDepth) m_Engine.PonderHitByDepth(*m_Ponder);
+    else if (limit.Clock) m_Engine.PonderHitByClock(*m_Ponder, game, *limit.Clock);
     else m_Engine.PonderHitByBaseTime(*m_Ponder, game, limit.TimeMs);
 
     m_Ponder.reset();
@@ -82,6 +84,8 @@ void EngineRunner::Search(const Chess::Game& game, const SearchLimit& limit, boo
 
         const Chess::SearchResult result = limit.ByDepth
             ? m_Engine.FindBestMoveByDepth(game, limit.Depth, limit.UseBook, stop)
+            : limit.Clock
+            ? m_Engine.FindBestMoveByClock(game, *limit.Clock, limit.UseBook, stop)
             : m_Engine.FindBestMoveByBaseTime(game, limit.TimeMs, limit.UseBook, stop);
 
         std::lock_guard lock(m_Mutex);
@@ -115,6 +119,8 @@ void EngineRunner::Ponder(const Chess::Game& game, const SearchLimit& limit) {
 
         const Chess::SearchResult result = limit.ByDepth
             ? m_Engine.PonderByDepth(game, *control, limit.Depth, limit.UseBook, stop)
+            : limit.Clock
+            ? m_Engine.PonderByClock(game, *control, *limit.Clock, limit.UseBook, stop)
             : m_Engine.PonderByBaseTime(game, *control, limit.TimeMs, limit.UseBook, stop);
 
         std::lock_guard lock(m_Mutex);

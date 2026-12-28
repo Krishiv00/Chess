@@ -19,6 +19,7 @@ enum class GameResult : uint8_t {
     DrawAgreement,
     Resignation,
     Abandoned,
+    Timeout,
 };
 
 class Game final {
@@ -122,7 +123,8 @@ public:
     // resigning, agreeing and leaving are final
     [[nodiscard]]
     inline bool ResultAllowsUndo() const noexcept {
-        return m_Result != GameResult::Resignation && m_Result != GameResult::Abandoned && m_Result != GameResult::DrawAgreement;
+        return m_Result != GameResult::Resignation && m_Result != GameResult::Abandoned &&
+            m_Result != GameResult::DrawAgreement && m_Result != GameResult::Timeout;
     }
 
     // moves before this one can't be taken back while inspecting
@@ -133,6 +135,25 @@ public:
 
     // off: no opening is looked up at all. on again: the game so far is read back
     void TrackOpenings(bool enabled);
+
+    // the game itself, also while a side line is on the board
+    [[nodiscard]]
+    inline const std::vector<Entry>& LiveHistory() const noexcept {
+        return m_Inspection ? m_Inspection->History : m_History;
+    }
+
+    [[nodiscard]]
+    inline const Chess::Game& LivePosition() const noexcept {
+        return (m_Inspection ? m_Inspection->Timeline : m_Timeline).back().Position;
+    }
+
+    [[nodiscard]]
+    inline GameResult LiveResult() const noexcept {
+        return m_Inspection ? m_Inspection->Result : m_Result;
+    }
+
+    // ran out of time, a lone king on the other side can't win by it
+    void Flag(Chess::PieceColor loser);
 
     void Resign(Chess::PieceColor loser);
     void Abandon(Chess::PieceColor loser);

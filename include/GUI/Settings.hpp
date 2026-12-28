@@ -64,6 +64,9 @@ struct Settings {
     bool ShowOpening{true};
     bool SmoothAnimations{true};
 
+    // time control last picked for a new game, 0 = unlimited
+    int Minutes{0};
+
     // sound
     bool SoundEnabled{true};
     int Volume{100};

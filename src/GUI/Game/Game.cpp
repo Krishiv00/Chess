@@ -91,6 +91,16 @@ void Game::TrackOpenings(bool enabled) {
     if (m_Inspection) rebuild(m_Inspection->Timeline);
 }
 
+void Game::Flag(Chess::PieceColor loser) {
+    const Chess::PieceColor other = Chess::InvertColor(loser);
+
+    m_Result = GameResult::Timeout;
+    m_DrawOfferedBy.reset();
+
+    if (Chess::NumBitsOn(Board().GetOccupancyMap(other)) <= 1) m_Winner.reset();
+    else m_Winner = other;
+}
+
 void Game::Resign(Chess::PieceColor loser) {
     m_Result = GameResult::Resignation;
     m_Winner = Chess::InvertColor(loser);

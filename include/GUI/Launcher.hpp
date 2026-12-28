@@ -1,6 +1,5 @@
 #pragma once
 
-#include <array>
 #include <filesystem>
 #include <optional>
 
@@ -19,7 +18,7 @@ private:
 
     sf::Clock m_Clock;
 
-    std::array<std::optional<sf::Cursor>, 6> m_Cursors;
+    std::optional<sf::Cursor> m_Cursors[6];
     int m_CursorKind{-1};
 
     Application m_Application;

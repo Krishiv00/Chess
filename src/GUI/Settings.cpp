@@ -46,6 +46,7 @@ static void VisitFields(Self& self, Visitor&& visit) {
     visit("ShowCoordinates", self.ShowCoordinates);
     visit("ShowOpening", self.ShowOpening);
     visit("SmoothAnimations", self.SmoothAnimations);
+    visit("Minutes", self.Minutes);
     visit("SoundEnabled", self.SoundEnabled);
     visit("Volume", self.Volume);
     visit("PlayerName", self.PlayerName);
@@ -152,6 +153,7 @@ void Settings::clamp() {
     printable(PlayerName, Limits::PlayerNameMax);
 
     WindowWidth = std::max(0, WindowWidth);
+    Minutes = Tables::Clock::Options[Tables::Clock::IndexOf(Minutes)].Minutes;
     WindowHeight = std::max(0, WindowHeight);
 }
 
