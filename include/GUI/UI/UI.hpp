@@ -15,7 +15,7 @@
 
 namespace UI {
     enum class Icon : uint8_t {
-        Flip, Hint, Bolt, Skip, Inspect, Plus, Menu, Close, Minus, Cpu, Users, Host, Join, Share, First, Prev, Next, Last, Undo, Import,
+        Flip, Hint, Bolt, Skip, Inspect, Plus, Menu, Close, Minus, Cpu, Users, Host, Join, Share, First, Prev, Next, Last, Undo, Import, Resume,
         Count
     };
 
@@ -436,6 +436,10 @@ namespace UI {
         }
         inline void SetActive(bool active) noexcept {
             m_Active = active;
+        }
+        [[nodiscard]]
+        inline bool Hovered() const noexcept {
+            return m_Hovered;
         }
         inline void SetOnClick(std::function<void()> onClick) {
             m_OnClick = std::move(onClick);

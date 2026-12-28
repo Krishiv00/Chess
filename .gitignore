@@ -16,4 +16,5 @@ xcopy_exclude.txt
 
 # local only
 Settings.cfg
+Resume.tmp
 *.pgn

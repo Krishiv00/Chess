@@ -44,6 +44,15 @@ namespace Net {
         Flag,
     };
 
+    // what it takes to sit down again after the app was closed
+    struct Seat {
+        std::string Code;
+        std::string Token;
+        std::string Owner;
+        std::string PeerName;
+        bool Host{false};
+    };
+
     struct Event {
         EventType Type;
         std::string Text;
@@ -210,6 +219,7 @@ namespace Net {
         bool m_AwaitResume{false}; // link is back, token not checked yet
         float m_ResumeLeft{0.f};
         float m_ResumeHandshake{0.f};
+        float m_ResumeWindow{0.f}; // 0 = the default
 
         // hosting
         sf::TcpListener m_Listener;
@@ -246,6 +256,16 @@ namespace Net {
 
         void Close();
 
+        // back into a running game, both sides already know the token
+        void Resume(const Seat& seat, Config config, float seconds, float window);
+
+        // leaves without ending the game, the opponent waits for a return
+        void Suspend();
+
+        // empty unless there is a game that could be picked up again
+        [[nodiscard]]
+        std::optional<Seat> GetSeat() const;
+
         void Update(float dt);
 
         [[nodiscard]]
@@ -274,8 +294,9 @@ namespace Net {
             return m_ResumeLeft > 0.f ? static_cast<int>(m_ResumeLeft) + 1 : 0;
         }
 
-        inline void SetResumable(bool value) noexcept {
+        inline void SetResumable(bool value, float window = 0.f) noexcept {
             m_Resumable = value;
+            m_ResumeWindow = window;
         }
 
         [[nodiscard]]

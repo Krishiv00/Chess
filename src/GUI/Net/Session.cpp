@@ -85,6 +85,7 @@ static bool IsMillis(const std::string& text) {
     return !text.empty() && text.size() <= 8 && std::all_of(text.begin(), text.end(), [](char c) { return c >= '0' && c <= '9'; });
 }
 
+// a move, maybe followed by the mover's remaining time
 static bool IsTimedMove(const std::string& text) {
     const std::size_t space = text.find(' ');
 
@@ -585,7 +586,7 @@ void Net::Session::reset() {
     m_IsHost = false;
     m_Token.clear();
     m_Resumable = m_Resuming = m_AwaitResume = false;
-    m_ResumeLeft = m_ResumeHandshake = 0.f;
+    m_ResumeLeft = m_ResumeHandshake = m_ResumeWindow = 0.f;
     m_SincePing = m_SinceReceive = 0.f;
 
     m_RelayEnabled = false;
@@ -601,6 +602,36 @@ void Net::Session::Close() {
     if (m_State == State::Connected) m_Peer.Send("BYE");
 
     reset();
+}
+
+void Net::Session::Suspend() {
+    if (m_State == State::Connected) m_Peer.Send("AWAY");
+
+    reset();
+}
+
+std::optional<Net::Seat> Net::Session::GetSeat() const {
+    if (!m_Resumable || m_Token.empty() || m_State == State::Idle || m_State == State::Closed) return std::nullopt;
+
+    return Seat{m_Code, m_Token, m_RelayOwner, m_PeerName, m_IsHost};
+}
+
+void Net::Session::Resume(const Seat& seat, Config config, float seconds, float window) {
+    Close();
+
+    m_Config = std::move(config);
+    m_Code = seat.Code;
+    m_Token = seat.Token;
+    m_RelayOwner = seat.Owner;
+    m_PeerName = CleanName(seat.PeerName);
+    m_IsHost = seat.Host;
+    m_Resumable = m_Resuming = true;
+    m_ResumeWindow = window;
+    m_ResumeLeft = seconds;
+    m_State = State::Reconnecting;
+
+    if (!m_IsHost) openJoining();
+    else if (!openHosting()) fail("Couldn't open a network port.");
 }
 
 void Net::Session::fail(std::string reason) {
@@ -728,7 +759,7 @@ void Net::Session::lostPeer(const std::string& reason) {
 
     if (!m_Resuming) {
         m_Resuming = true;
-        m_ResumeLeft = ResumeWindow;
+        m_ResumeLeft = m_ResumeWindow > 0.f ? m_ResumeWindow : ResumeWindow;
 
         queue(EventType::Reconnecting);
     }
@@ -1063,6 +1094,18 @@ void Net::Session::handleLine(const std::string& line) {
         m_ResumeLeft = 0.f;
 
         queue(EventType::Resumed);
+        return;
+    }
+
+    // the opponent restarted so quickly that the old link still looked alive
+    if (m_IsHost && command == "RESUME" && argument == m_Token) {
+        m_Peer.Send("RESUMED");
+        queue(EventType::Resumed);
+        return;
+    }
+
+    if (command == "AWAY") {
+        lostPeer("Your opponent left the game.");
         return;
     }
 

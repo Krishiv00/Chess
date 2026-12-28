@@ -100,3 +100,36 @@ struct Settings {
 private:
     void clamp();
 };
+
+// an unfinished game, written while it runs so it can be continued later
+struct SavedGame {
+    GameMode Mode{GameMode::Local};
+    std::string StartFen;
+    std::string Moves; // uci, space separated
+    bool PlayAsBlack{false};
+    bool Flipped{false};
+    bool RandomSide{false}; // the engine game drew its colour, rematches swap it
+    int Minutes{0};
+    int64_t WhiteMs{0};
+    int64_t BlackMs{0};
+    int64_t StartedAt{0};
+    int64_t SavedAt{0}; // unix seconds
+
+    // the seat in an online game
+    std::string Code;
+    std::string Token;
+    std::string Owner;
+    std::string PeerName;
+    bool Host{false};
+    bool HostBlack{false};
+    bool RandomHostSide{false};
+    bool EvalBar{true};
+    bool Assist{false};
+    int UndoCount{0};
+    int64_t UndoTo{0};
+
+    // false if there is no readable save
+    [[nodiscard]]
+    bool Load(const std::filesystem::path& path);
+    void Save(const std::filesystem::path& path) const;
+};

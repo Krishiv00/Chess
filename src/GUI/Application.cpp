@@ -9,6 +9,7 @@
 #include <ctime>
 #include <iostream>
 #include <random>
+#include <sstream>
 
 #include "GUI/Tables.hpp"
 
@@ -68,6 +69,27 @@ static std::string FormatClock(int64_t ms) {
     }
 
     return text;
+}
+
+static int64_t UnixNow() {
+    return static_cast<int64_t>(std::time(nullptr));
+}
+
+// the saved moves played out, false if they don't make sense
+static bool Replay(Game& game, const SavedGame& save) {
+    if (!game.Reset(save.StartFen)) return false;
+
+    std::istringstream moves(save.Moves);
+
+    for (std::string uci; moves >> uci;) {
+        const std::optional<Chess::Move> move = Chess::Notation::ParseUci(game.Board(), uci);
+
+        if (!move || game.Over()) return false;
+
+        game.DoMove(*move);
+    }
+
+    return true;
 }
 
 struct Outcome {
@@ -654,6 +676,14 @@ Application::Application() {
 
 Application::~Application() {
     saveSettings();
+
+    if (!m_Loaded) return;
+
+    // once more for the clocks as they stand now
+    writeSaved();
+
+    // closing isn't leaving, the opponent waits for us to come back
+    if (m_Rejoining || (!m_Home && online() && m_Game.LiveResult() == GameResult::None)) m_Net.Suspend();
 }
 
 void Application::saveSettings() const {
@@ -664,6 +694,7 @@ bool Application::LoadResources(const std::filesystem::path& root) {
     const std::filesystem::path texturePath = root / "Textures";
 
     m_SettingsPath = Tables::App::SettingsFile;
+    m_SavePath = Tables::App::ResumeFile;
     m_FirstRun = !std::filesystem::exists(m_SettingsPath);
     m_Settings.Load(m_SettingsPath);
 
@@ -743,6 +774,9 @@ bool Application::LoadResources(const std::filesystem::path& root) {
     // always starts local, other modes are picked on purpose
     (void)startNewGame(GameMode::Local, false, "", false, m_Settings.Minutes);
     m_Home = true;
+    m_Loaded = true;
+
+    loadSaved();
 
     if (m_FirstRun) openWelcome();
 
@@ -876,7 +910,7 @@ bool Application::evalBarVisible() const noexcept {
     return m_Settings.ShowEvalBar && (!online() || m_NetEval);
 }
 
-bool Application::startNewGame(GameMode mode, bool playAsBlack, const std::string& fen, bool playSound, int minutes) {
+bool Application::startNewGame(GameMode mode, bool playAsBlack, const std::string& fen, bool playSound, int minutes, const SavedGame* resume) {
     const std::string position = fen.empty() ? std::string(Chess::DefaultFEN) : fen;
 
     // verify first to avoid invalid positions
@@ -884,13 +918,28 @@ bool Application::startNewGame(GameMode mode, bool playAsBlack, const std::strin
 
     if (!placement || !Chess::Notation::IsPlausible(*placement)) return false;
 
-    if (mode != GameMode::Online) m_Net.Close();
+    abandonRejoin();
+
+    if (mode != GameMode::Online) {
+        // leaving an online game gives up the seat
+        if (online()) discardSaved();
+
+        m_Net.Close();
+    }
 
     m_Engine.Reset();
     // what is on screen now, to glide from
-    const Chess::Board before = m_Game.ViewBoard();
+    const Chess::Board before = m_BoardView.Source().ViewBoard();
+    m_BoardView.SetSource(m_Game);
+    m_Saved.reset();
 
-    (void)m_Game.Reset(position);
+    if (resume) {
+        // the preview already has the moves played out
+        m_Game = *m_Preview;
+        m_Game.TrackOpenings(m_Settings.ShowOpening);
+    } else {
+        (void)m_Game.Reset(position);
+    }
 
     m_Engine.Engine().NewGame();
     m_Analysis.NewGame();
@@ -920,14 +969,37 @@ bool Application::startNewGame(GameMode mode, bool playAsBlack, const std::strin
     m_TimingMove = false;
     m_PlayerColor = playAsBlack ? Chess::PieceColor::Black : Chess::PieceColor::White;
 
+    if (resume) {
+        m_StartedAt = static_cast<std::time_t>(resume->StartedAt);
+        m_EngineRandomSide = resume->RandomSide;
+
+        int64_t left[2]{resume->WhiteMs, resume->BlackMs};
+
+        if (mode == GameMode::Online) {
+            m_UndoCount = static_cast<unsigned int>(resume->UndoCount);
+            m_UndoTo = static_cast<std::size_t>(resume->UndoTo);
+
+            // online time went on while we were away
+            if (minutes && !m_Game.History().empty()) {
+                left[static_cast<std::size_t>(m_Game.SideToMove())] -= std::max<int64_t>(0, UnixNow() - resume->SavedAt) * 1000;
+            }
+        }
+
+        for (const Chess::PieceColor color : {Chess::PieceColor::White, Chess::PieceColor::Black}) {
+            m_Clock.Set(color, left[static_cast<std::size_t>(color)]);
+            m_Reported[static_cast<std::size_t>(color)] = m_Clock.Remaining(color);
+        }
+    }
+
     m_BoardView.NewGame();
-    m_BoardView.SetFlipped(mode != GameMode::Local && playAsBlack);
+    m_BoardView.SetFlipped(resume ? resume->Flipped : mode != GameMode::Local && playAsBlack);
     m_BoardView.AnimateJump(before);
     layout();
 
     if (playSound) m_Sfx.Play(Sfx::GameStart);
 
     concludeIfOver();
+    syncClock();
     afterPositionChanged();
 
     return true;
@@ -1157,6 +1229,7 @@ void Application::answerUndo(bool accept) {
 
 void Application::afterPositionChanged() {
     m_PonderPending = false;
+    m_SaveDirty = true;
 
     if (m_Game.Over() || m_Game.Inspecting() || m_Mode != GameMode::Engine) {
         m_Engine.StopPonder();
@@ -1332,6 +1405,8 @@ void Application::concludeIfOver() {
 }
 
 void Application::endGame() {
+    m_SaveDirty = true;
+
     // resign or agreed draw, no move was played
     m_Engine.Reset();
     snapToLive();
@@ -1409,6 +1484,181 @@ void Application::sendMove(Chess::Move move) {
     if (timed()) text += " " + std::to_string(m_Clock.Remaining(Chess::InvertColor(m_Game.SideToMove())));
 
     m_Net.Send(Net::EventType::Move, text);
+}
+
+#pragma region Saved game
+
+void Application::writeSaved() {
+    // the start screen and imported games leave the file as it is
+    if (!m_Loaded || m_Home || review()) return;
+
+    const std::optional<Net::Seat> seat = online() ? m_Net.GetSeat() : std::nullopt;
+
+    const bool keep = m_Game.LiveResult() == GameResult::None && (online() ? seat.has_value() : !m_Game.LiveHistory().empty());
+
+    if (!keep) {
+        discardSaved();
+        return;
+    }
+
+    SavedGame save;
+    save.Mode = m_Mode;
+    save.StartFen = m_StartFen;
+
+    for (const Game::Entry& entry : m_Game.LiveHistory()) save.Moves += Chess::Notation::ToUci(entry.Move) + " ";
+
+    save.PlayAsBlack = m_PlayerColor == Chess::PieceColor::Black;
+    save.Flipped = m_BoardView.Flipped();
+    save.RandomSide = m_EngineRandomSide;
+    save.Minutes = m_Minutes;
+    save.WhiteMs = m_Clock.Remaining(Chess::PieceColor::White);
+    save.BlackMs = m_Clock.Remaining(Chess::PieceColor::Black);
+    save.StartedAt = static_cast<int64_t>(m_StartedAt);
+    save.SavedAt = UnixNow();
+
+    if (seat) {
+        save.Code = seat->Code;
+        save.Token = seat->Token;
+        save.Owner = seat->Owner;
+        save.PeerName = seat->PeerName;
+        save.Host = m_NetHost;
+        save.HostBlack = m_NetHostBlack;
+        save.RandomHostSide = m_NetRandomSide;
+        save.EvalBar = m_NetEval;
+        save.Assist = m_NetAssist;
+        save.UndoCount = static_cast<int>(m_UndoCount);
+        save.UndoTo = static_cast<int64_t>(m_UndoTo);
+    }
+
+    save.Save(m_SavePath);
+    m_OnDisk = true;
+}
+
+void Application::flushSaved(float deltaTime) {
+    if (m_SaveDirty) {
+        m_SaveDirty = false;
+        writeSaved();
+    }
+
+    // an online seat expires: touch the file now and then, so a crash leaves its age behind
+    if (!m_OnDisk || m_Home || !online() || (m_HeartbeatTimer -= deltaTime) > 0.f) return;
+
+    m_HeartbeatTimer = Tables::Network::SaveHeartbeat;
+
+    std::error_code error;
+    std::filesystem::last_write_time(m_SavePath, std::filesystem::file_time_type::clock::now(), error);
+}
+
+void Application::discardSaved() {
+    if (!m_OnDisk) return;
+
+    std::error_code error;
+    std::filesystem::remove(m_SavePath, error);
+    m_OnDisk = false;
+}
+
+void Application::abandonRejoin() {
+    if (!m_Rejoining) return;
+
+    m_Rejoining = false;
+    m_Saved.reset();
+    m_Net.Close();
+    discardSaved();
+}
+
+void Application::loadSaved() {
+    std::error_code error;
+
+    // one lookup answers both: is there a save, and how old is it
+    const std::filesystem::file_time_type written = std::filesystem::last_write_time(m_SavePath, error);
+
+    if (error) return;
+
+    m_OnDisk = true;
+
+    SavedGame save;
+    Game& preview = m_Preview.emplace();
+
+    // never listed, so no openings to look up
+    preview.TrackOpenings(false);
+
+    if (!save.Load(m_SavePath) || !Replay(preview, save) || preview.Over()) {
+        discardSaved();
+        return;
+    }
+
+    const std::size_t plies = preview.History().size() + (preview.FirstSide() == Chess::PieceColor::Black ? 1u : 0u);
+
+    std::string note = save.Mode == GameMode::Engine ? "Engine game" : save.Mode == GameMode::Online ? "Online game" : "Two players";
+    note += ", move " + std::to_string(preview.FirstMoveNumber() + plies / 2);
+    if (save.Minutes) note += ", " + std::to_string(save.Minutes) + " min";
+
+    m_ContinueButton->Note(std::move(note));
+
+    if (save.Mode == GameMode::Online) {
+        const float window = Tables::Clock::Options[Tables::Clock::IndexOf(save.Minutes)].ResumeWindow;
+        const float age = std::chrono::duration<float>(std::filesystem::file_time_type::clock::now() - written).count();
+        // the opponent may only have noticed once we went silent
+        const float left = window + Tables::Network::SilenceLimit - std::max(0.f, age);
+
+        if (left <= 0.f || save.Code.size() != Net::CodeLength || save.Token.empty()) {
+            discardSaved();
+            return;
+        }
+
+        m_Rejoining = true;
+        m_Net.Resume({save.Code, save.Token, save.Owner, save.PeerName, save.Host}, netConfig(), left, window);
+    }
+
+    m_Saved = std::move(save);
+}
+
+void Application::continueSaved() {
+    if (!m_Saved) return;
+
+    // an online game comes back on its own, once the opponent answers
+    if (m_Rejoining) {
+        notify("Waiting for your opponent to answer...");
+        return;
+    }
+
+    // a copy, starting the game drops the offer
+    const SavedGame save = *m_Saved;
+
+    if (save.Mode == GameMode::Online) {
+        m_NetHost = save.Host;
+        m_NetHostBlack = save.HostBlack;
+        m_NetRandomSide = save.RandomHostSide;
+        m_NetEval = save.EvalBar;
+        m_NetAssist = save.Assist;
+        m_NetFen = save.StartFen;
+        m_NetMinutes = save.Minutes;
+        m_NetBegun = true;
+    }
+
+    if (!startNewGame(save.Mode, save.PlayAsBlack, save.StartFen, true, save.Minutes, &save)) return;
+
+    m_Preview.reset();
+
+    // carrying a game on counts as using its time control
+    if (m_Settings.Minutes != save.Minutes) {
+        m_Settings.Minutes = save.Minutes;
+        saveSettings();
+    }
+}
+
+void Application::setPreview(bool shown) {
+    if (shown == (&m_BoardView.Source() != &m_Game)) return;
+
+    const Chess::Board before = m_BoardView.Source().ViewBoard();
+
+    if (shown) m_HomeFlipped = m_BoardView.Flipped();
+
+    m_BoardView.NewGame();
+    // turned first, so the pieces glide straight to where they belong
+    m_BoardView.SetFlipped(shown ? m_Saved->Flipped : m_HomeFlipped);
+    m_BoardView.SetSource(shown ? *m_Preview : m_Game);
+    m_BoardView.AnimateJump(before);
 }
 
 void Application::applyDisplay() {
@@ -1615,6 +1865,7 @@ Net::Session::Config Application::netConfig() const {
 }
 
 void Application::startHosting(const std::string& fen, bool playAsBlack, bool randomSide, bool evalBar, bool assist, int minutes) {
+    abandonRejoin();
     const std::optional<Chess::Placement> placement = Chess::Notation::ParseFen(fen.empty() ? std::string(Chess::DefaultFEN) : fen);
 
     m_NetHost = true;
@@ -1633,6 +1884,8 @@ void Application::startHosting(const std::string& fen, bool playAsBlack, bool ra
 }
 
 void Application::startJoining(const std::string& code) {
+    abandonRejoin();
+
     m_NetHost = false;
     m_NetBegun = false;
     m_JoinCode = code;
@@ -1665,7 +1918,7 @@ bool Application::beginOnlineGame(bool playAsBlack, const std::string& fen) {
         m_BoardView.ShowVersus(theirs, mine);
     }
 
-    m_Net.SetResumable(true);
+    m_Net.SetResumable(true, Tables::Clock::Options[Tables::Clock::IndexOf(m_NetMinutes)].ResumeWindow);
 
     return true;
 }
@@ -1738,6 +1991,24 @@ void Application::pumpNetwork(float deltaTime) {
 }
 
 void Application::handleNetEvent(const Net::Event& event) {
+    // the seat is gone with the connection
+    if (event.Type == Net::EventType::Closed) m_SaveDirty = true;
+
+    if (m_Rejoining) {
+        if (event.Type == Net::EventType::Closed) {
+            abandonRejoin();
+            notify("Your online game is no longer waiting for you", 10.f);
+            return;
+        }
+
+        // the opponent knows us: back to the board, then carry on as after any reconnect
+        if (event.Type == Net::EventType::Resumed && m_Saved) {
+            m_Rejoining = false;
+            closeDialog();
+            continueSaved();
+        }
+    }
+
     // these act on the live game, drop any side line first
     if (m_NetBegun && online() && (event.Type == Net::EventType::Move || event.Type == Net::EventType::Resign ||
         event.Type == Net::EventType::DrawOffer || event.Type == Net::EventType::DrawAccept ||
@@ -2014,6 +2285,7 @@ void Application::kickOpponent(const std::string& reason) {
 
 void Application::dropOnline(const std::string& reason) {
     m_Net.Close();
+    m_SaveDirty = true;
 
     if (m_WaitDialog && m_Dialog.get() == m_WaitDialog) closeDialog();
 
@@ -2042,6 +2314,10 @@ void Application::buildPanel() {
         Button& button = m_Panel->Add<Button>(title, ButtonKind::Card, icon, std::move(onClick));
         button.Note(note).ShowIf(atHome);
         };
+
+    m_ContinueButton = &m_Panel->Add<Button>("Continue", ButtonKind::Card, Icon::Resume, [this]() { continueSaved(); });
+    m_ContinueButton->ShowIf([this]() { return m_Home && m_Saved.has_value(); });
+    m_ContinueButton->SetActive(true);
 
     card("Engine", "Play the computer", Icon::Cpu, [this]() { openNewGame(NewGameTab::Engine); });
     card("Local", "Two players, one screen", Icon::Users, [this]() { (void)startNewGame(GameMode::Local, false, "", true, m_Settings.Minutes); });
@@ -2188,6 +2464,11 @@ void Application::syncGreeting() {
 
 void Application::syncPanel() {
     if (m_Home) syncGreeting();
+
+    if (m_Rejoining && m_Net.ResumeSecondsLeft() != m_RejoinSeconds) {
+        m_RejoinSeconds = m_Net.ResumeSecondsLeft();
+        m_ContinueButton->Note("Rejoining, " + std::to_string(m_RejoinSeconds) + "s left");
+    }
 
     const UI::Palette& pal = m_Ctx.Pal;
 
@@ -2428,11 +2709,16 @@ void Application::Update(float deltaTime, sf::Vector2i mousePosition) {
     startPonderWhenFree();
     syncClock();
     warnLowTime();
+    flushSaved(deltaTime);
+    setPreview(m_Home && m_Saved && !m_Dialog && m_ContinueButton->Hovered());
 
     // against the engine or online your pieces can be picked up during the opponent's turn
     const bool canHold = m_Mode != GameMode::Local && !m_Game.Over() && !m_Game.Viewing() && !m_Game.Inspecting() && !m_Dialog;
 
-    m_BoardView.SetInteractive(humanCanMove(), canHold ? std::optional(m_PlayerColor) : std::nullopt);
+    // the start board is held while it previews or an online game is coming back
+    const bool held = m_Rejoining || &m_BoardView.Source() != &m_Game;
+
+    m_BoardView.SetInteractive(!held && humanCanMove(), canHold ? std::optional(m_PlayerColor) : std::nullopt);
     m_BoardView.SetInspection(m_Game.Inspecting());
     m_BoardView.SetShowCoordinates(m_Settings.ShowCoordinates);
     m_BoardView.Update(deltaTime);

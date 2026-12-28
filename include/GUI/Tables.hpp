@@ -10,16 +10,19 @@ namespace Tables {
 
     namespace App {
         constexpr inline const char* SettingsFile = "Settings.cfg";
+        // the unfinished game, only there while there is one
+        constexpr inline const char* ResumeFile = "Resume.tmp";
     }
 
     namespace Clock {
         struct Option {
             int Minutes; // 0 = no clock
             const char* Name;
+            float ResumeWindow; // seconds an online game waits for a dropped player
         };
 
         constexpr inline const Option Options[] = {
-            {0, "Unlimited"}, {1, "1 min"}, {3, "3 min"}, {5, "5 min"}, {10, "10 min"}
+            {0, "Unlimited", 120.f}, {1, "1 min", 30.f}, {3, "3 min", 45.f}, {5, "5 min", 60.f}, {10, "10 min", 90.f}
         };
 
         // below this the clock turns red, shows tenths and warns
@@ -207,6 +210,8 @@ namespace Tables {
         constexpr inline const float SilenceLimit = 12.f;
         constexpr inline const float ResumeWindow = 60.f;
         constexpr inline const float ResumeHandshake = 5.f;
+        // how often a saved online game is marked as still alive
+        constexpr inline const float SaveHeartbeat = 5.f;
 
         // head start for lan before trying the relay
         constexpr inline const float RelayDelay = 1.5f;

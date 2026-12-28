@@ -113,7 +113,8 @@ private:
     void renderGameOver(const UI::Painter& painter) const;
     void renderVersus(const UI::Painter& painter) const;
 
-    const Game& m_Game;
+    // the game on screen, another one while a saved game is previewed
+    const Game* m_Game;
     const sf::Texture& m_Pieces;
     const Themes::Theme* m_Theme{nullptr};
 
@@ -201,7 +202,17 @@ private:
     sf::Vector2i m_LastMouse;
 
 public:
-    BoardView(const Game& game, const sf::Texture& pieces) : m_Game(game), m_Pieces(pieces) {}
+    BoardView(const Game& game, const sf::Texture& pieces) : m_Game(&game), m_Pieces(pieces) {}
+
+    // follow with NewGame and AnimateJump to glide between the two
+    inline void SetSource(const Game& game) noexcept {
+        m_Game = &game;
+    }
+
+    [[nodiscard]]
+    inline const Game& Source() const noexcept {
+        return *m_Game;
+    }
 
     void SetSmooth(bool smooth);
 

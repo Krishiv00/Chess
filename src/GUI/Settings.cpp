@@ -77,10 +77,11 @@ template <class T>
 static std::string ToText(const T& value) {
     if constexpr (std::is_same_v<T, std::string>) return value;
     else if constexpr (std::is_same_v<T, bool>) return value ? "true" : "false";
-    else return std::to_string(static_cast<int>(value));
+    else if constexpr (std::is_enum_v<T>) return std::to_string(static_cast<int>(value));
+    else return std::to_string(value);
 }
 
-void Settings::Load(const std::filesystem::path& path) {
+static std::unordered_map<std::string, std::string> ReadEntries(const std::filesystem::path& path) {
     std::ifstream file(path);
 
     std::unordered_map<std::string, std::string> entries;
@@ -92,6 +93,38 @@ void Settings::Load(const std::filesystem::path& path) {
 
         if (split != std::string::npos) entries[line.substr(0, split)] = line.substr(split + 1);
     }
+
+    return entries;
+}
+
+template <class Self, class Visitor>
+static void VisitSave(Self& self, Visitor&& visit) {
+    visit("Mode", self.Mode);
+    visit("StartFen", self.StartFen);
+    visit("Moves", self.Moves);
+    visit("PlayAsBlack", self.PlayAsBlack);
+    visit("Flipped", self.Flipped);
+    visit("RandomSide", self.RandomSide);
+    visit("Minutes", self.Minutes);
+    visit("WhiteMs", self.WhiteMs);
+    visit("BlackMs", self.BlackMs);
+    visit("StartedAt", self.StartedAt);
+    visit("SavedAt", self.SavedAt);
+    visit("Code", self.Code);
+    visit("Token", self.Token);
+    visit("Owner", self.Owner);
+    visit("PeerName", self.PeerName);
+    visit("Host", self.Host);
+    visit("HostBlack", self.HostBlack);
+    visit("RandomHostSide", self.RandomHostSide);
+    visit("EvalBar", self.EvalBar);
+    visit("Assist", self.Assist);
+    visit("UndoCount", self.UndoCount);
+    visit("UndoTo", self.UndoTo);
+}
+
+void Settings::Load(const std::filesystem::path& path) {
+    const std::unordered_map<std::string, std::string> entries = ReadEntries(path);
 
     const auto read = [&entries](const std::string& key, auto& field) {
         const auto it = entries.find(key);
@@ -180,6 +213,44 @@ void Settings::ResetDisplay() {
     ShowCoordinates = defaults.ShowCoordinates;
     ShowOpening = defaults.ShowOpening;
     SmoothAnimations = defaults.SmoothAnimations;
+}
+
+#pragma region Saved game
+
+bool SavedGame::Load(const std::filesystem::path& path) {
+    const std::unordered_map<std::string, std::string> entries = ReadEntries(path);
+
+    if (!entries.contains("StartFen") || !entries.contains("Mode")) return false;
+
+    VisitSave(*this, [&entries](const std::string& key, auto& field) {
+        const auto it = entries.find(key);
+        if (it != entries.end()) FromText(it->second, field);
+    });
+
+    Minutes = Tables::Clock::Options[Tables::Clock::IndexOf(Minutes)].Minutes;
+
+    return Mode == GameMode::Engine || Mode == GameMode::Local || Mode == GameMode::Online;
+}
+
+void SavedGame::Save(const std::filesystem::path& path) const {
+    // written beside and moved over, a crash halfway leaves the old one whole
+    std::filesystem::path draft = path;
+    draft += ".part";
+
+    {
+        std::ofstream file(draft, std::ios::trunc);
+
+        if (!file) return;
+
+        VisitSave(*this, [&file](const std::string& key, const auto& field) {
+            file << key << '=' << ToText(field) << '\n';
+        });
+
+        if (!file) return;
+    }
+
+    std::error_code error;
+    std::filesystem::rename(draft, path, error);
 }
 
 void Settings::ResetSound() {

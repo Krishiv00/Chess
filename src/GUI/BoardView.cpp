@@ -219,7 +219,7 @@ void BoardView::AddMarker(int idx) {
 }
 
 void BoardView::spawnCaptureGhost(Chess::Move move) {
-    const Chess::Board& board = m_Game.ViewBoard();
+    const Chess::Board& board = m_Game->ViewBoard();
 
     const uint8_t victimSquare = Chess::HasFlag(move.Flag, Chess::MoveFlag::EnPassant)
         ? static_cast<uint8_t>(Chess::To2DIndex(Chess::ToRank(move.StartingSquare), Chess::ToFile(move.TargetSquare)))
@@ -267,7 +267,7 @@ void BoardView::AnimateMove(Chess::Move move, bool animate) {
 void BoardView::AnimateJump(const Chess::Board& before) {
     if (!m_Smooth) return;
 
-    const Chess::Board& after = m_Game.ViewBoard();
+    const Chess::Board& after = m_Game->ViewBoard();
 
     const auto same = [](Chess::Piece a, Chess::Piece b) {
         return a.Type == b.Type && (a.Type == Chess::PieceType::None || a.Color == b.Color);
@@ -420,7 +420,7 @@ void BoardView::updatePromotion(float deltaTime) {
 }
 
 uint8_t BoardView::findCheckedKing() const {
-    const Chess::Board& board = m_Game.ViewBoard();
+    const Chess::Board& board = m_Game->ViewBoard();
 
     if (!board.IsUnderCheck()) return Chess::NullPos;
 
@@ -435,7 +435,7 @@ uint8_t BoardView::findCheckedKing() const {
 
 void BoardView::updateKingAlert(float deltaTime) {
     const uint8_t king = findCheckedKing();
-    const bool mate = king != Chess::NullPos && m_Game.ViewResult() == GameResult::Checkmate;
+    const bool mate = king != Chess::NullPos && m_Game->ViewResult() == GameResult::Checkmate;
 
     if (king != m_KingAlert.Square || mate != m_KingAlert.Mate) m_KingAlert = KingAlert{king, mate, {}};
 
@@ -445,15 +445,15 @@ void BoardView::updateKingAlert(float deltaTime) {
 #pragma region Input
 
 bool BoardView::canMove(int idx) const {
-    const Chess::Piece piece = m_Game.ViewBoard().GetPieceAt(idx);
+    const Chess::Piece piece = m_Game->ViewBoard().GetPieceAt(idx);
 
-    return m_Interactive && piece.Type != Chess::PieceType::None && piece.Color == m_Game.ViewBoard().GetSideToMove();
+    return m_Interactive && piece.Type != Chess::PieceType::None && piece.Color == m_Game->ViewBoard().GetSideToMove();
 }
 
 bool BoardView::canGrab(int idx) const {
     if (!m_OwnColor) return canMove(idx);
 
-    const Chess::Piece piece = m_Game.ViewBoard().GetPieceAt(idx);
+    const Chess::Piece piece = m_Game->ViewBoard().GetPieceAt(idx);
 
     return piece.Type != Chess::PieceType::None && piece.Color == *m_OwnColor;
 }
@@ -469,7 +469,7 @@ void BoardView::select(int idx) {
 
 // moves of the selected piece in the position on the board, also before its turn
 void BoardView::updateMoves() {
-    Chess::Board board = m_Game.ViewBoard();
+    Chess::Board board = m_Game->ViewBoard();
     m_MovesHash = board.GetHash();
 
     // the generator expects the piece's side to move: pass the turn on a copy,
@@ -500,7 +500,7 @@ void BoardView::syncSelection() {
 
     // captured by the opponent, or it may no longer be touched
     if (!canGrab(m_Selected)) clearSelection();
-    else if (m_Game.ViewBoard().GetHash() != m_MovesHash) updateMoves();
+    else if (m_Game->ViewBoard().GetHash() != m_MovesHash) updateMoves();
 }
 
 UI::CursorKind BoardView::CursorAt(sf::Vector2i position) const {
@@ -546,7 +546,7 @@ void BoardView::drop(int idx, bool animate, bool reportIllegal) {
             m_PromotionActive = true;
             m_PromotionAnimate = animate;
             m_PromotionTarget = static_cast<uint8_t>(idx);
-            m_PromotionColor = m_Game.ViewBoard().GetSideToMove();
+            m_PromotionColor = m_Game->ViewBoard().GetSideToMove();
 
             if (OnPromotionPrompt) OnPromotionPrompt();
 
@@ -564,7 +564,7 @@ void BoardView::drop(int idx, bool animate, bool reportIllegal) {
 
     if (!legal && reportIllegal) {
         // the flash marks every illegal attempt, the sound only those of a pinned piece
-        if (OnIllegalMove && m_Game.ViewBoard().IsPinned(m_Selected)) OnIllegalMove();
+        if (OnIllegalMove && m_Game->ViewBoard().IsPinned(m_Selected)) OnIllegalMove();
 
         if (m_Smooth && m_Theme->DrawIllegalMoveHighlight()) m_IllegalFlash.Start(static_cast<uint8_t>(idx));
     }
@@ -824,7 +824,7 @@ void BoardView::renderPiece(
 }
 
 void BoardView::renderDraggedPiece(sf::RenderTarget& target, sf::Vector2i mouse) const {
-    const Chess::Piece piece = m_Game.ViewBoard().GetPieceAt(m_Selected);
+    const Chess::Piece piece = m_Game->ViewBoard().GetPieceAt(m_Selected);
     const sf::Vector2f position = sf::Vector2f(mouse) - squareExtent() * 0.5f;
     const PieceTransform transform = pieceTransform(m_Selected).Then({.Angle = m_DragTilt});
 
@@ -835,7 +835,7 @@ void BoardView::renderDraggedPiece(sf::RenderTarget& target, sf::Vector2i mouse)
 }
 
 void BoardView::renderPieces(const UI::Painter& painter, bool mouseHeld, sf::Vector2i mouse) const {
-    const Chess::Board& board = m_Game.ViewBoard();
+    const Chess::Board& board = m_Game->ViewBoard();
 
     // dragged piece is drawn at the mouse
     const int dragged = mouseHeld ? m_Selected : Chess::NullPos;
@@ -973,7 +973,7 @@ void BoardView::renderHighlights(const UI::Painter& painter, sf::Vector2i mouse)
 
     renderIllegalFlash(target);
 
-    const Chess::Move last = m_Game.ViewLastMove();
+    const Chess::Move last = m_Game->ViewLastMove();
 
     if (last) {
         highlightSquare(target, last.StartingSquare, m_Theme->GetLastMoveHighlight());
@@ -992,7 +992,7 @@ void BoardView::renderHighlights(const UI::Painter& painter, sf::Vector2i mouse)
     renderKingAlert(target);
 
     if (hasSelection()) {
-        if (m_Smooth && m_Theme->DrawSelectedPieceGhost()) renderPiece(target, m_Game.ViewBoard().GetPieceAt(m_Selected), squarePosition(m_Selected));
+        if (m_Smooth && m_Theme->DrawSelectedPieceGhost()) renderPiece(target, m_Game->ViewBoard().GetPieceAt(m_Selected), squarePosition(m_Selected));
 
         highlightSquare(target, m_Selected, m_Theme->GetSelectedHighlight(), m_Smooth ? EaseOut(m_SelectWatch.Progress(FillDuration)) : 1.f);
     }

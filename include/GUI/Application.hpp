@@ -81,7 +81,8 @@ private:
     bool humanCanMove() const noexcept;
 
     // game flow
-    bool startNewGame(GameMode mode, bool playAsBlack, const std::string& fen, bool playSound = true, int minutes = 0);
+    // resume: carry the saved game on instead of starting over
+    bool startNewGame(GameMode mode, bool playAsBlack, const std::string& fen, bool playSound = true, int minutes = 0, const SavedGame* resume = nullptr);
     void applyMove(Chess::Move move, bool animate);
     // before my own move: from anywhere but the end of the current line it starts a side line
     void branchIfNeeded();
@@ -120,6 +121,17 @@ private:
     void syncGraph();
     void pickFromGraph(std::size_t ply);
 
+    // the unfinished game on disk
+    void loadSaved();
+    void continueSaved();
+    void writeSaved();
+    // writes what changed this frame, and marks an online game as still alive
+    void flushSaved(float deltaTime);
+    void discardSaved();
+    // gives up on getting back into a saved online game
+    void abandonRejoin();
+    // the saved position on the board while Continue is hovered
+    void setPreview(bool shown);
     void applyDisplay();
 
     // start screen and imported games
@@ -283,6 +295,7 @@ private:
     Panel::PlayerCard* m_BottomCard{nullptr};
     Panel::MoveList* m_MoveList{nullptr};
     Panel::EvalGraph* m_Graph{nullptr};
+    UI::Button* m_ContinueButton{nullptr};
     UI::Label* m_BannerText{nullptr};
     UI::Label* m_GreetingText{nullptr};
     UI::Button* m_HintButton{nullptr};
@@ -338,6 +351,18 @@ private:
 
     // picked in the new game dialog, remembered once a game starts with it
     int m_NewGameMinutes{0};
+
+    // continue
+    std::filesystem::path m_SavePath;
+    std::optional<SavedGame> m_Saved; // offered on the start screen
+    std::optional<Game> m_Preview; // its position, only built if there is one
+    bool m_HomeFlipped{false};
+    bool m_Rejoining{false}; // getting back into the saved online game
+    bool m_SaveDirty{false};
+    bool m_OnDisk{false}; // there is a save file, spares asking the disk
+    float m_HeartbeatTimer{0.f};
+    int m_RejoinSeconds{-1}; // what the Continue button last showed
+    bool m_Loaded{false};
 
     // online
     Net::Session m_Net;
