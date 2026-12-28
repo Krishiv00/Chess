@@ -2,6 +2,7 @@
 #include <cstdio>
 
 #include "GUI/Application.hpp"
+#include "GUI/Platform.hpp"
 #include "GUI/Tables.hpp"
 
 namespace Limits = Tables::Limits;

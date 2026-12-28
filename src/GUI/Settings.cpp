@@ -4,22 +4,13 @@
 #include <charconv>
 #include <cstdint>
 #include <fstream>
-#include <thread>
 #include <type_traits>
 #include <unordered_map>
 
+#include "GUI/Platform.hpp"
 #include "GUI/Tables.hpp"
 
 namespace Limits = Tables::Limits;
-
-#if defined(_WIN32)
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#elif defined(__APPLE__)
-#include <sys/sysctl.h>
-#else
-#include <unistd.h>
-#endif
 
 // Self is const when saving, so load and save share one field list
 template <class Self, class Visitor>
@@ -264,33 +255,4 @@ void Settings::ResetOnline() {
     const Settings defaults{};
 
     PlayerName = defaults.PlayerName;
-}
-
-#pragma region Platform
-
-static uint64_t PhysicalMemoryMB() noexcept {
-#if defined(_WIN32)
-    MEMORYSTATUSEX status{};
-    status.dwLength = sizeof(status);
-    if (GlobalMemoryStatusEx(&status)) return status.ullTotalPhys / (1024ull * 1024ull);
-#elif defined(__APPLE__)
-    uint64_t bytes = 0;
-    std::size_t size = sizeof(bytes);
-    if (sysctlbyname("hw.memsize", &bytes, &size, nullptr, 0) == 0) return bytes / (1024ull * 1024ull);
-#else
-    const long pages = sysconf(_SC_PHYS_PAGES);
-    const long pageSize = sysconf(_SC_PAGE_SIZE);
-    if (pages > 0 && pageSize > 0) {
-        return static_cast<uint64_t>(pages) * static_cast<uint64_t>(pageSize) / (1024ull * 1024ull);
-    }
-#endif
-    return 2048; // guess when the query fails
-}
-
-unsigned int Platform::TotalThreads() noexcept {
-    return std::max(1u, std::thread::hardware_concurrency());
-}
-
-unsigned int Platform::MaxHashMB() noexcept {
-    return static_cast<unsigned int>(std::clamp<uint64_t>(PhysicalMemoryMB() / 2, 16, Limits::HashMaxMB));
 }

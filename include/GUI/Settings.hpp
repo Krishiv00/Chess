@@ -8,14 +8,6 @@
 #include "Chess/TimeManager.hpp"
 #include "GUI/Tables.hpp"
 
-namespace Platform {
-    [[nodiscard]]
-    unsigned int TotalThreads() noexcept;
-
-    [[nodiscard]]
-    unsigned int MaxHashMB() noexcept;
-}
-
 enum class GameMode : uint8_t {
     Engine,
     Local,

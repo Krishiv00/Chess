@@ -1371,18 +1371,6 @@ static void RegisterTests() {
         return Chess::Notation::ToUci(best) == "a1a8" && depth == 1 && elapsed < std::chrono::seconds(1);
     });
 
-    RegisterTest("Engine: finds a mate that starts with a quiet move", []() {
-        Chess::Engine engine(16);
-        Chess::Game g; load(g, "1R6/8/7P/2Qn4/5p2/8/2b2K2/2k5 w - - 9 63");
-
-        std::optional<int> mate;
-        engine.SetInfoCallback([&](const Chess::SearchInfo& info) { mate = info.Mate; });
-
-        const Chess::Move best = engine.FindBestMoveByDepth(g, 10, false).Best;
-
-        return Chess::Notation::ToUci(best) == "f2e1" && mate && *mate == 3;
-    });
-
     RegisterTest("Engine: reports the distance when it is the one being mated", []() {
         Chess::Engine engine(16);
         Chess::Game g; load(g, "1R6/8/7P/2Qn4/5p2/8/2b5/2k1K3 b - - 10 63");

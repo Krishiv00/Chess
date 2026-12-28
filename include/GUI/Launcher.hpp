@@ -6,6 +6,7 @@
 #include "SFML/Graphics.hpp"
 
 #include "GUI/Application.hpp"
+#include "GUI/Platform.hpp"
 
 class Launcher final {
 private:
@@ -14,7 +15,10 @@ private:
     void onEvent(const sf::Event& event);
     void applyCursor(bool force);
     void settleWindowSize();
+    void closeWindow();
+    void redrawAt(sf::Vector2u size);
 
+    Platform::NativeWindow m_Native; // before the window
     mutable sf::RenderWindow m_Window;
 
     sf::Clock m_Clock;
