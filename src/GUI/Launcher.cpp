@@ -73,8 +73,9 @@ static bool IsMaximized(sf::WindowHandle handle) {
     return IsZoomed(static_cast<HWND>(handle)) != 0;
 }
 
-static void Maximize(sf::WindowHandle handle) {
+static bool Maximize(sf::WindowHandle handle) {
     ShowWindow(static_cast<HWND>(handle), SW_MAXIMIZE);
+    return true;
 }
 #elif defined(CHESS_X11_WINDOWS)
 // loaded at runtime, so there is no link dependency
@@ -149,8 +150,8 @@ public:
         return horz && vert;
     }
 
-    void Maximize(Window window) const {
-        if (!m_Display) return;
+    bool Maximize(Window window) const {
+        if (!m_Display) return false;
 
         XEvent event{};
         event.xclient.type = ClientMessage;
@@ -164,6 +165,7 @@ public:
 
         m_SendEvent(m_Display, m_RootWindow(m_Display), False, SubstructureNotifyMask | SubstructureRedirectMask, &event);
         m_Flush(m_Display);
+        return true;
     }
 };
 
@@ -171,15 +173,17 @@ static bool IsMaximized(sf::WindowHandle handle) {
     return X11::Get().IsMaximized(static_cast<Window>(handle));
 }
 
-static void Maximize(sf::WindowHandle handle) {
-    X11::Get().Maximize(static_cast<Window>(handle));
+static bool Maximize(sf::WindowHandle handle) {
+    return X11::Get().Maximize(static_cast<Window>(handle));
 }
 #else
 static bool IsMaximized(sf::WindowHandle) {
     return false;
 }
 
-static void Maximize(sf::WindowHandle) {}
+static bool Maximize(sf::WindowHandle) {
+    return false;
+}
 #endif
 
 Launcher::Launcher(const Config& config) {
@@ -211,7 +215,7 @@ Launcher::Launcher(const Config& config) {
 
     m_Window.setFramerateLimit(config.Fps);
 
-    if (saved.WindowMaximized) Maximize(m_Window.getNativeHandle());
+    if (saved.WindowMaximized) m_AwaitingResize = Maximize(m_Window.getNativeHandle());
 
     m_Application.SetTargetSize(m_Window.getSize());
 }
@@ -264,6 +268,12 @@ bool Launcher::LoadResources(const std::filesystem::path& root) {
         return false;
     }
 
+    // on screen as soon as it can be drawn, what follows doesn't change the picture
+    settleWindowSize();
+    Update();
+    Render();
+
+    m_Application.LoadDeferred(root);
     m_Window.setIcon(sf::Image(root / "icon.png"));
 
     sf::Image sheet;
@@ -273,11 +283,28 @@ bool Launcher::LoadResources(const std::filesystem::path& root) {
         m_Cursors[static_cast<std::size_t>(UI::CursorKind::Grabbing)] = CursorFromSheet(sheet, 1);
     }
 
+    // the first frame may have made a system cursor in their place
+    applyCursor(true);
+
     return true;
+}
+
+void Launcher::settleWindowSize() {
+    // Windows has the resize queued already, an X11 window manager may still be working on it
+    const sf::Clock waited;
+
+    while (m_AwaitingResize && waited.getElapsedTime() < sf::milliseconds(200)) {
+        if (const std::optional<sf::Event> event = m_Window.waitEvent(sf::milliseconds(10))) onEvent(*event);
+    }
+
+    HandleEvents();
 }
 
 void Launcher::onResized(sf::Vector2u size) {
     if (size.x == 0 || size.y == 0) return;
+
+    // creating the window reports its first size too, that isn't the one being waited for
+    if (size != m_RestoredSize) m_AwaitingResize = false;
 
     if (!IsMaximized(m_Window.getNativeHandle())) {
         const sf::Vector2u clamped = ClampSize(size);

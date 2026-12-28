@@ -57,7 +57,6 @@ private:
 
     GameResult m_Result{GameResult::None};
     std::optional<Chess::PieceColor> m_Winner;
-    std::optional<Chess::PieceColor> m_DrawOfferedBy;
 
     std::optional<Snapshot> m_Inspection;
     bool m_TrackOpenings{true};
@@ -157,12 +156,8 @@ public:
 
     void Resign(Chess::PieceColor loser);
     void Abandon(Chess::PieceColor loser);
-    void OfferDraw(Chess::PieceColor by);
     void AcceptDraw();
 
-    inline void DeclineDraw() noexcept {
-        m_DrawOfferedBy.reset();
-    }
 
     // makes the shown position the end of a side line, starting one if needed
     void Branch();
@@ -221,11 +216,6 @@ public:
     [[nodiscard]]
     inline std::optional<Chess::PieceColor> Winner() const noexcept {
         return m_Winner;
-    }
-
-    [[nodiscard]]
-    inline std::optional<Chess::PieceColor> DrawOfferedBy() const noexcept {
-        return m_DrawOfferedBy;
     }
 
     [[nodiscard]]

@@ -30,7 +30,6 @@ bool Game::Reset(const std::string& fen) {
     m_Timeline.back().Position.Reset(Chess::Board(*placement));
     if (m_TrackOpenings) m_Timeline.back().Opening.Reset(Board());
 
-    m_DrawOfferedBy.reset();
 
     m_History.clear();
     m_FirstSide = placement->SideToMove;
@@ -52,8 +51,6 @@ void Game::DoMove(Chess::Move move) {
     m_Timeline.push_back(std::move(next));
     m_History.push_back({move, std::move(san)});
 
-    // only a move of the game answers a draw offer
-    if (!m_Inspection) m_DrawOfferedBy.reset();
     m_View.reset();
 
     updateResult();
@@ -65,7 +62,6 @@ void Game::Undo(std::size_t plies) {
     m_History.resize(m_History.size() - plies);
     m_Timeline.resize(m_History.size() + 1u);
 
-    if (!m_Inspection) m_DrawOfferedBy.reset();
     m_View.reset();
 
     updateResult();
@@ -95,7 +91,6 @@ void Game::Flag(Chess::PieceColor loser) {
     const Chess::PieceColor other = Chess::InvertColor(loser);
 
     m_Result = GameResult::Timeout;
-    m_DrawOfferedBy.reset();
 
     if (Chess::NumBitsOn(Board().GetOccupancyMap(other)) <= 1) m_Winner.reset();
     else m_Winner = other;
@@ -104,23 +99,17 @@ void Game::Flag(Chess::PieceColor loser) {
 void Game::Resign(Chess::PieceColor loser) {
     m_Result = GameResult::Resignation;
     m_Winner = Chess::InvertColor(loser);
-    m_DrawOfferedBy.reset();
 }
 
 void Game::Abandon(Chess::PieceColor loser) {
     m_Result = GameResult::Abandoned;
     m_Winner = Chess::InvertColor(loser);
-    m_DrawOfferedBy.reset();
 }
 
-void Game::OfferDraw(Chess::PieceColor by) {
-    if (!Over()) m_DrawOfferedBy = by;
-}
 
 void Game::AcceptDraw() {
     m_Result = GameResult::DrawAgreement;
     m_Winner.reset();
-    m_DrawOfferedBy.reset();
 }
 
 void Game::Branch() {

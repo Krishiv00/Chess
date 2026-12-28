@@ -206,16 +206,12 @@ void BoardView::toggleArrow(uint8_t start, uint8_t end) {
     else m_Arrows.push_back({start, end});
 }
 
-void BoardView::AddArrow(uint8_t start, uint8_t end) {
-    const bool exists = std::any_of(m_Arrows.begin(), m_Arrows.end(), [=](const Arrow& a) {
-        return a.Start == start && a.End == end;
-    });
-
-    if (!exists) m_Arrows.push_back({start, end});
+void BoardView::toggleMarker(int idx) {
+    m_Markers ^= Chess::IndexToMask(idx);
 }
 
-void BoardView::AddMarker(int idx) {
-    m_Markers ^= Chess::IndexToMask(idx);
+void BoardView::MarkSquare(int idx) {
+    m_Markers |= Chess::IndexToMask(idx);
 }
 
 void BoardView::spawnCaptureGhost(Chess::Move move) {
@@ -607,6 +603,8 @@ void BoardView::handleSquare(int idx, bool released) {
 
 void BoardView::HandlePressed(sf::Mouse::Button button, sf::Vector2i position) {
     if (button == sf::Mouse::Button::Left) {
+        ClearAnnotations();
+
         // a click by the player to move dismisses the versus card
         if (m_Interactive) m_VersusTimer = 0.f;
 
@@ -648,7 +646,7 @@ void BoardView::HandleReleased(sf::Mouse::Button button, sf::Vector2i position) 
         const std::optional<int> idx = squareAt(position);
 
         if (idx && m_DrawingArrow.Start == *idx) {
-            AddMarker(*idx);
+            toggleMarker(*idx);
         } else if (idx && m_DrawingArrow.Start != Arrow::NullPos) {
             toggleArrow(m_DrawingArrow.Start, static_cast<uint8_t>(*idx));
         }

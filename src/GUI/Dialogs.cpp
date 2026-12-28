@@ -393,6 +393,7 @@ void Application::openNewGame(std::optional<NewGameTab> tab) {
                 const std::string normalized = Net::NormalizeCode(code->Value());
 
                 if (normalized.empty()) {
+                    m_Sfx.Play(Sfx::Invalid);
                     error.SetText("Codes are 6 letters and numbers, like K7Q-M2X.");
                     return;
                 }
@@ -406,6 +407,7 @@ void Application::openNewGame(std::optional<NewGameTab> tab) {
                 const std::optional<Chess::Placement> placement = Chess::Notation::ParseFen(m_NewGameFen);
 
                 if (!placement || !Chess::Notation::IsPlausible(*placement)) {
+                    m_Sfx.Play(Sfx::Invalid);
                     error.SetText("That position can't be played. Check the FEN.");
                     return;
                 }
@@ -425,7 +427,7 @@ void Application::openNewGame(std::optional<NewGameTab> tab) {
             if (engine) m_EngineRandomSide = m_EngineSide == 1;
             m_Settings.Minutes = m_NewGameMinutes;
             saveSettings();
-            (void)startNewGame(engine ? GameMode::Engine : GameMode::Local, engine && playsBlack(m_EngineSide), m_NewGameFen, true, m_NewGameMinutes);
+            (void)startNewGame(engine ? GameMode::Engine : GameMode::Local, engine && playsBlack(m_EngineSide), m_NewGameFen, m_NewGameMinutes);
         });
 
         return page;
@@ -489,7 +491,7 @@ import.SetEnabled(false);
         const auto parsed = Chess::Notation::ParsePgn(pgn.Value(), problem);
 
         if (!parsed) {
-            m_Sfx.Play(Sfx::Illegal);
+            m_Sfx.Play(Sfx::Invalid);
             error.SetText(problem);
             return;
         }
@@ -521,8 +523,8 @@ void Application::openOnlineWait() {
     m_WaitCode = &code;
 
     content->Add<Button>("Copy Code", ButtonKind::Standard, std::nullopt, [this]() {
-        sf::Clipboard::setString(Net::FormatCode(m_Net.Code()));
-        m_Sfx.Play(Sfx::Notify);
+        CopyText(Net::FormatCode(m_Net.Code()));
+        m_Sfx.Play(Sfx::Copy);
     }).ShowIf(hosting);
 
     m_WaitStatus = &content->Add<Label>("", 15.f, Tone::Normal, true);
@@ -553,7 +555,7 @@ void Application::openShare() {
         heading.Add<Label>(title, 11.5f, Tone::Dim, true).Middle();
         heading.Add<Button>("Copy", ButtonKind::Small, std::nullopt, [this, text]() {
             CopyText(text);
-            m_Sfx.Play(Sfx::Notify);
+            m_Sfx.Play(Sfx::Copy);
         });
 
         content->Add<TextField>("").Multiline(height).ReadOnly(std::move(text));

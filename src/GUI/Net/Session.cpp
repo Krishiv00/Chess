@@ -9,6 +9,9 @@
 #include <mutex>
 #include <random>
 #include <thread>
+#include <type_traits>
+
+#include "SFML/Config.hpp"
 #include "GUI/Tables.hpp"
 
 using namespace Tables::Network;
@@ -270,6 +273,20 @@ std::optional<std::unique_ptr<sf::TcpSocket>> Net::Connector::Poll() {
 
 #pragma region RelayLink
 
+// sf::Http only speaks https from 3.1 on, before that only a plain http relay works
+static constexpr bool HttpsSupported = SFML_VERSION_MAJOR > 3 || SFML_VERSION_MINOR >= 1;
+
+// 3.1 says whether the name resolved, before that a failed lookup shows up on the request
+template <class Http>
+static bool SetHost(Http& http, const std::string& host, unsigned short port) {
+    if constexpr (std::is_void_v<decltype(http.setHost(host, port))>) {
+        http.setHost(host, port);
+        return true;
+    } else {
+        return http.setHost(host, port);
+    }
+}
+
 struct Net::RelayLink::State {
     // two threads per link, one long polls for their lines, one posts ours
     // they share this and are detached, so dropping the link never blocks the ui
@@ -307,7 +324,7 @@ struct Net::RelayLink::State {
     };
 
     Reply Ask(Client& client, const std::string& path, const std::string& body, int timeout) {
-        if (!client.Resolved) client.Resolved = client.Http.setHost(Host, Port);
+        if (!client.Resolved) client.Resolved = SetHost(client.Http, Host, Port);
 
         if (!client.Resolved) {
             LastStatus = 0;
@@ -682,7 +699,7 @@ void Net::Session::adopt(LineSocket&& socket, bool viaRelay) {
 
 void Net::Session::startRelay() {
     m_Relay.reset();
-    m_RelayEnabled = !m_Config.Relay.empty();
+    m_RelayEnabled = !m_Config.Relay.empty() && (HttpsSupported || m_Config.Relay.rfind("https://", 0) != 0);
     m_RelayReached = false;
     m_RelayTimer = 0.f;
 }

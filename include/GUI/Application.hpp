@@ -71,6 +71,19 @@ private:
         Engine, Local, Host, Join
     };
 
+    // one question can be open at a time, from either side
+    enum class OfferKind : uint8_t {
+        None, Draw, Takeback, Rematch
+    };
+
+    struct Offer {
+        OfferKind Kind{OfferKind::None};
+        Chess::PieceColor By{Chess::PieceColor::White};
+        std::size_t Ply{0}; // history size when asked
+        float Left{0.f};
+        float Total{0.f}; // none while the engine thinks it over
+    };
+
     [[nodiscard]]
     Chess::PieceColor engineColor() const noexcept;
 
@@ -82,8 +95,13 @@ private:
 
     // game flow
     // resume: carry the saved game on instead of starting over
-    bool startNewGame(GameMode mode, bool playAsBlack, const std::string& fen, bool playSound = true, int minutes = 0, const SavedGame* resume = nullptr);
+    bool startNewGame(GameMode mode, bool playAsBlack, const std::string& fen, int minutes = 0, const SavedGame* resume = nullptr);
     void applyMove(Chess::Move move, bool animate);
+    // a move from this side of the board, told to the opponent when it counts
+    void commitMove(Chess::Move move, bool animate);
+    // the model changes under the board: half made moves are dropped and the pieces glide over
+    void changeBoard(const std::function<void()>& change);
+    void takeEngineResult();
     // before my own move: from anywhere but the end of the current line it starts a side line
     void branchIfNeeded();
     void afterPositionChanged();
@@ -145,7 +163,13 @@ private:
     void analyseGame();
 
     // looking back at old moves
-    void browseTo(std::size_t ply);
+    // every walk through the history comes through here, so anything but playback itself stops it
+    void browseTo(std::size_t ply, bool fromPlayback = false);
+    void togglePlayback();
+    void updatePlayback(float deltaTime);
+    inline void stopPlayback() noexcept {
+        m_Playback.reset();
+    }
     void snapToLive();
     void dropSearch();
 
@@ -156,9 +180,22 @@ private:
     std::size_t availableUndo() const noexcept;
     void requestUndo();
     void performUndo(std::size_t plies);
-    void answerUndo(bool accept);
     void restartGame();
-    void startOfferTimer(float seconds);
+    // offers: draw, take back and rematch
+    void openOffer(OfferKind kind, Chess::PieceColor by, float seconds);
+    void answerOffer(bool accept);
+    void acceptDraw();
+    void updateOffer(float deltaTime);
+    // an offer is open and it is for this screen to answer
+    [[nodiscard]]
+    inline bool answerable() const noexcept {
+        return m_Offer.Kind != OfferKind::None && (m_Mode == GameMode::Local || (online() && m_Offer.By != m_PlayerColor));
+    }
+    // I asked the opponent and they have not answered yet
+    [[nodiscard]]
+    inline bool asked(OfferKind kind) const noexcept {
+        return m_Offer.Kind == kind && m_Offer.By == m_PlayerColor;
+    }
 
     [[nodiscard]]
     bool canRematch() const noexcept;
@@ -188,7 +225,8 @@ private:
     // back to the live position, or to where the side line started
     void leaveInspection(bool toBranch = false);
     void offerRematch();
-    void answerRematch(bool accept);
+    void startHostedGame();
+    void sendSync();
     void restartOnline();
     void pumpNetwork(float deltaTime);
     void handleNetEvent(const Net::Event& event);
@@ -244,16 +282,7 @@ private:
     // waits for the analysis to leave the CPU free
     bool m_PonderPending{false};
 
-    // a draw offer to the engine, waiting for the analysis
-    bool m_DrawPending{false};
-    std::size_t m_DrawPly{0}; // history size when offered
-
-    enum class Takeback : uint8_t {
-        None, Sent, Received
-    };
-    Takeback m_Takeback{Takeback::None};
-    float m_TakebackTimer{0.f};
-    std::size_t m_TakebackPly{0};
+    Offer m_Offer;
     // a declined request can't be repeated before another move
     std::optional<std::size_t> m_TakebackDeclined;
     // online undos so far and the length left by the last one, to resync after a reconnect
@@ -299,6 +328,7 @@ private:
     UI::Label* m_BannerText{nullptr};
     UI::Label* m_GreetingText{nullptr};
     UI::Button* m_HintButton{nullptr};
+    UI::Button* m_BestMoveButton{nullptr};
     UI::Button* m_PlayButton{nullptr};
     UI::Button* m_InspectButton{nullptr};
     UI::Button* m_DrawButton{nullptr};
@@ -311,6 +341,8 @@ private:
     UI::Button* m_RematchButton{nullptr};
     UI::Button* m_AnalyseButton{nullptr};
 
+    // time to the next step, set while the history is playing
+    std::optional<float> m_Playback;
     std::unique_ptr<UI::Dialog> m_Dialog;
     std::unique_ptr<UI::Dialog> m_NextDialog;
 
@@ -318,8 +350,6 @@ private:
     std::string m_Message;
     float m_MessageTimer{0.f};
 
-    float m_DrawOfferTimer{0.f};
-    float m_OfferTotal{1.f};
 
     std::string m_StartFen;
     std::time_t m_StartedAt{0};
@@ -376,11 +406,6 @@ private:
     int m_NetMinutes{0};
     std::string m_NetFen;
 
-    enum class Rematch : uint8_t {
-        None, Sent, Received
-    };
-    Rematch m_Rematch{Rematch::None};
-    float m_RematchTimer{0.f};
     std::string m_JoinCode;
 
     // parts of the waiting dialog, null while it is closed
@@ -399,6 +424,9 @@ public:
 
     [[nodiscard]]
     bool LoadResources(const std::filesystem::path& root);
+
+    // what nothing needs until the player acts, loaded once the first frame is up
+    void LoadDeferred(const std::filesystem::path& root);
 
     void Update(float deltaTime, sf::Vector2i mousePosition);
     void Render(sf::RenderTarget& target, sf::Vector2i mousePosition) const;

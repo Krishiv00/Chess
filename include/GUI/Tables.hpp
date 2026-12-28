@@ -56,7 +56,7 @@ namespace Tables {
     }
 
     namespace Window {
-        constexpr inline const float MinAspect = 1.39f; // width / height
+        constexpr inline const float MinAspect = 1.44f; // width / height
         constexpr inline const unsigned int MinHeight = 480;
         // lets a resize settle before saving
         constexpr inline const float StateDelay = 0.15f;
@@ -67,6 +67,8 @@ namespace Tables {
     namespace Match {
         // draw, rematch and takeback offers lapse after this long
         constexpr inline const float OfferDuration = 10.f;
+        // seconds between moves while the history plays
+        constexpr inline const float PlaybackStep = 0.75f;
         // engine takes a draw only if this far below equal (0 to 1)
         constexpr inline const float DrawMargin = 0.05f;
     }

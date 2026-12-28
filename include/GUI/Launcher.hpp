@@ -13,6 +13,7 @@ private:
     void commitWindowState();
     void onEvent(const sf::Event& event);
     void applyCursor(bool force);
+    void settleWindowSize();
 
     mutable sf::RenderWindow m_Window;
 
@@ -25,6 +26,7 @@ private:
 
     sf::Vector2u m_RestoredSize;
     float m_StateTimer{0.f};
+    bool m_AwaitingResize{false};
 
 public:
     struct Config {

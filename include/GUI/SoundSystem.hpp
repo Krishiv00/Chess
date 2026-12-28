@@ -1,6 +1,8 @@
 #pragma once
 
 #include <filesystem>
+#include <iostream>
+#include <utility>
 #include <optional>
 
 #include "SFML/Audio.hpp"
@@ -17,7 +19,18 @@ enum class Sfx {
     Illegal,
     GameStart,
     TimeLow,
-    Count
+    Count,
+
+    // reuses
+
+    Invalid = Illegal,
+    Castle = SpecialMove,
+    Undo = MoveSelf,
+    PromotionMenu = Notify,
+    Copy = Notify,
+    TakebackRequest = Notify,
+    DrawOffer = Notify,
+    RematchOffer = Notify
 };
 
 class SfxPlayer final {
@@ -29,19 +42,25 @@ private:
     float m_Volume{100.f};
 
 public:
-    [[nodiscard]]
-    inline bool LoadFromFile(Sfx sfx, const std::filesystem::path& filepath) {
-        const std::size_t index = static_cast<std::size_t>(sfx);
+    // a sound that fails to load stays silent, the rest still play
+    inline void Load(const std::filesystem::path& directory) {
+        constexpr std::pair<Sfx, const char*> Files[] = {
+            {Sfx::Capture, "Capture.wav"}, {Sfx::Check, "Check.wav"}, {Sfx::GameEnd, "Game End.wav"},
+            {Sfx::MoveSelf, "Move Self.wav"}, {Sfx::MoveOpponent, "Move Opp.wav"}, {Sfx::Promotion, "Promotion.wav"},
+            {Sfx::Notify, "Notify.wav"}, {Sfx::Illegal, "Illegal.wav"}, {Sfx::SpecialMove, "Special Move.wav"}, {Sfx::GameStart, "Game Start.wav"},
+            {Sfx::TimeLow, "Time Low.wav"}
+        };
 
-        sf::SoundBuffer& buffer = m_Buffers[index];
+        for (const auto& [sfx, file] : Files) {
+            const std::size_t index = static_cast<std::size_t>(sfx);
 
-        if (!buffer.loadFromFile(filepath)) [[unlikely]] {
-            return false;
+            if (!m_Buffers[index].loadFromFile(directory / file)) [[unlikely]] {
+                std::cerr << "Failed to load sound " << file << std::endl;
+                continue;
+            }
+
+            m_Sounds[index].emplace(m_Buffers[index]);
         }
-
-        m_Sounds[index].emplace(buffer);
-
-        return true;
     }
 
     inline void SetEnabled(bool enabled) noexcept {

@@ -80,6 +80,7 @@ private:
     void drop(int idx, bool animate, bool reportIllegal);
     void commitPromotion(Chess::MoveFlag flag);
     void toggleArrow(uint8_t start, uint8_t end);
+    void toggleMarker(int idx);
     void rebuildBoard();
 
     void spawnCaptureGhost(Chess::Move move);
@@ -259,8 +260,8 @@ public:
     }
 
     void ClearAnnotations();
-    void AddArrow(uint8_t start, uint8_t end);
-    void AddMarker(int idx);
+    // marks a square, asking twice leaves it marked
+    void MarkSquare(int idx);
 
     void AnimateMove(Chess::Move move, bool animate);
 

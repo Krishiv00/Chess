@@ -16,7 +16,10 @@
 namespace UI {
     enum class Icon : uint8_t {
         Flip, Hint, Bolt, Skip, Inspect, Plus, Menu, Close, Minus, Cpu, Users, Host, Join, Share, First, Prev, Next, Last, Undo, Import, Resume,
-        Count
+        Play = Resume,
+        Pause,
+        Count,
+        NewGame = Plus
     };
 
     struct Palette {
