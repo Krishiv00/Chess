@@ -1,0 +1,105 @@
+plugins {
+    id 'com.android.application'
+}
+
+def config = new Properties()
+rootProject.file('app.properties').withReader('UTF-8') { config.load(it) }
+
+def repo = rootProject.projectDir.parentFile
+def appVersion = ((findProperty('versionName') ?: config.versionName) as String).replaceFirst('^v', '')
+
+def numbers = appVersion.tokenize('.-').findAll { it.isInteger() }.collect { it as int }
+while (numbers.size() < 3) numbers << 0
+def code = Math.max(1, numbers[0] * 10000 + numbers[1] * 100 + numbers[2])
+
+def keystore = System.getenv('ANDROID_KEYSTORE_FILE')
+def keystorePassword = System.getenv('ANDROID_KEYSTORE_PASSWORD')
+
+def launcherRes = layout.buildDirectory.dir('generated/launcher').get().asFile
+def icon = new File(repo, config.icon)
+if (!icon.exists()) throw new GradleException("No icon at ${icon}, see icon= in app.properties")
+
+copy {
+    from icon
+    into new File(launcherRes, 'drawable-nodpi')
+    rename { 'launcher_art.png' }
+}
+
+android {
+    namespace 'io.github.krishiv00.chesspp'
+    compileSdk config.compileSdk as int
+    ndkVersion config.ndkVersion
+
+    defaultConfig {
+        applicationId config.applicationId
+        minSdk config.minSdk as int
+        targetSdk config.targetSdk as int
+        versionCode code
+        versionName appVersion
+
+        manifestPlaceholders = [
+            orientation    : config.orientation,
+            isGame         : config.isGame,
+            appCategory    : config.isGame.toBoolean() ? 'game' : 'productivity',
+            allowBackup    : config.allowBackup,
+            installLocation: config.installLocation
+        ]
+
+        resValue 'string', 'app_name', config.appName
+        resValue 'string', 'app_description', config.description
+        resValue 'color', 'icon_background', config.iconBackground
+        resValue 'color', 'window_background', config.windowBackground
+        resValue 'color', 'text_box_background', config.textBoxColor
+        resValue 'color', 'text_box_text', config.textColor
+        resValue 'color', 'accent', config.accentColor
+        resValue 'bool', 'dark_bar_icons', config.darkBarIcons
+        resValue 'fraction', 'icon_inset', config.iconInset
+
+        ndk {
+            abiFilters(*config.abis.split(',')*.trim())
+        }
+
+        externalNativeBuild {
+            cmake {
+                arguments '-DCMAKE_BUILD_TYPE=Release', '-DANDROID_STL=c++_static', "-DSFML_VERSION=${System.getenv('SFML_VERSION') ?: config.sfmlVersion}"
+                targets 'chesspp'
+            }
+        }
+    }
+
+    signingConfigs {
+        release {
+            if (keystore) {
+                storeFile file(keystore)
+                storePassword keystorePassword
+                keyAlias config.keyAlias
+                keyPassword keystorePassword
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            if (keystore) signingConfig signingConfigs.release
+        }
+    }
+
+    lint {
+        checkReleaseBuilds false
+    }
+
+    externalNativeBuild {
+        cmake {
+            path '../CMakeLists.txt'
+            version config.cmakeVersion
+        }
+    }
+
+    sourceSets {
+        main {
+            assets.srcDirs = [new File(repo, 'Resources')]
+            res.srcDirs += launcherRes
+        }
+    }
+}

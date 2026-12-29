@@ -28,6 +28,7 @@ $NotesTemplate = @'
 
 - **Windows:** unzip and run `Chess++GUI.exe`. If SmartScreen warns, click **More info**, then **Run anyway**.
 - **macOS 13.3+:** unzip and open `Chess++GUI.app`. It isn't notarized, so the first time go to **System Settings > Privacy & Security** and click **Open Anyway**. For the engine, run `xattr -dr com.apple.quarantine Chess++UCI` in Terminal.
+- **Android 8 or newer (ARM64):** download the APK on your phone and open it. The first time, Android asks you to allow installs from your browser.
 - **Linux (Ubuntu 24.04 or newer):** make the AppImage executable (**Properties > Permissions**, or `chmod +x` on the file), then double-click it.
 - The UCI engine is for chess programs such as Arena or Cute Chess: add it there as a new engine.
 - Found a bug? Please open an [issue](../../issues).
@@ -41,12 +42,15 @@ function Get-Downloads([string]$version) {
         @("Linux x86-64",        "linux-x86_64",   "AppImage", "tar.gz"),
         @("Linux ARM64",         "linux-arm64",    "AppImage", "tar.gz"),
         @("macOS Apple Silicon", "macos-arm64",    "zip",      "zip"),
-        @("macOS Intel",         "macos-x86_64",   "zip",      "zip")
+        @("macOS Intel",         "macos-x86_64",   "zip",      "zip"),
+        @("Android ARM64",       "android-arm64",  "apk",      "")
     )
     $rows = @("## Downloads", "", "| System | GUI | UCI engine |", "| --- | --- | --- |")
     foreach ($s in $systems) {
-        $cells = foreach ($f in @("chess-gui-$version-$($s[1]).$($s[2])", "chess-uci-$version-$($s[1]).$($s[3])")) {
-            "[$f]($repo/releases/download/$version/$f)"
+        $files = @("chess-gui-$version-$($s[1]).$($s[2])")
+        $files += if ($s[3]) { "chess-uci-$version-$($s[1]).$($s[3])" } else { "" }
+        $cells = foreach ($f in $files) {
+            if ($f) { "[$f]($repo/releases/download/$version/$f)" } else { "-" }
         }
         $rows += "| $($s[0]) | $($cells[0]) | $($cells[1]) |"
     }
@@ -171,7 +175,7 @@ $notesText = Edit-Notes ($NotesTemplate.Replace("vX.X.X", $Version).Replace("{DO
 if (-not $notesText) { Write-Host "Notes are empty; GitHub will auto-generate them from commits." -ForegroundColor Yellow }
 
 Write-Host "`nReady to publish $Version from $($sha.Substring(0,7))" -ForegroundColor Yellow
-Write-Host "  - GitHub builds Windows, Linux and macOS"
+Write-Host "  - GitHub builds Windows, Linux, macOS and Android"
 Write-Host "  - the release stays a draft until all of them succeed"
 Write-Host ""
 if ((Read-Host "Publish? (y/N)") -notmatch '^[yY]') {

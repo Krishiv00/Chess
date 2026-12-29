@@ -11,7 +11,7 @@ The project demonstrates systems programming, algorithm design, and performance-
 
 # Download
 
-Get the latest version from the [releases page](https://github.com/Krishiv00/Chess/releases/latest).
+Get the latest version for Windows, Linux, macOS or Android from the [releases page](https://github.com/Krishiv00/Chess/releases/latest).
 
 ---
 
@@ -119,12 +119,19 @@ All special moves are correctly flagged for search and evaluation purposes.
 
 The GUI is built using **SFML 3** and plays against the engine, between two people on one screen, or between two people online. It is built separately from the UCI implementation (`make gui`) and only uses `src/Chess` and `src/GUI`.
 
+`src/GUI` is split in three, so neither frontend carries the other's code:
+
+* `Shared` - game flow, clocks, saving, review, online play, the board and the widgets
+* `Desktop` - the window, side panel, dialogs, mouse and keyboard
+* `Android` - the phone screens, bottom sheets, touch and the bridge to the system
+
 ## Playing
 
 * **game modes:** play against the engine (as White or Black), local play on one screen, or online play with a friend (see [Online play](#online-play)).
 * **custom starting positions:** type or paste a FEN when starting a game
 * **time controls:** unlimited, 1, 3, 5 or 10 minutes (no increment)
-* **continue later:** an unfinished game is saved and can be picked up from the home screen
+* **continue later:** an unfinished game is saved and can be picked up from the home screen, turned to face you. Resting the pointer on **Continue** previews it
+* **back home** at any time with `Esc` (on Android, tap the name at the top). Engine and local games pause, online games carry on
 * **PGN import and review:** paste a game, or press **Analyse** after one, to step through it with an evaluation graph
 * drag-and-drop and click-based piece movement
 * legal move highlighting with capture indicators
@@ -142,6 +149,10 @@ The GUI is built using **SFML 3** and plays against the engine, between two peop
 * board flipping
 * FEN copy and paste
 * sound effects for moves, captures, checks, promotions, castling, illegal moves, low time, notifications, game start and game end
+
+## Android
+
+The same game in one column: the board stays in the middle, game actions are under **Options**, settings behind the menu button, and text is typed into the phone's own text box. Right-click arrows and markers, autoplay, and the first and last move buttons are desktop only.
 
 ## Menu
 
@@ -255,6 +266,7 @@ Rating is measured with a gauntlet at 60+0.6 against reference engines, includin
 
 * **C++23** (GCC 13 or later is known to work)
 * **SFML 3.0 or later** (for GUI only)
+* for Android: the SDK, NDK, CMake and Gradle 8.13. GitHub builds the APK, so none of this is needed for desktop work
 
 ---
 
@@ -272,12 +284,17 @@ The repo ships a `Makefile` that builds everything with one command, on Windows 
 * `make release` - builds both executables as optimized release builds in `dist/`, with assets copied alongside (statically linked on Windows)
 * `make gui` / `make uci` - build a single executable (dev)
 * `make release-gui` / `make release-uci` - build a single executable (release)
+* `make preview` - runs the Android screens in a desktop window, with the mouse as a finger
 * `make test` - builds and runs the test suite
 * `make clean` - removes `build/` and `dist/`
 
 On Windows, set `SFML_INCLUDE` and `SFML_LIB` near the top of the Makefile to point at your local SFML install. On Linux, a system-wide SFML is found automatically.
 
 On Windows the GUI icon needs `Resources/icon.ico`, or `ffmpeg` in PATH to make it from `Resources/icon.png`.
+
+## Android
+
+`android/` holds the Gradle and CMake build, which compiles `src/Chess`, `src/GUI/Shared` and `src/GUI/Android`. Name, version, icon, colors and SDK versions are all set in `android/app.properties`.
 
 ---
 

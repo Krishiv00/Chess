@@ -67,24 +67,12 @@ jobs:
         with:
           ref: ${{ env.TAG }}
 
-      - name: Install MinGW
-        id: msys2
-        uses: msys2/setup-msys2@v2
-        with:
-          msystem: UCRT64
-          update: true
-          install: >-
-            mingw-w64-ucrt-x86_64-gcc
-            mingw-w64-ucrt-x86_64-make
-            mingw-w64-ucrt-x86_64-cmake
-            mingw-w64-ucrt-x86_64-ninja
-            mingw-w64-ucrt-x86_64-ffmpeg
-
-      - name: Add MinGW to PATH
-        run: Add-Content $env:GITHUB_PATH "${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin"
+      - name: Install ffmpeg for the icon
+        run: if (-not (Test-Path Resources/icon.ico)) { choco install ffmpeg -y --no-progress }
 
       - name: Build SFML
         run: |
+          gcc --version
           git clone --depth 1 --branch $env:SFML_VERSION https://github.com/SFML/SFML.git "$env:RUNNER_TEMP\sfml-src"
           cmake -G Ninja -S "$env:RUNNER_TEMP\sfml-src" -B "$env:RUNNER_TEMP\sfml-build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ -DBUILD_SHARED_LIBS=OFF -DCMAKE_INSTALL_PREFIX="$env:RUNNER_TEMP\sfml" -DCMAKE_INSTALL_LIBDIR=lib
           cmake --build "$env:RUNNER_TEMP\sfml-build"
@@ -108,8 +96,55 @@ jobs:
           Copy-Item dist\UCI\Chess++UCI.exe "out\chess-uci-$env:TAG-windows-x86_64.exe"
           gh release upload $env:TAG (Get-ChildItem out).FullName --clobber
 
+  android:
+    runs-on: ubuntu-24.04
+
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.TAG }}
+
+      - name: Read the signing key
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE" ] || [ -z "$PASSWORD" ]; then
+            echo "::error::Set the ANDROID_KEYSTORE and ANDROID_KEYSTORE_PASSWORD secrets"
+            exit 1
+          fi
+          echo "$KEYSTORE" | base64 --decode > "$RUNNER_TEMP/release.jks"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.13"
+
+      - name: Install the SDK parts named in app.properties
+        run: |
+          value() { grep "^$1=" android/app.properties | cut -d= -f2 | tr -d '\r'; }
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-$(value compileSdk)" "ndk;$(value ndkVersion)" "cmake;$(value cmakeVersion)"
+
+      - name: Build release
+        env:
+          ANDROID_KEYSTORE_FILE: ${{ runner.temp }}/release.jks
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: gradle -p android assembleRelease -PversionName="$TAG"
+
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p out
+          cp android/app/build/outputs/apk/release/app-release.apk "out/chess-gui-$TAG-android-arm64.apk"
+          gh release upload "$TAG" out/* --clobber
+
   publish:
-    needs: [unix, windows]
+    needs: [unix, windows, android]
     runs-on: ubuntu-24.04
     steps:
       - env:

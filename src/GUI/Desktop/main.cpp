@@ -1,0 +1,22 @@
+#include "GUI/Desktop/Launcher.hpp"
+
+int main() {
+    Launcher launcher({
+        .WindowSize = 800u,
+        .Fps = 60u,
+        .WindowTitle = "Chess++",
+        .WindowStyle = sf::Style::Default
+    });
+
+    if (!launcher.LoadResources()) [[unlikely]] {
+        return 1;
+    }
+
+    while (launcher.IsRunning()) {
+        launcher.HandleEvents();
+        launcher.Update();
+        launcher.Render();
+    }
+
+    return 0;
+}

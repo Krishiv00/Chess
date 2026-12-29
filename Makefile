@@ -15,6 +15,7 @@ else
 endif
 
 GUI_EXE := Chess++GUI$(EXE)
+PREVIEW_EXE := Chess++Preview$(EXE)
 GUI_REL_EXE := $(GUI_EXE)
 UCI_EXE := Chess++UCI$(EXE)
 UCI_REL_EXE := $(UCI_EXE)
@@ -42,13 +43,15 @@ MAKEFLAGS += -j$(JOBS)
 rwildcard = $(foreach d,$(wildcard $(1:=/*)),$(call rwildcard,$d,$2) $(filter $(subst *,%,$2),$d))
 
 ENGINE_SRC := $(call rwildcard,$(SRC_DIR)/Chess,*.cpp)
-GUI_SRC := $(call rwildcard,$(SRC_DIR)/GUI,*.cpp)
+GUI_SRC := $(call rwildcard,$(SRC_DIR)/GUI/Shared,*.cpp) $(call rwildcard,$(SRC_DIR)/GUI/Desktop,*.cpp)
+PREVIEW_SRC := $(call rwildcard,$(SRC_DIR)/GUI/Shared,*.cpp) $(SRC_DIR)/GUI/Desktop/Platform.cpp $(SRC_DIR)/GUI/Android/main.cpp $(SRC_DIR)/GUI/Android/MobileApp.cpp $(SRC_DIR)/GUI/Preview/System.cpp
 UCI_SRC := $(call rwildcard,$(SRC_DIR)/UCI,*.cpp)
 
 ENGINE_DEV_OBJ := $(patsubst $(SRC_DIR)/%.cpp,$(BUILD_DIR)/dev/%.o,$(ENGINE_SRC))
 ENGINE_REL_OBJ := $(patsubst $(SRC_DIR)/%.cpp,$(BUILD_DIR)/release/%.o,$(ENGINE_SRC))
 
 GUI_DEV_OBJ := $(patsubst $(SRC_DIR)/%.cpp,$(BUILD_DIR)/dev/%.o,$(GUI_SRC)) $(ENGINE_DEV_OBJ)
+PREVIEW_OBJ := $(patsubst $(SRC_DIR)/%.cpp,$(BUILD_DIR)/dev/%.o,$(PREVIEW_SRC)) $(ENGINE_DEV_OBJ)
 GUI_REL_OBJ := $(patsubst $(SRC_DIR)/%.cpp,$(BUILD_DIR)/release/%.o,$(GUI_SRC)) $(ENGINE_REL_OBJ)
 UCI_DEV_OBJ := $(patsubst $(SRC_DIR)/%.cpp,$(BUILD_DIR)/dev/%.o,$(UCI_SRC)) $(ENGINE_DEV_OBJ)
 UCI_REL_OBJ := $(patsubst $(SRC_DIR)/%.cpp,$(BUILD_DIR)/release/%.o,$(UCI_SRC)) $(ENGINE_REL_OBJ)
@@ -133,7 +136,7 @@ else
     MKDIR = @mkdir -p "$(1)"
 endif
 
-.PHONY: all dev release gui uci release-gui release-uci test clean FORCE copy-assets
+.PHONY: all dev release gui preview uci release-gui release-uci test clean FORCE copy-assets
 
 all: dev
 dev: gui uci
@@ -142,6 +145,8 @@ release: release-gui release-uci
 gui: $(GUI_EXE)
 release-gui: $(GUI_DIST)/$(GUI_REL_EXE)
 
+preview: $(PREVIEW_EXE) @$(if $(filter .exe,$(EXE)),.\$(PREVIEW_EXE),./$(PREVIEW_EXE))
+
 $(GUI_EXE): $(GUI_DEV_OBJ) $(RES_OBJ)
 	@echo Linking $@
 	@$(CXX) $(GUI_DEV_OBJ) $(RES_OBJ) -o $@ $(GUI_DEV_LIBS) $(THREADS)
@@ -149,6 +154,10 @@ $(GUI_EXE): $(GUI_DEV_OBJ) $(RES_OBJ)
 $(GUI_DIST)/$(GUI_REL_EXE): $(GUI_REL_OBJ) $(RES_OBJ) copy-assets
 	@echo Linking $@
 	@$(CXX) $(STATIC) $(GUI_SUBSYSTEM) $(GC_SECTIONS) $(if $(SFML_LIB),-L$(SFML_LIB)) $(GUI_REL_OBJ) $(RES_OBJ) -o $@ $(GUI_REL_LIBS) $(THREADS)
+
+$(PREVIEW_EXE): $(PREVIEW_OBJ)
+	@echo Linking $@
+	@$(CXX) $(PREVIEW_OBJ) -o $@ $(GUI_DEV_LIBS) $(THREADS)
 
 uci: $(UCI_EXE)
 release-uci: $(UCI_DIST)/$(UCI_REL_EXE)
@@ -245,4 +254,4 @@ clean:
 	@rm -rf "$(BUILD_DIR)" "$(OUT_DIR)"
 endif
 
--include $(GUI_DEV_OBJ:.o=.d) $(UCI_DEV_OBJ:.o=.d) $(GUI_REL_OBJ:.o=.d) $(UCI_REL_OBJ:.o=.d) $(BUILD_DIR)/test/tests.d
+-include $(GUI_DEV_OBJ:.o=.d) $(PREVIEW_OBJ:.o=.d) $(UCI_DEV_OBJ:.o=.d) $(GUI_REL_OBJ:.o=.d) $(UCI_REL_OBJ:.o=.d) $(BUILD_DIR)/test/tests.d
