@@ -28,6 +28,9 @@ namespace Chess {
         int Score;
 
         Move BestMove;
+
+        // which line this is, 1 = best. only analysis asks for more
+        unsigned int Line{1u};
     };
 
     // white pov
@@ -83,6 +86,8 @@ namespace Chess {
         Engine& operator=(const Engine&) = delete;
 
         void SetThreads(unsigned int threads);
+        // lines every search reports, the move played is always from line 1
+        void SetMultiPV(unsigned int lines);
         void SetHashSize(unsigned int sizeMb);
 
         void SetCatchAll(bool value);
@@ -118,6 +123,8 @@ namespace Chess {
 
         [[nodiscard]]
         unsigned int GetThreads() const noexcept;
+        [[nodiscard]]
+        unsigned int GetMultiPV() const noexcept;
 
         [[nodiscard]]
         unsigned int GetHashSize() const noexcept;
@@ -155,7 +162,7 @@ namespace Chess {
         SearchResult FindBestMoveByDepth(const Game& game, int depth, bool useOpeningBook = true, std::stop_token stop = {});
 
         // to a depth for reading the score, not for choosing a move
-        void AnalyseByDepth(const Game& game, int depth, std::stop_token stop = {});
+        void AnalyseByDepth(const Game& game, int depth, std::stop_token stop = {}, unsigned int lines = 1u);
 
         [[nodiscard]]
         Evaluation Evaluate(const Game& game, int thinkTimeMs, std::stop_token stop = {});

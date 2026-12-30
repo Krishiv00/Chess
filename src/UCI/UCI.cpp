@@ -74,6 +74,7 @@ void UciHandler::commandUci() const {
         << "option name Move Overhead type spin default " << m_Engine.GetMoveOverhead() << " min 0 max 500" << std::endl
         << "option name Ponder Factor type spin default " << m_Engine.GetPonderFactor() << " min 0 max " << Chess::MaxPonderFactor << std::endl
         << "option name Threads type spin default " << m_Engine.GetThreads() << " min 1 max 128" << std::endl
+        << "option name MultiPV type spin default " << m_Engine.GetMultiPV() << " min 1 max " << Chess::MaxLegalMoves << std::endl
         << "option name Hash type spin default " << m_Engine.GetHashSize() << " min 1 max 1024" << std::endl
         << "option name Clear Hash type button" << std::endl
         << "option name Minimum Thinking Time type spin default " << m_Engine.GetMinimumThinkingTime() << " min 0 max 5000" << std::endl
@@ -306,6 +307,10 @@ void UciHandler::commandSetOption(const std::string& command) {
         m_Engine.SetThreads(Utils::ParseInt(value, 1));
     }
 
+    else if (name == "MultiPV") {
+        m_Engine.SetMultiPV(static_cast<unsigned int>(std::clamp(Utils::ParseInt(value, 1), 1, Chess::MaxLegalMoves)));
+    }
+
     else if (name == "Ponder") {
         Options::Ponder = value == "true";
     }
@@ -357,7 +362,9 @@ UciHandler::UciHandler() {
     m_Engine.SetInfoCallback([this](const Chess::SearchInfo& info) {
         std::ostringstream line;
 
-        line << "info depth " << info.Depth << " seldepth " << info.SelDepth << " score ";
+        line << "info depth " << info.Depth << " seldepth " << info.SelDepth;
+        if (m_Engine.GetMultiPV() > 1u) line << " multipv " << info.Line;
+        line << " score ";
 
         if (info.Mate) line << "mate " << *info.Mate;
         else line << "cp " << info.Score;

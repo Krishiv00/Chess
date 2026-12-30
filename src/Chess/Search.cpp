@@ -790,6 +790,21 @@ public:
         return searchRoot(root, moves, numMoves, depth, bestMove, bestScore, true);
     }
 
+    // a line below the best one. leaves what time management and pondering read untouched
+    bool SearchLine(const Board& root, Move* moves, unsigned int numMoves, int depth, Move& bestMove, int& bestScore) {
+        const Move reply = m_Reply;
+        const float effort = m_RootEffort;
+        const int changes = m_BestMoveChanges;
+
+        const bool done = searchRoot(root, moves, numMoves, depth, bestMove, bestScore, false);
+
+        m_Reply = reply;
+        m_RootEffort = effort;
+        m_BestMoveChanges = changes;
+
+        return done;
+    }
+
     void RunHelper(const Board& root, int helperId);
 
     [[nodiscard]]
@@ -1977,6 +1992,7 @@ static constexpr inline const int ReplyTimeMs = 50;
 struct Engine::Impl {
     // settings, any thread can change them, a search reads them at start
     std::atomic<unsigned int> Threads{1u};
+    std::atomic<unsigned int> MultiPV{1u};
     std::atomic<unsigned int> HashSizeMb;
     std::atomic<bool> CatchAll{false};
     std::atomic<PieceColor> EngineColor{PieceColor::White};
@@ -2098,7 +2114,7 @@ struct Engine::Impl {
     [[nodiscard]]
     SearchResult search(
         const Game& game, bool timed, TimeBudget budget, bool useOpeningBook, std::stop_token stop,
-        PonderControl* ponder = nullptr, bool analysis = false, uint64_t nodeLimit = 0
+        PonderControl* ponder = nullptr, bool analysis = false, uint64_t nodeLimit = 0, unsigned int lines = 1u
     );
 };
 
@@ -2211,7 +2227,7 @@ Move Engine::Impl::predictReply(const Game& game, Move best) {
 
 SearchResult Engine::Impl::search(
     const Game& game, bool timed, TimeBudget budget, bool useOpeningBook, std::stop_token stop,
-    PonderControl* ponder, bool analysis, uint64_t nodeLimit
+    PonderControl* ponder, bool analysis, uint64_t nodeLimit, unsigned int lines
 ) {
     // budget.Soft is the depth limit when not timed
     const int limit = budget.Soft;
@@ -2287,7 +2303,7 @@ SearchResult Engine::Impl::search(
 
     HelperPool* helperPool = nullptr;
 
-    const auto report = [&](int depth, int score, Move move) {
+    const auto report = [&](int depth, int score, Move move, unsigned int line = 1u) {
         if (!onInfo) return;
 
         const int64_t elapsedMs = std::max<int64_t>(
@@ -2301,7 +2317,8 @@ SearchResult Engine::Impl::search(
             .Depth = depth,
             .SelDepth = std::max(main.GetSelDepth(), helperPool ? helperPool->GetSelDepth() : 0),
             .Score = score,
-            .BestMove = move
+            .BestMove = move,
+            .Line = line
         });
         };
 
@@ -2378,6 +2395,11 @@ SearchResult Engine::Impl::search(
         if (takesBack(rootMoves[i])) ++recaptures;
     }
 
+    // lines after the first: each has its own move and score, for its aspiration window
+    lines = std::min(std::max(lines, MultiPV.load()), numMoves);
+    std::vector<std::pair<Move, int>> extra;
+    for (unsigned int k = 1u; k < lines; ++k) extra.emplace_back(rootMoves[k], -Inf);
+
     // iterative deepening
     for (int depth = firstDepth; depth <= maxDepth && !state.IsCancelled(); ++depth) {
         state.CheckDeadline();
@@ -2388,6 +2410,17 @@ SearchResult Engine::Impl::search(
         TT.Store(root.GetHash(), depth, bestScore, TranspositionTable::Flag::Exact, bestMove, NoEval, true);
 
         report(depth, bestScore, bestMove);
+
+        // line k + 1 is the best of the moves not taken by the lines above, which sit in front.
+        // same table and history, so most of the tree is already known
+        for (unsigned int k = 1u; k < lines && !state.IsCancelled(); ++k) {
+            auto& [move, score] = extra[k - 1u];
+            move = rootMoves[k];
+
+            if (!main.SearchLine(root, rootMoves + k, numMoves - k, depth, move, score)) break;
+
+            report(depth, score, move, k + 1u);
+        }
 
         MoveTraits traits;
 
@@ -2463,6 +2496,10 @@ void Engine::SetThreads(unsigned int threads) {
     m_Impl->Threads = std::clamp(threads, 1u, 128u);
 }
 
+void Engine::SetMultiPV(unsigned int lines) {
+    m_Impl->MultiPV = std::clamp(lines, 1u, static_cast<unsigned int>(MaxLegalMoves));
+}
+
 void Engine::SetHashSize(unsigned int sizeMb) {
     m_Impl->HashSizeMb = sizeMb;
 }
@@ -2503,6 +2540,10 @@ void Engine::Prepare() {
 
 unsigned int Engine::GetThreads() const noexcept {
     return m_Impl->Threads;
+}
+
+unsigned int Engine::GetMultiPV() const noexcept {
+    return m_Impl->MultiPV;
 }
 
 unsigned int Engine::GetHashSize() const noexcept {
@@ -2637,8 +2678,8 @@ Evaluation Engine::ToEvaluation(const SearchInfo& info, PieceColor sideToMove) n
     return Evaluation{.Score = score, .Mate = mate, .Confidence = CentripawnToUniform(score)};
 }
 
-void Engine::AnalyseByDepth(const Game& game, int depth, std::stop_token stop) {
-    (void)m_Impl->search(game, false, {depth, depth}, false, stop, nullptr, true);
+void Engine::AnalyseByDepth(const Game& game, int depth, std::stop_token stop, unsigned int lines) {
+    (void)m_Impl->search(game, false, {depth, depth}, false, stop, nullptr, true, 0, lines);
 }
 
 Evaluation Engine::Evaluate(const Game& game, int thinkTimeMs, std::stop_token stop) {
