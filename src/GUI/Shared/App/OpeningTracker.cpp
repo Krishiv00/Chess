@@ -55,6 +55,11 @@ static bool CanReachAny(const Board& board) noexcept {
     });
 }
 
+bool OpeningTracker::Listed(uint64_t hash) noexcept {
+    const Line* line = std::lower_bound(Lines, Lines + NumLines, hash, [](const Line& l, uint64_t key) { return l.Hash < key; });
+    return line != Lines + NumLines && line->Hash == hash;
+}
+
 void OpeningTracker::Update(const Board& board) noexcept {
     if (!m_Open) return;
 

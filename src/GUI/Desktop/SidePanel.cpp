@@ -47,6 +47,7 @@ void Application::buildPanel() {
     m_TopCard->ShowIf(playing);
 
     m_MoveList = &m_Panel->AddFlex<Panel::MoveList>(m_Game, m_Settings.ShowOpening, [this](std::size_t ply) { browseTo(ply); });
+    m_MoveList->SetMarks(&m_ReviewClasses, &m_BadgeTexture);
     m_MoveList->ShowIf([this]() { return !m_Home && m_Settings.ShowMoveList; });
 
     m_Panel->AddFlex<Spacer>().ShowIf([this]() { return !m_Home && !m_Settings.ShowMoveList; });

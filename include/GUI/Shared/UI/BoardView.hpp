@@ -8,6 +8,7 @@
 
 #include "SFML/Graphics.hpp"
 
+#include "GUI/Shared/App/ReviewRunner.hpp"
 #include "GUI/Shared/App/Game.hpp"
 #include "GUI/Shared/UI/Themes.hpp"
 #include "GUI/Shared/UI/Animation.hpp"
@@ -93,6 +94,10 @@ private:
     [[nodiscard]]
     PieceTransform pieceTransform(int idx) const;
 
+    std::optional<MoveClass> m_Mark;
+    const sf::Texture* m_Badges{nullptr};
+    void renderBadge(const UI::Painter& painter) const;
+
     void renderBoard(const UI::Painter& painter) const;
     void fillBoard(sf::RenderTarget& target, sf::Color color) const;
     void renderHighlights(const UI::Painter& painter, sf::Vector2i mouse) const;
@@ -109,7 +114,7 @@ private:
 
     void rebuildCoordinates(const sf::Font& font) const;
     void renderPieces(const UI::Painter& painter, bool mouseHeld, sf::Vector2i mouse) const;
-    void renderArrow(sf::RenderTarget& target, Arrow arrow) const;
+    void renderArrow(sf::RenderTarget& target, Arrow arrow, sf::Color color) const;
     void renderPromotionMenu(const UI::Painter& painter) const;
     void renderGameOver(const UI::Painter& painter) const;
     void renderVersus(const UI::Painter& painter) const;
@@ -189,6 +194,7 @@ private:
     uint64_t m_Markers{0ull};
     std::vector<Arrow> m_Arrows;
     Arrow m_DrawingArrow;
+    Arrow m_Missed; // the review's better move, apart from the arrows drawn by hand
 
     std::vector<PieceMoveAnim> m_Animations;
 
@@ -210,6 +216,18 @@ private:
     sf::Vector2i m_LastMouse;
 
 public:
+    inline void SetBadges(const sf::Texture* sheet) noexcept {
+        m_Badges = sheet;
+    }
+
+    inline void SetMark(std::optional<MoveClass> mark) noexcept {
+        m_Mark = mark;
+    }
+
+    inline void SetMissed(Arrow arrow) noexcept {
+        m_Missed = arrow;
+    }
+
     BoardView(const Game& game, const sf::Texture& pieces) : m_Game(&game), m_Pieces(pieces) {}
 
     // follow with NewGame and AnimateJump to glide between the two

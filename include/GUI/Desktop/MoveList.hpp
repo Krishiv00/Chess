@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "GUI/Shared/App/ReviewRunner.hpp"
 #include "GUI/Shared/App/Game.hpp"
 #include "GUI/Shared/Tables.hpp"
 #include "GUI/Shared/UI/UI.hpp"
@@ -80,6 +81,9 @@ namespace Panel {
                 return static_cast<float>(rowCount()) * m_Ctx.Px(RowHeight);
             }
 
+            const std::vector<MoveClass>* Marks{nullptr};
+            const sf::Texture* Badges{nullptr};
+
             void Render(const UI::Painter& painter) const override {
                 const UI::Palette& pal = m_Ctx.Pal;
                 const auto& history = m_Game.History();
@@ -133,6 +137,12 @@ namespace Panel {
                             sf::FloatRect({cell.position.x + m_Ctx.Px(8.f), cell.position.y}, {cell.size.x - m_Ctx.Px(8.f), cell.size.y}),
                             size, pal.Text, UI::Align::Left, latest
                         );
+
+                        if (Marks && static_cast<std::size_t>(ply) < Marks->size()) {
+                            const float dot = m_Ctx.Px(20.f);
+                            if (Badges) painter.Tile(*Badges, static_cast<int>((*Marks)[static_cast<std::size_t>(ply)]),
+                                sf::FloatRect({cell.position.x + cell.size.x - dot - m_Ctx.Px(4.f), cell.position.y + (cell.size.y - dot) * 0.5f}, {dot, dot}));
+                        }
                     }
                 }
             }
@@ -172,6 +182,9 @@ namespace Panel {
         }
 
     public:
+        void SetMarks(const std::vector<MoveClass>* marks, const sf::Texture* badges) noexcept {
+            m_Rows->Marks = marks; m_Rows->Badges = badges;
+        }
         MoveList(const UI::Context& context, const Game& game, const bool& showOpening, std::function<void(std::size_t)> onPick) :
             Widget(context), m_Game(game), m_ShowOpening(showOpening), m_Scroll(context, makeRows(context, game, std::move(onPick))) {}
 

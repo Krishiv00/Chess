@@ -162,6 +162,16 @@ static sf::Vector2f Size(sf::FloatRect r) {
 UI::Painter::Painter(sf::RenderTarget& target, const Context& context) :
     m_Clip(sf::Vector2f(), sf::Vector2f(target.getSize())), Target(target), Ctx(context) {}
 
+void UI::Painter::Tile(const sf::Texture& sheet, int index, sf::FloatRect box) const {
+    const int tile = static_cast<int>(sheet.getSize().y);
+    if (tile == 0) return;
+
+    sf::Sprite sprite(sheet, sf::IntRect({index * tile, 0}, {tile, tile}));
+    sprite.setPosition(box.position);
+    sprite.setScale({box.size.x / static_cast<float>(tile), box.size.y / static_cast<float>(tile)});
+    Target.draw(sprite);
+}
+
 void UI::Painter::Fill(sf::FloatRect rect, sf::Color color) const {
     Utils::RenderQuad(Target, color, Pos(rect), Size(rect));
 }

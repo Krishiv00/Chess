@@ -138,6 +138,7 @@ private:
 
     // the move strip, widths are measured once per move
     std::vector<std::string> m_Moves;
+    bool m_StripBadges{false}; // every move keeps room for one, so nothing shifts
     std::vector<float> m_MoveLeft; // where each move starts, one more for the end
     float m_StripScroll{0.f};
     std::size_t m_StripView{0};

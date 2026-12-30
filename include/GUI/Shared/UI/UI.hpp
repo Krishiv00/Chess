@@ -151,6 +151,8 @@ namespace UI {
         const Context& Ctx;
 
         void Fill(sf::FloatRect rect, sf::Color color) const;
+        // one square tile of a sheet that holds them in a row
+        void Tile(const sf::Texture& sheet, int index, sf::FloatRect box) const;
         void Round(sf::FloatRect rect, sf::Color color, float radius) const;
         void Ring(sf::FloatRect rect, sf::Color color, float radius, float thickness) const;
 

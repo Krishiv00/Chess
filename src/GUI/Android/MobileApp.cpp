@@ -439,6 +439,12 @@ void MobileApp::syncStrip() {
     const auto& history = m_Game.History();
     const unsigned int size = m_Ctx.FontPx(15.f);
 
+    if (m_StripBadges != review()) {
+        m_StripBadges = review();
+        m_Moves.clear();
+        m_MoveLeft.clear();
+    }
+
     // keeps what still matches, so only new moves get measured
     std::size_t same = 0;
     while (same < m_Moves.size() && same < history.size() && m_Moves[same].ends_with(history[same].San)) ++same;
@@ -457,7 +463,7 @@ void MobileApp::syncStrip() {
             std::string text = ply % 2 == 0 ? number + ". " : i == 0 ? number + "... " : "";
             text += history[i].San;
 
-            m_MoveLeft.push_back(m_MoveLeft.back() + m_Ctx.TextWidth(text, size, true) + unit(16.f));
+            m_MoveLeft.push_back(m_MoveLeft.back() + m_Ctx.TextWidth(text, size, true) + unit(m_StripBadges ? 38.f : 16.f));
             m_Moves.push_back(std::move(text));
         }
 
@@ -1015,6 +1021,15 @@ void MobileApp::renderStrip(const UI::Painter& painter) const {
 
         if (shown) painter.Round(cell, pal.RaisedActive, unit(6.f));
 
-        painter.Text(m_Moves[i], cell, size, shown ? pal.Text : pal.TextDim, UI::Align::Center, true);
+        sf::FloatRect label = cell;
+        if (m_StripBadges) label.size.x -= unit(22.f);
+
+        painter.Text(m_Moves[i], label, size, shown ? pal.Text : pal.TextDim, UI::Align::Center, true);
+
+        if (i < m_ReviewClasses.size()) {
+            const float dot = unit(20.f);
+            painter.Tile(m_BadgeTexture, static_cast<int>(m_ReviewClasses[i]),
+                sf::FloatRect({label.position.x + label.size.x - unit(2.f), cell.position.y + (cell.size.y - dot) * 0.5f}, {dot, dot}));
+        }
     }
 }

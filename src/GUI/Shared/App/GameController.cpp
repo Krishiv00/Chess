@@ -47,6 +47,15 @@ bool GameController::loadGame() {
 
     m_UIFont.setSmooth(false);
 
+    // a missing sheet only leaves the badges out
+    if (m_BadgeTexture.loadFromFile(Platform::AssetPath("Textures/Badges.png"))) {
+        m_BadgeTexture.setSmooth(true);
+        (void)m_BadgeTexture.generateMipmap();
+        m_BoardView.SetBadges(&m_BadgeTexture);
+    } else {
+        std::cerr << "Missing " << Platform::AssetPath("Textures/Badges.png") << std::endl;
+    }
+
     if (!m_IconTexture.loadFromFile(Platform::AssetPath("Textures/Icons.png"))) [[unlikely]] {
         std::cerr << "Failed to load icon texture" << std::endl;
         return false;
@@ -241,7 +250,9 @@ bool GameController::startNewGame(GameMode mode, bool playAsBlack, const std::st
     m_Analysis.NewGame();
     m_Review.NewGame();
     m_ReviewLine.clear();
-    m_ReviewScores.clear();
+    m_SideLine.clear();
+    m_Reviewed.clear();
+    m_ReviewClasses.clear();
     m_Readings.clear();
     m_EvalBar.SetEval(0.5f, "0.0");
 
@@ -802,6 +813,16 @@ void GameController::syncEvaluation() {
         return;
     }
 
+    // a review has its own result for every position, the bar sits at zero until it's in
+    if (review()) {
+        m_Analysis.Stop();
+
+        const std::size_t ply = m_Game.ViewPly();
+        const Chess::Evaluation eval = ply < m_Reviewed.size() ? m_Reviewed[ply].Eval : Chess::Evaluation{.Score = 0, .Confidence = 0.5f};
+        m_EvalBar.SetEval(eval.Confidence, FormatEvaluation(eval));
+        return;
+    }
+
     if (!evalBarVisible() && !judging()) {
         m_Analysis.Stop();
         return;
@@ -828,64 +849,66 @@ void GameController::syncEvaluation() {
 }
 
 void GameController::syncReview() {
-    const std::size_t done = m_ReviewScores.size();
+    // 1. the line on the board, as in the move list
+    const bool side = review() && m_Game.Inspecting();
+    const std::size_t positions = side ? m_Game.History().size() + 1u : 0u;
 
-    // never beside the engine's search
-    if (m_Parked || !review() || done >= m_ReviewLine.size() || m_Engine.Thinking()) {
-        m_Review.Stop();
-        return;
+    std::size_t same = 0;
+    while (same < m_SideLine.size() && same < positions && m_SideLine[same].Matches(m_Game.PositionAt(same))) ++same;
+    m_SideLine.erase(m_SideLine.begin() + static_cast<std::ptrdiff_t>(same), m_SideLine.end());
+    for (std::size_t i = same; i < positions; ++i) m_SideLine.push_back(m_Game.PositionAt(i));
+
+    const std::vector<Chess::Game>& shown = side ? m_SideLine : m_ReviewLine;
+
+    // 2. work on it, then on the rest of the game. never beside the engine's search
+    if (m_Parked || !review() || m_Engine.Thinking()) m_Review.Stop();
+    else {
+        const bool done = m_Review.Results(shown).size() == shown.size();
+        m_Review.Sync(done ? m_ReviewLine : shown, m_Settings.EvalDepth, m_Settings.Threads);
     }
 
-    const Chess::Game& game = m_ReviewLine[done];
+    // 3. read once, so badges, graph and bar always agree
+    m_Reviewed = review() ? m_Review.Results(shown) : std::vector<Reviewed>{};
 
-    // a finished board needs no search
-    if (const Chess::Outcome outcome = game.GetOutcome(); outcome != Chess::Outcome::Ongoing) {
-        const bool mate = outcome == Chess::Outcome::Checkmate;
+    m_ReviewClasses.clear();
+    for (const Reviewed& result : m_Reviewed) if (result.Class) m_ReviewClasses.push_back(*result.Class);
 
-        m_ReviewScores.push_back(!mate ? 0.5f : game.GetBoard().GetSideToMove() == Chess::PieceColor::Black ? 1.f : 0.f);
-        return;
-    }
+    const std::size_t ply = m_Game.ViewPly();
+    std::optional<MoveClass> mark;
+    if (ply > 0 && ply <= m_ReviewClasses.size()) mark = m_ReviewClasses[ply - 1];
+    m_BoardView.SetMark(mark);
 
-    // one search to the evaluation depth, only its final answer is used
-    m_Review.Analyse(game, m_Settings.EvalDepth);
-
-    if (m_Review.Busy()) return;
-
-    const std::optional<PositionReading> reading = m_Review.Latest();
-
-    // the bar needn't search this one again
-    if (reading) recordReading(*reading);
-
-    m_ReviewScores.push_back(reading ? reading->Value.Eval.Confidence : 0.5f);
+    // after a weaker move, the one that was missed
+    const bool missed = mark && *mark >= MoveClass::Excellent;
+    const Chess::Move best = missed ? m_Reviewed[ply - 1].Best : Chess::Move();
+    m_BoardView.SetMissed(best ? Arrow{best.StartingSquare, best.TargetSquare} : Arrow{});
 }
 
 void GameController::syncGraph(Panel::EvalGraph& graph) {
     if (!review()) return;
 
+    // the line on the board, as in the move list
+    const std::size_t positions = m_Game.History().size() + 1u;
+
     std::vector<float> values;
-    values.reserve(m_ReviewLine.size());
+    values.reserve(positions);
 
     // scaled to the biggest lead so far, so a close game still shows its swings
     float peak = 0.f;
-    for (const float confidence : m_ReviewScores) peak = std::max(peak, std::abs(confidence - 0.5f));
+    for (const Reviewed& result : m_Reviewed) peak = std::max(peak, std::abs(result.Eval.Confidence - 0.5f));
 
     // a dead level game has nothing to stretch
     const float scale = peak > 0.0001f ? GraphReach / peak : 0.f;
 
     // the eval bar's curve, so wins and mates sit where the bar would put them
-    for (const float confidence : m_ReviewScores) values.push_back(0.5f + scale * (confidence - 0.5f));
+    for (const Reviewed& result : m_Reviewed) values.push_back(0.5f + scale * (result.Eval.Confidence - 0.5f));
     // flat and even until a position is worked out
-    values.resize(m_ReviewLine.size(), 0.5f);
+    values.resize(positions, 0.5f);
 
-    // a side line stays marked where it left the game
-    const std::size_t cursor = m_Game.Inspecting() ? m_Game.MinPly() : m_Game.ViewPly();
-
-    graph.Set(std::move(values), m_ReviewScores.size(), cursor, m_Theme->GetEvaluationBar());
+    graph.Set(std::move(values), m_Reviewed.size(), m_Game.ViewPly(), m_Theme->GetEvaluationBar());
 }
 
 void GameController::pickFromGraph(std::size_t ply) {
-    // the graph shows the game itself, so a side line is left first
-    leaveInspection();
     browseTo(ply);
 }
 
@@ -896,10 +919,9 @@ std::string GameController::buildPgn() const {
     game.FirstSide = m_Game.FirstSide();
     game.FirstMoveNumber = m_Game.FirstMoveNumber();
 
-    // only up to the position on screen
-    for (std::size_t ply = 0; ply < m_Game.ViewPly(); ++ply) game.Moves.push_back(m_Game.History()[ply].San);
+    for (const Game::Entry& entry : m_Game.LiveHistory()) game.Moves.push_back(entry.San);
 
-    const std::string opening(m_Game.ViewOpening());
+    const std::string opening(m_Game.LiveOpening());
 
     if (review()) {
         game.Event = m_Imported.Event;
@@ -908,15 +930,12 @@ std::string GameController::buildPgn() const {
         game.Date = m_Imported.Date;
         game.White = m_Imported.White;
         game.Black = m_Imported.Black;
-        game.Result = m_Game.Inspecting() || m_Game.Viewing() ? "*" : m_Imported.Result;
+        game.Result = m_Imported.Result;
 
         // whatever the source wrote stays, ratings and ECO codes included
         bool named = false;
 
         for (const auto& [key, value] : m_Imported.Tags) {
-            // how it ended only holds for the whole game
-            if (key == "Termination" && game.Result == "*") continue;
-
             named = named || key == "Opening";
             game.Tags.emplace_back(key, value);
         }
@@ -934,9 +953,8 @@ std::string GameController::buildPgn() const {
         (m_PlayerColor == Chess::PieceColor::White ? game.Black : game.White) = theirs;
     }
 
-    // an earlier position on screen has no result yet
-    const bool finished = !m_Game.Viewing() && m_Game.Over();
-    game.Result = Chess::Notation::PgnResult(finished, m_Game.Winner());
+    const bool finished = m_Game.LiveResult() != GameResult::None;
+    game.Result = Chess::Notation::PgnResult(finished, m_Game.LiveWinner());
 
     const auto stamp = [](const std::tm* time, const char* format) {
         char text[16];
@@ -954,7 +972,7 @@ std::string GameController::buildPgn() const {
     game.Tags.emplace_back("TimeControl", m_Minutes ? std::to_string(m_Minutes * 60) : "-");
 
     if (!opening.empty()) game.Tags.emplace_back("Opening", opening);
-    if (finished) game.Tags.emplace_back("Termination", m_Game.Result() == GameResult::Abandoned ? "abandoned" : m_Game.Result() == GameResult::Timeout ? "time forfeit" : "normal");
+    if (finished) game.Tags.emplace_back("Termination", m_Game.LiveResult() == GameResult::Abandoned ? "abandoned" : m_Game.LiveResult() == GameResult::Timeout ? "time forfeit" : "normal");
 
     return Chess::Notation::ToPgn(game);
 }

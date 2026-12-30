@@ -14,6 +14,7 @@
 
 #include "Chess/Chess.hpp"
 
+#include "GUI/Shared/App/ReviewRunner.hpp"
 #include "GUI/Shared/App/Clock.hpp"
 #include "GUI/Shared/App/EngineRunner.hpp"
 #include "GUI/Shared/App/Game.hpp"
@@ -345,12 +346,16 @@ protected:
     // separate analyser engine so the game search state stays clean
     AnalysisRunner m_Analysis;
 
-    // fills the review graph, on its own so the bar stays live
-    AnalysisRunner m_Review;
+    // the one source for badges, graph and eval bar in a review
+    ReviewRunner m_Review;
+    std::vector<MoveClass> m_ReviewClasses;
+    sf::Texture m_BadgeTexture;
     // every position of the imported game, side lines don't change it
     std::vector<Chess::Game> m_ReviewLine;
-    // white's winning confidence for the positions done so far, from the start
-    std::vector<float> m_ReviewScores;
+    // the side line on the board, empty otherwise
+    std::vector<Chess::Game> m_SideLine;
+    // results for the line on the board, as far as they are done
+    std::vector<Reviewed> m_Reviewed;
 
     // best score seen per position of this game, so none is searched twice
     std::unordered_map<uint64_t, Reading> m_Readings;

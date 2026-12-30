@@ -99,6 +99,12 @@ public:
         return viewed().Position;
     }
 
+    // the position after this many moves of what is on the board, side line included
+    [[nodiscard]]
+    inline const Chess::Game& PositionAt(std::size_t ply) const noexcept {
+        return m_Timeline[ply].Position;
+    }
+
     [[nodiscard]]
     inline const Chess::Board& ViewBoard() const noexcept {
         return viewed().Position.GetBoard();
@@ -149,6 +155,16 @@ public:
     [[nodiscard]]
     inline GameResult LiveResult() const noexcept {
         return m_Inspection ? m_Inspection->Result : m_Result;
+    }
+
+    [[nodiscard]]
+    inline std::optional<Chess::PieceColor> LiveWinner() const noexcept {
+        return m_Inspection ? m_Inspection->Winner : m_Winner;
+    }
+
+    [[nodiscard]]
+    inline std::string_view LiveOpening() const noexcept {
+        return (m_Inspection ? m_Inspection->Timeline : m_Timeline).back().Opening.Name();
     }
 
     // ran out of time, a lone king on the other side can't win by it

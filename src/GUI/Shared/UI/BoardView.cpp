@@ -987,7 +987,12 @@ void BoardView::renderHighlights(const UI::Painter& painter, sf::Vector2i mouse)
 
     const Chess::Move last = m_Game->ViewLastMove();
 
-    if (last) {
+    if (last && m_Mark) {
+        const unsigned int rgb = ColorOf(*m_Mark);
+        const sf::Color color(rgb >> 16, (rgb >> 8) & 255, rgb & 255, 165);
+        highlightSquare(target, last.StartingSquare, color);
+        highlightSquare(target, last.TargetSquare, color);
+    } else if (last) {
         highlightSquare(target, last.StartingSquare, m_Theme->GetLastMoveHighlight());
 
         const bool targetIsLegalForSelection = std::any_of(m_LegalMoves.begin(), m_LegalMoves.end(), [&](Chess::Move move) {
@@ -1016,7 +1021,7 @@ void BoardView::renderHighlights(const UI::Painter& painter, sf::Vector2i mouse)
     }
 }
 
-void BoardView::renderArrow(sf::RenderTarget& target, Arrow arrow) const {
+void BoardView::renderArrow(sf::RenderTarget& target, Arrow arrow, sf::Color color) const {
     const float arrowWidth = m_Square * 0.185f;
     const float headLength = m_Square * 0.40f;
     const float headWidth = m_Square * 0.45f;
@@ -1024,7 +1029,6 @@ void BoardView::renderArrow(sf::RenderTarget& target, Arrow arrow) const {
     const sf::Vector2f half(m_Square * 0.5f, m_Square * 0.5f);
     const sf::Vector2f startPos = squarePosition(arrow.Start) + half;
     const sf::Vector2f endPos = squarePosition(arrow.End) + half;
-    const sf::Color color = m_Theme->GetArrow();
 
     const int rankDiff = std::abs(Chess::ToRank(arrow.End) - Chess::ToRank(arrow.Start));
     const int fileDiff = std::abs(Chess::ToFile(arrow.End) - Chess::ToFile(arrow.Start));
@@ -1268,6 +1272,20 @@ void BoardView::renderVersus(const UI::Painter& painter) const {
     painter.Display("VS", sf::FloatRect({cardPosition.x, vsY}, {card.x, vsCap}), vsSize, accent, UI::Align::Center);
 }
 
+void BoardView::renderBadge(const UI::Painter& painter) const {
+    const Chess::Move last = m_Game->ViewLastMove();
+    if (!m_Mark || !last) return;
+
+    // top right of the piece, kept on the board whichever way it faces
+    const float size = m_Square * 0.42f;
+    const sf::Vector2f corner = squarePosition(last.TargetSquare), a = squarePosition(0), h = squarePosition(63);
+    const float right = std::max(a.x, h.x) + m_Square, top = std::min(a.y, h.y);
+    const float x = std::min(corner.x + m_Square - size * 0.65f, right - size);
+    const float y = std::max(corner.y - size * 0.35f, top);
+
+    if (m_Badges) painter.Tile(*m_Badges, static_cast<int>(*m_Mark), sf::FloatRect({x, y}, {size, size}));
+}
+
 void BoardView::Render(const UI::Painter& painter, sf::Vector2i mouse) const {
     if (!m_Theme) return;
 
@@ -1280,9 +1298,14 @@ void BoardView::Render(const UI::Painter& painter, sf::Vector2i mouse) const {
 
     renderHighlights(painter, mouse);
     renderPieces(painter, mouseHeld, mouse);
+    renderBadge(painter);
 
-    if (m_DrawingArrow) renderArrow(target, m_DrawingArrow);
-    for (const Arrow arrow : m_Arrows) renderArrow(target, arrow);
+    if (m_Missed) {
+        sf::Color best(ColorOf(MoveClass::Best) << 8 | 0xD0);
+        renderArrow(target, m_Missed, best);
+    }
+    if (m_DrawingArrow) renderArrow(target, m_DrawingArrow, m_Theme->GetArrow());
+    for (const Arrow arrow : m_Arrows) renderArrow(target, arrow, m_Theme->GetArrow());
 
     if (m_Smooth && mouseHeld && hasSelection()) renderDraggedPiece(target, mouse);
 

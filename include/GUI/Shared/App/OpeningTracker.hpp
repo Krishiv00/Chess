@@ -16,6 +16,8 @@ public:
         Update(board);
     }
 
+    static bool Listed(uint64_t hash) noexcept;
+
     void Update(const Chess::Board& board) noexcept;
 
     [[nodiscard]]
