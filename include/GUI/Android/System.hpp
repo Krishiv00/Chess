@@ -39,6 +39,9 @@ namespace Android {
     std::optional<std::string> TextBoxText();
     void CloseTextBox();
 
+    // lets searches from the local network reach a hosted game
+    void SetLanVisible(bool visible);
+
     // the whole screen on a phone, a phone-shaped window in the preview
     [[nodiscard]]
     sf::VideoMode WindowMode();

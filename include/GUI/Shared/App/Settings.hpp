@@ -71,6 +71,9 @@ struct Settings {
     int WindowHeight{0};
     bool WindowMaximized{true};
 
+    // the defaults depend on the device
+    Settings();
+
     [[nodiscard]]
     inline EngineProfile& Active() noexcept {
         return Profiles[ActiveProfile];

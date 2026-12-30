@@ -33,6 +33,7 @@ int main() {
             } else if (event->is<sf::Event::FocusGained>()) {
                 visible = true;
                 (void)window.setActive(true);
+                app.Resume();
             } else if (const auto* resized = event->getIf<sf::Event::Resized>()) {
                 window.setView(sf::View(sf::FloatRect({0.f, 0.f}, sf::Vector2f(resized->size))));
                 app.SetScreen(resized->size);
@@ -70,6 +71,7 @@ int main() {
 
         // nothing to draw on in the background
         if (!visible || !window.isOpen()) {
+            if (window.isOpen()) app.Background(delta);
             sf::sleep(sf::milliseconds(50));
             continue;
         }

@@ -51,11 +51,12 @@ jobs:
           ANDROID_KEYSTORE_FILE: ${{ runner.temp }}/release.jks
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: |
-          if [ -n "$TAG" ]; then
-            gradle -p android assembleRelease -PversionName="$TAG"
-          else
-            gradle -p android assembleRelease -PtestBuild
+          version="$TAG"
+          if [ -z "$version" ]; then
+            latest=$(git ls-remote --refs --tags --sort=-v:refname origin 'v*' | head -n 1 | sed 's#.*refs/tags/##')
+            version="${latest:-v0.1.0}-dev.$(git rev-parse --short HEAD)"
           fi
+          gradle -p android assembleRelease -PversionName="$version"
 
       - name: Attach to the release
         if: inputs.tag != ''
@@ -66,9 +67,9 @@ jobs:
           cp android/app/build/outputs/apk/release/app-release.apk "out/chess-gui-$TAG-android-arm64.apk"
           gh release upload "$TAG" out/* --clobber
 
-      - name: Offer the test build for download
+      - name: Offer the build for download
         if: inputs.tag == ''
         uses: actions/upload-artifact@v6
         with:
-          name: chess-android-test
+          name: chess-android
           path: android/app/build/outputs/apk/release/app-release.apk

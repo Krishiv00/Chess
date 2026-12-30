@@ -140,6 +140,14 @@ protected:
     void updateBoard(float deltaTime);
     void rematch();
 
+    // for an app that leaves the screen: saves, silences, and stops every search.
+    // offline clocks pause, an online game carries on
+    void suspendGame();
+    void resumeGame();
+    // keeps an online game or a waiting host alive meanwhile
+    void updateSuspended(float deltaTime);
+    bool m_Suspended{false};
+
     // one question can be open at a time, from either side
     enum class OfferKind : uint8_t {
         None, Draw, Takeback, Rematch

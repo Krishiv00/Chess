@@ -7,6 +7,10 @@
 
 // what shared code needs from the system it runs on, each frontend implements it
 namespace Platform {
+    // runs on a battery and gets hot, so the engine starts out gentler
+    [[nodiscard]]
+    bool LowPower() noexcept;
+
     [[nodiscard]]
     unsigned int TotalThreads() noexcept;
 

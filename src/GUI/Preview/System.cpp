@@ -39,6 +39,8 @@ void Android::CloseTextBox() {
     s_Text.reset();
 }
 
+void Android::SetLanVisible(bool) {}
+
 sf::VideoMode Android::WindowMode() {
     const unsigned int height = sf::VideoMode::getDesktopMode().size.y;
     const unsigned int tall = height > 960 ? 860 : height * 9 / 10;

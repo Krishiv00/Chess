@@ -24,6 +24,9 @@ public:
     bool Back();
     // about to leave the screen, the system may not give another chance
     void Pause();
+    void Resume();
+    // called instead of Update and Render while away
+    void Background(float deltaTime);
 
     void Update(float deltaTime);
     void Render(sf::RenderTarget& target) const;
@@ -102,6 +105,7 @@ private:
     }
 
     sf::Vector2u m_Screen{400u, 860u};
+    bool m_LanVisible{false};
 
     std::unique_ptr<Sheet> m_Sheet;
     std::unique_ptr<Sheet> m_NextSheet;

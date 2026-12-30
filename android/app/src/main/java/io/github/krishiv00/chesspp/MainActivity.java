@@ -9,6 +9,7 @@ import android.content.Intent;
 import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.net.wifi.WifiManager;
 import android.os.Bundle;
 import android.text.Editable;
 import android.text.InputFilter;
@@ -39,6 +40,7 @@ public class MainActivity extends NativeActivity {
     private volatile boolean boxShown;
 
     private Dialog box;
+    private WifiManager.MulticastLock lanLock;
     private int[] wanted = {0, 0, 0, 0};
     private final int[] corrected = {0, 0};
     private int attempts;
@@ -80,7 +82,7 @@ public class MainActivity extends NativeActivity {
     private void readInsets(WindowInsets applied) {
         insets = new int[] {
             applied.getSystemWindowInsetLeft(), applied.getSystemWindowInsetTop(),
-            applied.getSystemWindowInsetRight(), applied.getSystemWindowInsetBottom()
+            applied.getSystemWindowInsetRight(), applied.getStableInsetBottom()
         };
     }
 
@@ -113,6 +115,19 @@ public class MainActivity extends NativeActivity {
 
     public int keyboardHeight() {
         return keyboardHeight;
+    }
+
+    public synchronized void setLanVisible(boolean visible) {
+        if (lanLock == null) {
+            final WifiManager wifi = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            if (wifi == null) return;
+
+            lanLock = wifi.createMulticastLock("chesspp");
+            lanLock.setReferenceCounted(false);
+        }
+
+        if (visible) lanLock.acquire();
+        else if (lanLock.isHeld()) lanLock.release();
     }
 
     public byte[] clipboard() {
@@ -321,5 +336,13 @@ public class MainActivity extends NativeActivity {
 
         window.setLayout(wanted[2], wanted[3]);
         window.setAttributes(params);
+
+        final ViewGroup content = (ViewGroup) box.findViewById(android.R.id.content);
+        final View field = content.getChildAt(0);
+        final ViewGroup.LayoutParams size = field.getLayoutParams();
+
+        size.width = wanted[2];
+        size.height = wanted[3];
+        field.setLayoutParams(size);
     }
 }

@@ -719,6 +719,10 @@ void Platform::NativeWindow::Destroy() {
 
 #pragma endregion
 
+bool Platform::LowPower() noexcept {
+    return false;
+}
+
 std::filesystem::path Platform::DataPath(std::string_view name) {
     return std::filesystem::path(name);
 }

@@ -145,7 +145,8 @@ release: release-gui release-uci
 gui: $(GUI_EXE)
 release-gui: $(GUI_DIST)/$(GUI_REL_EXE)
 
-preview: $(PREVIEW_EXE) @$(if $(filter .exe,$(EXE)),.\$(PREVIEW_EXE),./$(PREVIEW_EXE))
+preview: $(PREVIEW_EXE)
+	@$(if $(filter .exe,$(EXE)),.\$(PREVIEW_EXE),./$(PREVIEW_EXE))
 
 $(GUI_EXE): $(GUI_DEV_OBJ) $(RES_OBJ)
 	@echo Linking $@

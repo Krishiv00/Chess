@@ -112,6 +112,16 @@ static void VisitSave(Self& self, Visitor&& visit) {
     visit("UndoTo", self.UndoTo);
 }
 
+Settings::Settings() {
+    if (!Platform::LowPower()) return;
+
+    // no thinking on the opponent's time, and much smaller tables. one thread either way
+    Ponder = false;
+    Profiles[0].HashMB = 32;
+    Profiles[1].HashMB = 32;
+    Profiles[2].HashMB = 128;
+}
+
 void Settings::Load(const std::filesystem::path& path) {
     const std::unordered_map<std::string, std::string> entries = ReadEntries(path);
 

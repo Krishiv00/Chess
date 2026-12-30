@@ -96,6 +96,10 @@ namespace {
     };
 }
 
+bool Platform::LowPower() noexcept {
+    return true;
+}
+
 unsigned int Platform::TotalThreads() noexcept {
     return std::max(1u, std::thread::hardware_concurrency());
 }
@@ -151,6 +155,13 @@ void Platform::ShareText(std::string_view text) {
     call.Env->CallVoidMethod(call.Activity, call.Method("share", "([B)V"), call.Bytes(text));
 }
 
+void Android::SetLanVisible(bool visible) {
+    const Call call;
+    if (!call) return;
+
+    call.Env->CallVoidMethod(call.Activity, call.Method("setLanVisible", "(Z)V"), static_cast<jboolean>(visible));
+}
+
 sf::VideoMode Android::WindowMode() {
     return sf::VideoMode::getDesktopMode();
 }
@@ -184,7 +195,7 @@ void Android::OpenTextBox(sf::IntRect area, std::string_view text, std::string_v
     // Android wants colors as ARGB
     const auto argb = [](sf::Color c) {
         return static_cast<jint>((std::uint32_t{c.a} << 24) | (std::uint32_t{c.r} << 16) | (std::uint32_t{c.g} << 8) | c.b);
-        };
+    };
     const jint values[] = {
         style.TextSize, style.PadX, style.PadY, style.Radius, style.Stroke,
         argb(style.Fill), argb(style.Border), argb(style.Text), argb(style.Hint)

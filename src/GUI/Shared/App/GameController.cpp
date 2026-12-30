@@ -1038,6 +1038,48 @@ void GameController::updateBoard(float deltaTime) {
     m_EvalBar.Update(m_Settings.SmoothAnimations ? deltaTime : 1000.f);
 }
 
+void GameController::suspendGame() {
+    if (m_Suspended) return;
+    m_Suspended = true;
+
+    stopPlayback();
+    m_Sfx.SetMuted(true);
+
+    m_Engine.Reset();
+    m_Analysis.Stop();
+    m_Review.Stop();
+    m_PonderPending = false;
+    m_TimingMove = false;
+
+    // the opponent is still there online, anyone else waits
+    if (!online()) m_Clock.Run(std::nullopt);
+
+    saveSettings();
+    writeSaved();
+}
+
+void GameController::resumeGame() {
+    if (!m_Suspended) return;
+    m_Suspended = false;
+
+    m_Sfx.SetMuted(false);
+    // the engine picks up where it was, the clock and the eval bar follow by themselves
+    afterPositionChanged();
+}
+
+void GameController::updateSuspended(float deltaTime) {
+    if (online()) checkFlag(deltaTime);
+
+    // the opponent's moves, and a friend joining while the code is being sent to them
+    pumpNetwork(deltaTime);
+
+    if (!online()) return;
+
+    updateOffer(deltaTime);
+    syncClock();
+    flushSaved(deltaTime);
+}
+
 void GameController::rematch() {
     if (online()) offerRematch();
     else restartGame();

@@ -27,7 +27,7 @@ bool MobileApp::Load() {
     m_Ctx.OnTextFocus = [this](UI::TextField& field) {
         m_Field = &field;
         m_FieldOpened = false;
-        };
+    };
 
     m_HasLogo = m_Logo.loadFromFile(Platform::AssetPath("icon.png"));
     if (m_HasLogo) {
@@ -570,6 +570,14 @@ void MobileApp::Update(float deltaTime) {
 
     syncTextBox();
     reapSheets();
+
+    // only while this phone hosts, the radio saves power otherwise
+    const bool visible = m_NetHost && (online() || (m_Sheet && m_Sheet->What == Kind::Wait));
+
+    if (visible != m_LanVisible) {
+        m_LanVisible = visible;
+        Android::SetLanVisible(visible);
+    }
 }
 
 #pragma region Touch
@@ -772,8 +780,19 @@ bool MobileApp::Back() {
 
 void MobileApp::Pause() {
     m_Gesture = Gesture::None;
-    saveSettings();
-    writeSaved();
+    m_Fling = 0.f;
+    m_BoardView.CancelInput();
+    m_BoardView.SetTouch(false, 0.f);
+    closeTextBox();
+    suspendGame();
+}
+
+void MobileApp::Resume() {
+    resumeGame();
+}
+
+void MobileApp::Background(float deltaTime) {
+    updateSuspended(deltaTime);
 }
 
 #pragma region Drawing
@@ -830,7 +849,7 @@ void MobileApp::renderHome(const UI::Painter& painter) const {
 
     const auto pressed = [&](const sf::FloatRect& area) {
         return !m_Sheet && touching && area.contains(m_Finger);
-        };
+    };
     sf::Color soft = pal.Accent;
     soft.a = 40;
 
@@ -880,7 +899,7 @@ void MobileApp::renderHome(const UI::Painter& painter) const {
     const std::size_t comma = note.find(", ");
     const auto line = [&](const std::string& text, float down) {
         painter.Text(m_Ctx.Fit(text, m_Ctx.FontPx(13.f), room), Rect(left, at + unit(down), room, unit(18.f)), m_Ctx.FontPx(13.f), pal.TextDim);
-        };
+    };
     line(note.substr(0, comma), 60.f);
     if (comma != std::string::npos) line(note.substr(comma + 2), 79.f);
 
@@ -894,7 +913,7 @@ void MobileApp::renderHome(const UI::Painter& painter) const {
     const auto badge = [&](UI::Icon icon, float badgeX, float badgeY) {
         painter.Round(Rect(badgeX, badgeY, unit(38.f), unit(38.f)), soft, unit(12.f));
         painter.Icon(icon, Rect(badgeX + unit(7.f), badgeY + unit(7.f), unit(24.f), unit(24.f)), pal.Accent);
-        };
+    };
     const auto tile = [&](const UI::Button& button, UI::Icon icon, const char* title, const char* text, bool wide) {
         const sf::FloatRect& area = button.Rect();
         const float ax = area.position.x, ay = area.position.y;
@@ -909,7 +928,7 @@ void MobileApp::renderHome(const UI::Painter& painter) const {
 
         painter.Text(title, Rect(textX, textY, fit, unit(20.f)), m_Ctx.FontPx(15.f), pal.Text, UI::Align::Left, true);
         painter.Text(m_Ctx.Fit(text, m_Ctx.FontPx(12.f), fit), Rect(textX, textY + unit(20.f), fit, unit(18.f)), m_Ctx.FontPx(12.f), pal.TextDim);
-        };
+    };
 
     tile(*m_EngineCard, UI::Icon::Cpu, "Engine", "Play the computer", false);
     tile(*m_LocalCard, UI::Icon::Users, "Local", "Two on one phone", false);

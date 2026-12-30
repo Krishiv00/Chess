@@ -39,6 +39,7 @@ private:
     sf::SoundBuffer m_Buffers[static_cast<std::size_t>(Sfx::Count)];
 
     bool m_Enabled{true};
+    bool m_Muted{false}; // in the background, whatever the setting says
     float m_Volume{100.f};
 
 public:
@@ -71,8 +72,18 @@ public:
         m_Volume = volume;
     }
 
+    inline void SetMuted(bool muted) noexcept {
+        m_Muted = muted;
+
+        if (!muted) return;
+
+        for (std::optional<sf::Sound>& sound : m_Sounds) {
+            if (sound) sound->stop();
+        }
+    }
+
     inline void Play(Sfx sfx) {
-        if (!m_Enabled) return;
+        if (!m_Enabled || m_Muted) return;
 
         if (std::optional<sf::Sound>& sound = m_Sounds[static_cast<std::size_t>(sfx)]) [[likely]] {
             sound->setVolume(m_Volume);
