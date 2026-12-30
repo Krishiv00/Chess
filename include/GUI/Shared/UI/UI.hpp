@@ -24,20 +24,20 @@ namespace UI {
     };
 
     struct Palette {
-        sf::Color Window{48, 46, 43};
-        sf::Color Panel{38, 36, 33};
-        sf::Color Inset{31, 30, 28};
-        sf::Color Raised{58, 56, 53};
-        sf::Color RaisedHover{74, 71, 67};
-        sf::Color RaisedActive{90, 86, 81};
-        sf::Color Border{63, 60, 56};
-        sf::Color Text{240, 239, 237};
-        sf::Color TextDim{168, 166, 162};
+        sf::Color Window{22, 22, 24};
+        sf::Color Panel{29, 29, 32};
+        sf::Color Inset{16, 16, 18};
+        sf::Color Raised{39, 39, 43};
+        sf::Color RaisedHover{50, 50, 56};
+        sf::Color RaisedActive{63, 63, 70};
+        sf::Color Border{50, 50, 56};
+        sf::Color Text{244, 244, 245};
+        sf::Color TextDim{161, 161, 170};
         sf::Color Danger{244, 160, 144};
         sf::Color Warning{232, 163, 61};
         sf::Color WarningText{246, 196, 112};
         sf::Color WarningBackground{51, 41, 26};
-        sf::Color Scrim{0, 0, 0, 150};
+        sf::Color Scrim{0, 0, 0, 170};
 
         sf::Color StatusConnecting{255, 191, 0};
         sf::Color StatusConnected{16, 185, 129};
@@ -45,7 +45,7 @@ namespace UI {
 
         sf::Color Accent{129, 182, 76};
         sf::Color AccentHover{150, 196, 100};
-        sf::Color OnAccent{27, 26, 24};
+        sf::Color OnAccent{22, 22, 24};
 
         [[nodiscard]]
         static Palette FromAccent(sf::Color accent);
@@ -590,6 +590,7 @@ namespace UI {
         };
 
         std::string m_Value;
+        bool m_External{false};
         std::string m_Placeholder;
         std::function<void()> m_OnChange;
         std::function<void()> m_OnSubmit;
@@ -691,6 +692,15 @@ namespace UI {
             SetValue(std::move(value));
             if (m_OnChange) m_OnChange();
         }
+        // while the system's own box stands in for this one, nothing is drawn here
+        void SetExternal(bool external) noexcept {
+            m_External = external;
+        }
+        [[nodiscard]]
+        const std::string& Placeholder() const noexcept {
+            return m_Placeholder;
+        }
+
         [[nodiscard]]
         bool IsMultiline() const noexcept {
             return m_Height > 0.f;

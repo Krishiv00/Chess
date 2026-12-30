@@ -1,10 +1,9 @@
-#include "GUI/Shared/App/GameController.hpp"
-
 #include <algorithm>
 #include <cctype>
 #include <iostream>
 #include <random>
 
+#include "GUI/Shared/App/GameController.hpp"
 #include "GUI/Shared/Platform.hpp"
 
 #include "Helpers.hpp"
@@ -290,7 +289,8 @@ bool GameController::startNewGame(GameMode mode, bool playAsBlack, const std::st
     m_BoardView.NewGame();
     // facing whoever plays here, a saved game too
     m_BoardView.SetFlipped(mode != GameMode::Local && playAsBlack);
-    m_BoardView.AnimateJump(before);
+    // continuing snaps straight to the position, there's nothing to glide from
+    if (!resume) m_BoardView.AnimateJump(before);
     onGameShown();
 
     if (!quiet) m_Sfx.Play(Sfx::GameStart);

@@ -1,8 +1,7 @@
-#include "GUI/Shared/App/GameController.hpp"
-
 #include <algorithm>
 #include <cctype>
 
+#include "GUI/Shared/App/GameController.hpp"
 #include "Helpers.hpp"
 
 using namespace Tables::Match;

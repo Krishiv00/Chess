@@ -1,8 +1,8 @@
-#include "GUI/Shared/UI/BoardView.hpp"
-
 #include <algorithm>
 #include <cmath>
 #include <iterator>
+
+#include "GUI/Shared/UI/BoardView.hpp"
 #include "GUI/Shared/Tables.hpp"
 
 using namespace Tables::Board;
@@ -606,6 +606,10 @@ void BoardView::handleSquare(int idx, bool released) {
     if (hasSelection() && (!onSelected || (released && m_PressedSelected))) {
         const bool switching = !released && canGrab(idx);
         drop(idx, !released, !switching); // dragged pieces don't glide
+
+        // the press that made a move is used up, or a finger held down would pick
+        // the piece it just put there straight back up
+        if (!released && !switching) return;
     }
 
     if (!released) select(idx);

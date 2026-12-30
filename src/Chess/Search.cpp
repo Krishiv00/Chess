@@ -1,5 +1,3 @@
-#include "Chess/Search.hpp"
-
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -12,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "Chess/Search.hpp"
 #include "Chess/Book.hpp"
 #include "Chess/Eval.hpp"
 #include "Chess/MoveGen.hpp"

@@ -1,8 +1,7 @@
-#include "GUI/Shared/App/PieceSets.hpp"
-
 #include <algorithm>
 #include <cctype>
 
+#include "GUI/Shared/App/PieceSets.hpp"
 #include "GUI/Shared/Platform.hpp"
 
 // "neo-wood" -> "Neo Wood"

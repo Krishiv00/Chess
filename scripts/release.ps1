@@ -28,7 +28,7 @@ $NotesTemplate = @'
 
 - **Windows:** unzip and run `Chess++GUI.exe`. If SmartScreen warns, click **More info**, then **Run anyway**.
 - **macOS 13.3+:** unzip and open `Chess++GUI.app`. It isn't notarized, so the first time go to **System Settings > Privacy & Security** and click **Open Anyway**. For the engine, run `xattr -dr com.apple.quarantine Chess++UCI` in Terminal.
-- **Android 8 or newer (ARM64):** download the APK on your phone and open it. The first time, Android asks you to allow installs from your browser.
+- **Android 8 or newer (ARM64):** download the APK on your phone and open it. The first time, Android asks you to allow installs from your browser. It may also offer to scan the app because it hasn't seen it before, which is normal outside the Play Store.
 - **Linux (Ubuntu 24.04 or newer):** make the AppImage executable (**Properties > Permissions**, or `chmod +x` on the file), then double-click it.
 - The UCI engine is for chess programs such as Arena or Cute Chess: add it there as a new engine.
 - Found a bug? Please open an [issue](../../issues).

@@ -1,13 +1,12 @@
-#include "GUI/Desktop/Launcher.hpp"
-
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <vector>
 
+#include "GUI/Desktop/Launcher.hpp"
+
 #include "GUI/Shared/App/Settings.hpp"
 #include "GUI/Shared/Platform.hpp"
-
 #include "GUI/Shared/Tables.hpp"
 
 using namespace Tables::Window;

@@ -7,13 +7,15 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Rect;
-import android.graphics.drawable.ColorDrawable;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.text.Editable;
 import android.text.InputFilter;
 import android.text.InputType;
 import android.text.TextWatcher;
 import android.util.DisplayMetrics;
+import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -32,7 +34,14 @@ public class MainActivity extends NativeActivity {
     private volatile int keyboardHeight;
     private volatile String boxText;
 
+    private static final long FRAME_MS = 32;
+
+    private volatile boolean boxShown;
+
     private Dialog box;
+    private int[] wanted = {0, 0, 0, 0};
+    private final int[] corrected = {0, 0};
+    private int attempts;
     private PopupWindow keyboardProbe;
 
     @Override
@@ -132,9 +141,12 @@ public class MainActivity extends NativeActivity {
         runOnUiThread(() -> startActivity(Intent.createChooser(send, null)));
     }
 
-    public void openTextBox(int x, int y, int width, int height, byte[] utf8, boolean multiline, int maxLength) {
+    public void openTextBox(int x, int y, int width, int height, byte[] utf8, byte[] hint,
+                            boolean multiline, int maxLength, int[] look) {
         final String initial = new String(utf8, StandardCharsets.UTF_8);
+        final String placeholder = new String(hint, StandardCharsets.UTF_8);
         boxText = initial;
+        boxShown = false;
 
         runOnUiThread(() -> {
             dismissBox();
@@ -147,12 +159,28 @@ public class MainActivity extends NativeActivity {
             edit.setInputType(InputType.TYPE_CLASS_TEXT | (multiline ? InputType.TYPE_TEXT_FLAG_MULTI_LINE : 0));
             edit.setImeOptions(EditorInfo.IME_FLAG_NO_EXTRACT_UI | (multiline ? 0 : EditorInfo.IME_ACTION_DONE));
             edit.setFilters(new InputFilter[] {new InputFilter.LengthFilter(maxLength)});
-            edit.setTextColor(getColor(R.color.text_box_text));
-            edit.setBackgroundColor(getColor(R.color.text_box_background));
+
+            final GradientDrawable shape = new GradientDrawable();
+            shape.setColor(look[5]);
+            shape.setCornerRadius(look[3]);
+            shape.setStroke(look[4], look[6]);
+            edit.setBackground(shape);
+            edit.setPadding(look[1], look[2], look[1], look[2]);
+            edit.setTextSize(TypedValue.COMPLEX_UNIT_PX, look[0]);
+            edit.setTextColor(look[7]);
+            edit.setHint(placeholder);
+            edit.setHintTextColor(look[8]);
+            edit.setIncludeFontPadding(false);
+            edit.setMinWidth(0);
+            edit.setMinHeight(0);
+            edit.setMinimumWidth(0);
+            edit.setMinimumHeight(0);
             edit.setGravity(multiline ? Gravity.TOP | Gravity.START : Gravity.CENTER_VERTICAL | Gravity.START);
 
-            final int pad = Math.round(12 * getResources().getDisplayMetrics().density);
-            edit.setPadding(pad, pad / 2, pad, pad / 2);
+            try {
+                edit.setTypeface(Typeface.createFromAsset(getAssets(), "Fonts/UI.ttf"));
+            } catch (RuntimeException missing) {}
+
             edit.setText(initial);
             edit.setSelection(edit.length());
 
@@ -175,21 +203,29 @@ public class MainActivity extends NativeActivity {
 
             dialog.setContentView(edit, new ViewGroup.LayoutParams(width, height));
             dialog.setOnCancelListener(cancelled -> {
-                if (box == dialog) boxText = null;
+                if (box == dialog) {
+                    boxText = null;
+                    boxShown = false;
+                }
             });
 
             final Window window = dialog.getWindow();
-            window.setBackgroundDrawable(new ColorDrawable(0));
             window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
             window.addFlags(WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
                 | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
                 | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS);
             window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
                 | WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+            window.getDecorView().setPadding(0, 0, 0, 0);
 
             box = dialog;
+            wanted = new int[] {x, y, width, height};
+            corrected[0] = corrected[1] = 0;
             dialog.show();
-            place(x, y, width, height);
+            place();
+
+            edit.setAlpha(0f);
+            edit.postDelayed(() -> align(dialog), FRAME_MS);
 
             edit.requestFocus();
 
@@ -200,13 +236,48 @@ public class MainActivity extends NativeActivity {
         });
     }
 
+    private void align(Dialog dialog) {
+        if (box != dialog) return;
+
+        final View edit = dialog.findViewById(android.R.id.content);
+        final View field = ((ViewGroup) edit).getChildAt(0);
+
+        final int[] actual = new int[2], origin = new int[2];
+        field.getLocationOnScreen(actual);
+        getWindow().getDecorView().getLocationOnScreen(origin);
+
+        final int offX = origin[0] + wanted[0] - actual[0], offY = origin[1] + wanted[1] - actual[1];
+
+        if ((offX != 0 || offY != 0) && ++attempts <= 4) {
+            corrected[0] += offX;
+            corrected[1] += offY;
+            place();
+            field.postDelayed(() -> align(dialog), FRAME_MS);
+            return;
+        }
+
+        field.setAlpha(1f);
+        boxShown = true;
+    }
+
     private void showKeyboard(View view) {
         ((InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE))
             .showSoftInput(view, InputMethodManager.SHOW_IMPLICIT);
     }
 
+    public boolean textBoxShown() {
+        return boxShown;
+    }
+
     public void moveTextBox(int x, int y, int width, int height) {
-        runOnUiThread(() -> place(x, y, width, height));
+        runOnUiThread(() -> {
+            wanted = new int[] {x, y, width, height};
+            attempts = 0;
+            place();
+
+            final Dialog open = box;
+            if (open != null) getWindow().getDecorView().postDelayed(() -> align(open), FRAME_MS);
+        });
     }
 
     public byte[] textBoxText() {
@@ -217,33 +288,38 @@ public class MainActivity extends NativeActivity {
 
     public void closeTextBox() {
         boxText = null;
+        boxShown = false;
         runOnUiThread(this::dismissBox);
     }
 
     private void closeBox() {
         boxText = null;
+        boxShown = false;
         dismissBox();
     }
 
     private void dismissBox() {
         final Dialog open = box;
         box = null;
+        attempts = 0;
 
         if (open != null) open.dismiss();
     }
 
-    private void place(int x, int y, int width, int height) {
+    private void place() {
         if (box == null) return;
 
         final Window window = box.getWindow();
         final WindowManager.LayoutParams params = window.getAttributes();
 
         params.gravity = Gravity.TOP | Gravity.LEFT;
-        params.x = x;
-        params.y = y;
-        params.width = width;
-        params.height = height;
+        params.x = wanted[0] + corrected[0];
+        params.y = wanted[1] + corrected[1];
+        params.width = wanted[2];
+        params.height = wanted[3];
+        params.windowAnimations = 0;
 
+        window.setLayout(wanted[2], wanted[3]);
         window.setAttributes(params);
     }
 }

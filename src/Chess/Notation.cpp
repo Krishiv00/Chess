@@ -1,10 +1,9 @@
-#include "Chess/Notation.hpp"
-
 #include <algorithm>
 #include <cctype>
 #include <charconv>
 #include <cstdio>
 
+#include "Chess/Notation.hpp"
 #include "Chess/MoveGen.hpp"
 
 using namespace Chess;

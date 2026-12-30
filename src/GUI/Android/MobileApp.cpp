@@ -1,9 +1,9 @@
-#include "GUI/Android/MobileApp.hpp"
-
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <utility>
 
+#include "GUI/Android/MobileApp.hpp"
 #include "GUI/Android/System.hpp"
 #include "GUI/Shared/Platform.hpp"
 #include "GUI/Shared/Tables.hpp"
@@ -27,7 +27,7 @@ bool MobileApp::Load() {
     m_Ctx.OnTextFocus = [this](UI::TextField& field) {
         m_Field = &field;
         m_FieldOpened = false;
-    };
+        };
 
     m_HasLogo = m_Logo.loadFromFile(Platform::AssetPath("icon.png"));
     if (m_HasLogo) {
@@ -76,11 +76,10 @@ void MobileApp::buildControls() {
         };
 
     m_EngineCard = card("Engine", "Play the computer", Icon::Cpu, [this]() { leaveOnlineFirst([this]() { openNewGame(NewGameTab::Engine); }); });
-    m_LocalCard = card("Local", "One phone", Icon::Users, [this]() { leaveOnlineFirst([this]() { openNewGame(NewGameTab::Local); }); });
+    m_LocalCard = card("Local", "Two on one phone", Icon::Users, [this]() { leaveOnlineFirst([this]() { openNewGame(NewGameTab::Local); }); });
     m_HostCard = card("Host", "Invite a friend", Icon::Host, [this]() { leaveOnlineFirst([this]() { openNewGame(NewGameTab::Host); }); });
     m_JoinCard = card("Join", "Enter a code", Icon::Join, [this]() { leaveOnlineFirst([this]() { openNewGame(NewGameTab::Join); }); });
     m_ImportCard = card("Import PGN", "Review a saved game", Icon::Import, [this]() { leaveOnlineFirst([this]() { openSheet(Kind::Import, importForm()); }); });
-    m_SettingsButton = make("Settings", ButtonKind::Standard, Icon::Menu, [this]() { openMenu(); });
 
     m_Thumbnail = std::make_unique<BoardView>(m_Game, m_PieceTexture);
     m_Thumbnail->SetShowCoordinates(false);
@@ -157,26 +156,28 @@ void MobileApp::layout() {
         m_Bottom[i]->SetRect(Rect(pad + static_cast<float>(i) * cell + unit(3.f), bottom - unit(ControlsHeight + BottomPad), cell - unit(6.f), unit(ControlsHeight)));
     }
 
-    // ---- home screen
-    float at = top + unit(176.f);
-    const bool waiting = m_Parked || m_Saved;
+    // ---- home screen: a large board first, then the ways to play
+    float at = top + unit(HeaderHeight + 70.f);
 
-    m_ContinueArea = waiting ? Rect(pad, at, inner, unit(112.f)) : Rect(0.f, 0.f, 0.f, 0.f);
-    if (waiting) at += unit(122.f);
+    // a tall phone gives the spare room to the board and the cards, not to a gap at the bottom
+    const float spare = std::max(0.f, bottom - top - unit(650.f));
+    const float hero = unit(176.f) + std::min(spare * 0.4f, unit(28.f));
 
-    const float half = (inner - unit(10.f)) / 2.f, cardHeight = unit(62.f);
-    m_EngineCard->SetRect(Rect(pad, at, half, cardHeight));
-    m_LocalCard->SetRect(Rect(pad + half + unit(10.f), at, half, cardHeight));
-    at += cardHeight + unit(10.f);
-    m_HostCard->SetRect(Rect(pad, at, half, cardHeight));
-    m_JoinCard->SetRect(Rect(pad + half + unit(10.f), at, half, cardHeight));
-    at += cardHeight + unit(10.f);
-    m_ImportCard->SetRect(Rect(pad, at, inner, cardHeight));
-    at += cardHeight + unit(14.f);
-    m_SettingsButton->SetRect(Rect(width / 2.f - unit(80.f), std::min(at, bottom - unit(52.f)), unit(160.f), unit(44.f)));
+    m_ContinueArea = Rect(pad, at, inner, hero);
+    at += hero + unit(36.f);
 
-    const float thumb = std::floor(unit(96.f) / 8.f);
-    m_Thumbnail->SetGeometry({pad + unit(8.f), m_ContinueArea.position.y + (unit(112.f) - thumb * 8.f) / 2.f}, thumb);
+    const float half = (inner - unit(10.f)) / 2.f, tile = unit(94.f) + std::min(spare * 0.3f, unit(30.f));
+    m_EngineCard->SetRect(Rect(pad, at, half, tile));
+    m_LocalCard->SetRect(Rect(pad + half + unit(10.f), at, half, tile));
+    at += tile + unit(10.f);
+    m_HostCard->SetRect(Rect(pad, at, half, tile));
+    m_JoinCard->SetRect(Rect(pad + half + unit(10.f), at, half, tile));
+    at += tile + unit(10.f);
+    m_ImportCard->SetRect(Rect(pad, at, inner, unit(64.f)));
+
+    const float thumb = std::floor((hero - unit(28.f)) / 8.f);
+    const float inset = (hero - thumb * 8.f) / 2.f;
+    m_Thumbnail->SetGeometry({pad + inset, m_ContinueArea.position.y + inset}, thumb);
 
     layoutSheet();
 }
@@ -223,8 +224,7 @@ void MobileApp::reapSheets() {
             if (!m_NetBegun) m_Net.Close();
         }
 
-        m_Field = nullptr;
-        Android::CloseTextBox();
+        closeTextBox();
 
         m_BestMoveOption = m_InspectOption = m_DrawOption = m_ResignOption = nullptr;
         m_Sheet.reset();
@@ -364,13 +364,32 @@ void MobileApp::openNewGame(NewGameTab tab) {
 
 #pragma region Frame
 
+void MobileApp::closeTextBox() {
+    if (!m_Field) return;
+
+    m_Field->SetExternal(false);
+    m_Field = nullptr;
+    Android::CloseTextBox();
+}
+
+sf::IntRect MobileApp::fieldArea() const {
+    sf::FloatRect area = m_Field->Rect();
+
+    // a tall field can reach past the sheet, the box stays inside it
+    if (m_Sheet) {
+        const float bottom = m_Sheet->Frame.position.y + m_Sheet->Frame.size.y - unit(8.f);
+        area.size.y = std::max(unit(32.f), std::min(area.size.y, bottom - area.position.y));
+    }
+
+    return sf::IntRect(sf::Vector2i(area.position), sf::Vector2i(area.size));
+}
+
 void MobileApp::syncTextBox() {
     if (!m_Field) return;
 
-    const sf::FloatRect field = m_Field->Rect();
-
     // scrolls the sheet until the field shows above the keyboard
     if (m_Sheet) {
+        const sf::FloatRect field = m_Field->Rect();
         const float top = m_Sheet->Frame.position.y, bottom = top + m_Sheet->Frame.size.y;
         const float past = field.position.y + field.size.y - bottom;
 
@@ -380,10 +399,19 @@ void MobileApp::syncTextBox() {
         }
     }
 
-    const sf::IntRect area(sf::Vector2i(m_Field->Rect().position), sf::Vector2i(m_Field->Rect().size));
+    const sf::IntRect area = fieldArea();
 
     if (!m_FieldOpened) {
-        Android::OpenTextBox(area, m_Field->Value(), m_Field->IsMultiline(), static_cast<int>(m_Field->Limit()));
+        const UI::Palette& pal = m_Ctx.Pal;
+        // the same measures a text field draws itself with
+        const Android::TextStyle style{
+            static_cast<int>(m_Ctx.FontPx(14.f)),
+            static_cast<int>(unit(12.f)), static_cast<int>(m_Field->IsMultiline() ? unit(10.f) : 0.f),
+            static_cast<int>(unit(8.f)), std::max(1, static_cast<int>(unit(2.f))),
+            pal.Inset, pal.Accent, pal.Text, pal.TextDim
+        };
+
+        Android::OpenTextBox(area, m_Field->Value(), m_Field->Placeholder(), m_Field->IsMultiline(), static_cast<int>(m_Field->Limit()), style);
         m_FieldOpened = true;
         m_FieldArea = area;
         return;
@@ -392,11 +420,14 @@ void MobileApp::syncTextBox() {
     const std::optional<std::string> text = Android::TextBoxText();
 
     if (!text) {
+        m_Field->SetExternal(false);
         m_Field = nullptr;
         return;
     }
 
     m_Field->Type(*text);
+    // one box on screen, ours steps aside once the phone's is in place
+    m_Field->SetExternal(Android::TextBoxShown());
 
     if (area != m_FieldArea) {
         Android::MoveTextBox(area);
@@ -509,15 +540,14 @@ void MobileApp::Update(float deltaTime) {
     if (m_Sheet) m_Sheet->Body->Update(deltaTime, pointer);
 
     if (m_Home) {
-        if (m_Saved || m_Parked) {
-            m_Thumbnail->SetSource(m_Parked ? m_Game : *m_Preview);
-            m_Thumbnail->SetTheme(*m_Theme);
-            m_Thumbnail->SetFlipped(
-                m_Parked ? (review() ? m_ParkedFlipped : m_Mode != GameMode::Local && m_PlayerColor == Chess::PieceColor::Black)
-                         : m_Saved->Mode != GameMode::Local && m_Saved->PlayAsBlack
-            );
-            m_Thumbnail->Update(deltaTime);
-        }
+        // the waiting game, or a fresh board when there is none
+        m_Thumbnail->SetSource(m_Parked ? m_Game : m_Saved ? *m_Preview : m_HomeBoard);
+        m_Thumbnail->SetTheme(*m_Theme);
+        m_Thumbnail->SetFlipped(
+            m_Parked ? (review() ? m_ParkedFlipped : m_Mode != GameMode::Local && m_PlayerColor == Chess::PieceColor::Black)
+                     : m_Saved && m_Saved->Mode != GameMode::Local && m_Saved->PlayAsBlack
+        );
+        m_Thumbnail->Update(deltaTime);
     } else {
         syncControls();
         syncStrip();
@@ -546,7 +576,7 @@ void MobileApp::Update(float deltaTime) {
 
 std::vector<UI::Button*> MobileApp::buttons() const {
     if (m_Home) {
-        return {m_EngineCard.get(), m_LocalCard.get(), m_HostCard.get(), m_JoinCard.get(), m_ImportCard.get(), m_SettingsButton.get()};
+        return {m_EngineCard.get(), m_LocalCard.get(), m_HostCard.get(), m_JoinCard.get(), m_ImportCard.get()};
     }
 
     if (bannerVisible() && answerable()) {
@@ -589,7 +619,11 @@ void MobileApp::release(sf::Vector2f position) {
     std::vector<Tap> taps;
 
     if (m_Home) {
-        taps.push_back({m_ContinueArea, [this]() { continueSaved(); }});
+        taps.push_back({m_MenuArea, [this]() { openMenu(); }});
+        taps.push_back({m_ContinueArea, [this]() {
+            if (m_Parked || m_Saved) continueSaved();
+            else openNewGame(NewGameTab::Engine);
+        }});
     } else {
         taps.push_back({m_NewArea, [this]() { leaveOnlineFirst([this]() { openNewGame(NewGameTab::Engine); }); }});
         taps.push_back({m_TitleArea, [this]() { goHome(); }});
@@ -665,6 +699,8 @@ void MobileApp::TouchMove(sf::Vector2i position) {
     if (m_Gesture == Gesture::Pending && std::hypot(total.x, total.y) > unit(Slop)) m_Gesture = Gesture::Scroll;
     if (m_Gesture != Gesture::Scroll) return;
 
+    closeTextBox();
+
     if (m_ScrollingStrip) {
         m_StripScroll -= step.x;
         m_Moved = step.x;
@@ -693,6 +729,9 @@ void MobileApp::TouchUp(sf::Vector2i position) {
             break;
         }
 
+        // a tap anywhere else puts the keyboard away
+        if (m_Field && !m_Field->Rect().contains(point)) closeTextBox();
+
         press(point);
         release(point);
         break;
@@ -712,8 +751,7 @@ void MobileApp::TouchUp(sf::Vector2i position) {
 
 bool MobileApp::Back() {
     if (m_Field) {
-        m_Field = nullptr;
-        Android::CloseTextBox();
+        closeTextBox();
         return true;
     }
 
@@ -786,31 +824,98 @@ void MobileApp::Render(sf::RenderTarget& target) const {
 void MobileApp::renderHome(const UI::Painter& painter) const {
     const UI::Palette& pal = m_Ctx.Pal;
     const float width = static_cast<float>(m_Screen.x), top = m_Header.position.y;
+    const float pad = unit(12.f);
+    const bool waiting = m_Parked || m_Saved;
+    const bool touching = m_Gesture == Gesture::Pending || m_Gesture == Gesture::Held;
 
+    const auto pressed = [&](const sf::FloatRect& area) {
+        return !m_Sheet && touching && area.contains(m_Finger);
+        };
+    sf::Color soft = pal.Accent;
+    soft.a = 40;
+
+    // a board fading out behind the top of the screen
+    const float cell = width / 8.f;
+    for (int row = 0; row < 4; ++row) {
+        for (int file = row % 2; file < 8; file += 2) {
+            sf::Color square = pal.Accent;
+            square.a = static_cast<std::uint8_t>(20 - row * 5);
+            painter.Fill(Rect(static_cast<float>(file) * cell, static_cast<float>(row) * cell, cell, cell), square);
+        }
+    }
+
+    // ---- header, laid out like the game screen's
+    float x = pad + unit(4.f);
     if (m_HasLogo) {
         sf::Sprite logo(m_Logo);
-        const float scale = unit(72.f) / static_cast<float>(m_Logo.getSize().x);
+        const float scale = unit(28.f) / static_cast<float>(m_Logo.getSize().x);
         logo.setScale({scale, scale});
-        logo.setPosition({width / 2.f - unit(36.f), top + unit(24.f)});
+        logo.setPosition({x, top + unit(12.f)});
         painter.Target.draw(logo);
+        x += unit(36.f);
     }
+    painter.Display("Chess++", Rect(x, top + unit(4.f), width, unit(44.f)), m_Ctx.FontPx(20.f), pal.Text);
 
-    painter.Display("Chess++", Rect(0.f, top + unit(102.f), width, unit(32.f)), m_Ctx.FontPx(26.f), pal.Text, UI::Align::Center);
-    painter.Text(greeting(width - unit(24.f)), Rect(0.f, top + unit(138.f), width, unit(24.f)), m_Ctx.FontPx(14.f), pal.TextDim, UI::Align::Center);
+    painter.Round(m_MenuArea, pal.Raised, unit(12.f));
+    painter.Icon(UI::Icon::Menu, Rect(m_MenuArea.position.x + unit(11.f), m_MenuArea.position.y + unit(11.f), unit(22.f), unit(22.f)), pal.Text);
 
-    if (m_Saved || m_Parked) {
-        painter.Round(m_ContinueArea, pal.Raised, unit(10.f));
-        painter.Ring(m_ContinueArea, pal.Accent, unit(10.f), unit(1.5f));
-        m_Thumbnail->Render(painter, {-1, -1});
+    const float y = top + unit(HeaderHeight + 8.f);
+    painter.Text(m_Ctx.Fit(greeting(width - 2.f * pad), m_Ctx.FontPx(24.f), width - 2.f * pad, true), Rect(pad + unit(4.f), y, width, unit(32.f)), m_Ctx.FontPx(24.f), pal.Text, UI::Align::Left, true);
+    painter.Text(waiting ? "Your game is waiting." : "Ready for a game?", Rect(pad + unit(4.f), y + unit(32.f), width, unit(20.f)), m_Ctx.FontPx(14.f), pal.TextDim);
 
-        const float x = m_ContinueArea.position.x + unit(116.f), room = m_ContinueArea.size.x - unit(124.f);
-        const float y = m_ContinueArea.position.y;
+    // ---- the large card: the board and what to do with it
+    painter.Round(m_ContinueArea, pressed(m_ContinueArea) ? pal.RaisedHover : pal.Panel, unit(18.f));
+    painter.Ring(m_ContinueArea, pal.Border, unit(18.f), unit(1.f));
+    m_Thumbnail->Render(painter, {-1, -1});
 
-        painter.Text("Continue", Rect(x, y + unit(30.f), room, unit(24.f)), m_Ctx.FontPx(18.f), pal.Accent, UI::Align::Left, true);
-        painter.Text(m_Ctx.Fit(continueNote(), m_Ctx.FontPx(13.f), room), Rect(x, y + unit(58.f), room, unit(20.f)), m_Ctx.FontPx(13.f), pal.TextDim);
-    }
+    // the words sit beside the board, centred on it
+    const float hero = m_ContinueArea.size.y;
+    const float left = m_ContinueArea.position.x + hero, room = m_ContinueArea.size.x - hero - unit(12.f);
+    const float at = m_ContinueArea.position.y + (hero - unit(176.f)) / 2.f;
 
-    for (const UI::Button* button : buttons()) button->Render(painter);
+    painter.Text(waiting ? "Continue" : "New game", Rect(left, at + unit(30.f), room, unit(26.f)), m_Ctx.FontPx(20.f), pal.Text, UI::Align::Left, true);
+
+    // "Engine game, move 12" reads better over two lines than cut short
+    const std::string note = waiting ? continueNote() : "Against the engine";
+    const std::size_t comma = note.find(", ");
+    const auto line = [&](const std::string& text, float down) {
+        painter.Text(m_Ctx.Fit(text, m_Ctx.FontPx(13.f), room), Rect(left, at + unit(down), room, unit(18.f)), m_Ctx.FontPx(13.f), pal.TextDim);
+        };
+    line(note.substr(0, comma), 60.f);
+    if (comma != std::string::npos) line(note.substr(comma + 2), 79.f);
+
+    const sf::FloatRect action = Rect(left, at + unit(116.f), std::min(room, unit(132.f)), unit(40.f));
+    painter.Round(action, pal.Accent, unit(20.f));
+    painter.Text(waiting ? "Resume" : "Play", action, m_Ctx.FontPx(15.f), pal.OnAccent, UI::Align::Center, true);
+
+    painter.Text("PLAY", Rect(pad + unit(4.f), m_ContinueArea.position.y + hero + unit(14.f), width, unit(16.f)), m_Ctx.FontPx(11.f), pal.TextDim, UI::Align::Left, true);
+
+    // ---- the ways to play
+    const auto badge = [&](UI::Icon icon, float badgeX, float badgeY) {
+        painter.Round(Rect(badgeX, badgeY, unit(38.f), unit(38.f)), soft, unit(12.f));
+        painter.Icon(icon, Rect(badgeX + unit(7.f), badgeY + unit(7.f), unit(24.f), unit(24.f)), pal.Accent);
+        };
+    const auto tile = [&](const UI::Button& button, UI::Icon icon, const char* title, const char* text, bool wide) {
+        const sf::FloatRect& area = button.Rect();
+        const float ax = area.position.x, ay = area.position.y;
+
+        painter.Round(area, pressed(area) ? pal.RaisedHover : pal.Panel, unit(16.f));
+        painter.Ring(area, pal.Border, unit(16.f), unit(1.f));
+        badge(icon, ax + unit(12.f), ay + unit(wide ? 13.f : 12.f));
+
+        // icon at the top, words at the foot
+        const float textX = ax + unit(wide ? 62.f : 14.f), textY = wide ? ay + unit(13.f) : ay + area.size.y - unit(44.f);
+        const float fit = area.size.x - (textX - ax) - unit(10.f);
+
+        painter.Text(title, Rect(textX, textY, fit, unit(20.f)), m_Ctx.FontPx(15.f), pal.Text, UI::Align::Left, true);
+        painter.Text(m_Ctx.Fit(text, m_Ctx.FontPx(12.f), fit), Rect(textX, textY + unit(20.f), fit, unit(18.f)), m_Ctx.FontPx(12.f), pal.TextDim);
+        };
+
+    tile(*m_EngineCard, UI::Icon::Cpu, "Engine", "Play the computer", false);
+    tile(*m_LocalCard, UI::Icon::Users, "Local", "Two on one phone", false);
+    tile(*m_HostCard, UI::Icon::Host, "Host", "Invite a friend", false);
+    tile(*m_JoinCard, UI::Icon::Join, "Join", "Enter a code", false);
+    tile(*m_ImportCard, UI::Icon::Import, "Import PGN", "Review a saved game", true);
 }
 
 void MobileApp::renderGame(const UI::Painter& painter) const {

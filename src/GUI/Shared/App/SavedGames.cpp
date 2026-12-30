@@ -216,15 +216,12 @@ void GameController::goHome() {
 }
 
 void GameController::returnToGame() {
-    const Chess::Board before = m_BoardView.Source().ViewBoard();
-
     m_Home = false;
     m_Parked = false;
 
     m_BoardView.NewGame();
     m_BoardView.SetFlipped(review() ? m_ParkedFlipped : m_Mode != GameMode::Local && m_PlayerColor == Chess::PieceColor::Black);
     m_BoardView.SetSource(m_Game);
-    m_BoardView.AnimateJump(before);
     onGameShown();
 
     if (m_ResultDue) {

@@ -81,6 +81,10 @@ private:
     void openShare();
     void syncControls();
     void syncTextBox();
+    void closeTextBox();
+    // where the phone's box goes over the picked field
+    [[nodiscard]]
+    sf::IntRect fieldArea() const;
     void syncStrip();
     void press(sf::Vector2f position);
     void release(sf::Vector2f position);
@@ -113,7 +117,7 @@ private:
     std::vector<UI::Button*> m_Bottom;
 
     // home screen
-    std::unique_ptr<UI::Button> m_EngineCard, m_LocalCard, m_HostCard, m_JoinCard, m_ImportCard, m_SettingsButton;
+    std::unique_ptr<UI::Button> m_EngineCard, m_LocalCard, m_HostCard, m_JoinCard, m_ImportCard;
     std::unique_ptr<BoardView> m_Thumbnail;
     sf::Texture m_Logo;
     bool m_HasLogo{false};

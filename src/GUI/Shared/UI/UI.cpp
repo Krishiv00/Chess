@@ -1,10 +1,9 @@
-#include "GUI/Shared/UI/UI.hpp"
-
 #include <algorithm>
 #include <cmath>
 #include <cctype>
 #include <sstream>
 
+#include "GUI/Shared/UI/UI.hpp"
 #include "GUI/Shared/UI/Widgets.hpp"
 #include "GUI/Shared/Platform.hpp"
 #include "GUI/Shared/Tables.hpp"
@@ -53,7 +52,7 @@ UI::Palette UI::Palette::FromAccent(sf::Color base) {
 
     accent.a = 255;
 
-    const sf::Color dark(27, 26, 24);
+    const sf::Color dark(22, 22, 24);
 
     palette.Accent = accent;
     palette.AccentHover = Lighten(accent, 0.15f);
@@ -1267,6 +1266,8 @@ void TextField::Update(float deltaTime, sf::Vector2f mouse) {
 }
 
 void TextField::Render(const Painter& painter) const {
+    if (m_External) return;
+
     const Palette& pal = m_Ctx.Pal;
     const float radius = m_Ctx.Px(8.f);
 

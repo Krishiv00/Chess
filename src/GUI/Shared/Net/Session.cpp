@@ -1,5 +1,3 @@
-#include "GUI/Shared/Net/Session.hpp"
-
 #include <algorithm>
 #include <atomic>
 #include <cctype>
@@ -12,6 +10,8 @@
 #include <type_traits>
 
 #include "SFML/Config.hpp"
+
+#include "GUI/Shared/Net/Session.hpp"
 #include "GUI/Shared/Tables.hpp"
 
 using namespace Tables::Network;

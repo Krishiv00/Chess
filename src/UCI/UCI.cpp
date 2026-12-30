@@ -1,5 +1,3 @@
-#include "UCI/UCI.hpp"
-
 #include <algorithm>
 #include <charconv>
 #include <iostream>
@@ -8,6 +6,7 @@
 #include <sstream>
 #include <vector>
 
+#include "UCI/UCI.hpp"
 #include "Chess/MoveGen.hpp"
 
 #pragma region Utils

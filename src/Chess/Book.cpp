@@ -1,8 +1,8 @@
-#include "Chess/Book.hpp"
-
 #include <algorithm>
 #include <bit>
 #include <random>
+
+#include "Chess/Book.hpp"
 
 using namespace Chess;
 

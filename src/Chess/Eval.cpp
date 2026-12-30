@@ -1,7 +1,6 @@
-#include "Chess/Eval.hpp"
-
 #include <cstdlib>
 
+#include "Chess/Eval.hpp"
 #include "Chess/MoveGen.hpp"
 
 using namespace Chess;

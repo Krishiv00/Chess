@@ -1,6 +1,3 @@
-#include "GUI/Desktop/Window.hpp"
-#include "GUI/Shared/Platform.hpp"
-
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -8,6 +5,8 @@
 #include <thread>
 #include <type_traits>
 
+#include "GUI/Desktop/Window.hpp"
+#include "GUI/Shared/Platform.hpp"
 #include "GUI/Shared/Tables.hpp"
 
 // system headers last, their macros must not reach the headers above

@@ -19,12 +19,17 @@ int Android::KeyboardHeight() {
     return 0;
 }
 
-void Android::OpenTextBox(sf::IntRect, std::string_view text, bool multiline, int) {
+void Android::OpenTextBox(sf::IntRect, std::string_view text, std::string_view, bool multiline, int, const TextStyle&) {
     s_Text = std::string(text);
     s_Multiline = multiline;
 }
 
 void Android::MoveTextBox(sf::IntRect) {}
+
+// there is no box of its own here, the app keeps drawing its field
+bool Android::TextBoxShown() {
+    return false;
+}
 
 std::optional<std::string> Android::TextBoxText() {
     return s_Text;

@@ -4,6 +4,7 @@
 #include <string>
 #include <string_view>
 
+#include "SFML/Graphics/Color.hpp"
 #include "SFML/Graphics/Rect.hpp"
 #include "SFML/Window/VideoMode.hpp"
 
@@ -21,8 +22,17 @@ namespace Android {
     [[nodiscard]]
     int KeyboardHeight();
 
+    // how the app draws a field, so the phone's box can look the same, in pixels
+    struct TextStyle {
+        int TextSize{0}, PadX{0}, PadY{0}, Radius{0}, Stroke{0};
+        sf::Color Fill, Border, Text, Hint;
+    };
+
     // the phone's own text box, one at a time
-    void OpenTextBox(sf::IntRect area, std::string_view text, bool multiline, int maxLength);
+    void OpenTextBox(sf::IntRect area, std::string_view text, std::string_view hint, bool multiline, int maxLength, const TextStyle& style);
+    // true once it is on screen and in place
+    [[nodiscard]]
+    bool TextBoxShown();
     void MoveTextBox(sf::IntRect area);
     // empty once the player has closed it
     [[nodiscard]]

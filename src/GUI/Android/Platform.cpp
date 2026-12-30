@@ -1,7 +1,5 @@
-#include "GUI/Shared/Platform.hpp"
-#include "GUI/Android/System.hpp"
-
 #include <algorithm>
+#include <cstdint>
 #include <thread>
 
 #include <unistd.h>
@@ -11,6 +9,9 @@
 #include <jni.h>
 
 #include "SFML/System/NativeActivity.hpp"
+
+#include "GUI/Shared/Platform.hpp"
+#include "GUI/Android/System.hpp"
 
 namespace {
     // stays attached until the thread ends
@@ -176,15 +177,35 @@ int Android::KeyboardHeight() {
     return call.Env->CallIntMethod(call.Activity, call.Method("keyboardHeight", "()I"));
 }
 
-void Android::OpenTextBox(sf::IntRect area, std::string_view text, bool multiline, int maxLength) {
+void Android::OpenTextBox(sf::IntRect area, std::string_view text, std::string_view hint, bool multiline, int maxLength, const TextStyle& style) {
     const Call call;
     if (!call) return;
 
+    // Android wants colors as ARGB
+    const auto argb = [](sf::Color c) {
+        return static_cast<jint>((std::uint32_t{c.a} << 24) | (std::uint32_t{c.r} << 16) | (std::uint32_t{c.g} << 8) | c.b);
+        };
+    const jint values[] = {
+        style.TextSize, style.PadX, style.PadY, style.Radius, style.Stroke,
+        argb(style.Fill), argb(style.Border), argb(style.Text), argb(style.Hint)
+    };
+
+    const jintArray look = call.Env->NewIntArray(9);
+    if (!look) return;
+    call.Env->SetIntArrayRegion(look, 0, 9, values);
+
     call.Env->CallVoidMethod(
-        call.Activity, call.Method("openTextBox", "(IIII[BZI)V"),
+        call.Activity, call.Method("openTextBox", "(IIII[B[BZI[I)V"),
         area.position.x, area.position.y, area.size.x, area.size.y,
-        call.Bytes(text), static_cast<jboolean>(multiline), maxLength
+        call.Bytes(text), call.Bytes(hint), static_cast<jboolean>(multiline), maxLength, look
     );
+}
+
+bool Android::TextBoxShown() {
+    const Call call;
+    if (!call) return false;
+
+    return call.Env->CallBooleanMethod(call.Activity, call.Method("textBoxShown", "()Z"));
 }
 
 void Android::MoveTextBox(sf::IntRect area) {

@@ -8,6 +8,10 @@ int main() {
     sf::RenderWindow window(Android::WindowMode(), "Chess++");
     window.setFramerateLimit(60);
 
+    // the splash screen's color, so nothing flashes while the app loads
+    window.clear(UI::Palette().Window);
+    window.display();
+
     MobileApp app;
     app.SetScreen(window.getSize());
 

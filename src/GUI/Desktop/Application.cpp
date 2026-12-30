@@ -1,7 +1,6 @@
-#include "GUI/Desktop/Application.hpp"
-
 #include <algorithm>
 
+#include "GUI/Desktop/Application.hpp"
 #include "GUI/Shared/Tables.hpp"
 
 using namespace Tables::Panel;

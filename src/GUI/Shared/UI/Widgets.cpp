@@ -1,8 +1,8 @@
-#include "GUI/Shared/UI/Widgets.hpp"
-
 #include <algorithm>
 #include <cstdlib>
 #include <numbers>
+
+#include "GUI/Shared/UI/Widgets.hpp"
 #include "GUI/Shared/Tables.hpp"
 
 using namespace Tables::Widgets;

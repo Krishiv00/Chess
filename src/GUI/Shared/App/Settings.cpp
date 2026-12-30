@@ -1,5 +1,3 @@
-#include "GUI/Shared/App/Settings.hpp"
-
 #include <algorithm>
 #include <charconv>
 #include <cstdint>
@@ -7,6 +5,7 @@
 #include <type_traits>
 #include <unordered_map>
 
+#include "GUI/Shared/App/Settings.hpp"
 #include "GUI/Shared/Platform.hpp"
 #include "GUI/Shared/Tables.hpp"
 

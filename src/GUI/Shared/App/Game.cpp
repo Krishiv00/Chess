@@ -1,6 +1,6 @@
-#include "GUI/Shared/App/Game.hpp"
-
 #include <algorithm>
+
+#include "GUI/Shared/App/Game.hpp"
 
 void Game::updateResult() {
     m_Result = GameResult::None;

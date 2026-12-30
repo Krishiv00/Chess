@@ -1,9 +1,8 @@
-#include "Chess/Board.hpp"
-
 #include <algorithm>
 #include <random>
 #include <unordered_set>
 
+#include "Chess/Board.hpp"
 #include "Chess/MoveGen.hpp"
 #include "Chess/Tables.hpp"
 

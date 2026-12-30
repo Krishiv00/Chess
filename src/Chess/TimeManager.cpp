@@ -1,9 +1,8 @@
-#include "Chess/TimeManager.hpp"
-
 #include <algorithm>
 #include <cmath>
 #include <limits>
 
+#include "Chess/TimeManager.hpp"
 #include "Chess/Eval.hpp"
 
 using namespace Chess;

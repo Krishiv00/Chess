@@ -1,7 +1,6 @@
-#include "GUI/Desktop/Application.hpp"
-
 #include <algorithm>
 
+#include "GUI/Desktop/Application.hpp"
 #include "GUI/Shared/Tables.hpp"
 
 using namespace Tables::Panel;
@@ -32,7 +31,7 @@ void Application::buildPanel() {
     m_ContinueButton->SetActive(true);
 
     card("Engine", "Play the computer", Icon::Cpu, [this]() { leaveOnlineFirst([this]() { openNewGame(NewGameTab::Engine); }); });
-    card("Local", "Two players, one screen", Icon::Users, [this]() { leaveOnlineFirst([this]() { (void)startNewGame(GameMode::Local, false, "", m_Settings.Minutes); }); });
+    card("Local", "Two players, one screen", Icon::Users, [this]() { leaveOnlineFirst([this]() { openNewGame(NewGameTab::Local); }); });
     card("Host", "Invite a friend with a code", Icon::Host, [this]() { leaveOnlineFirst([this]() { openNewGame(NewGameTab::Host); }); });
     card("Join", "Enter a friend's code", Icon::Join, [this]() { leaveOnlineFirst([this]() { openNewGame(NewGameTab::Join); }); });
     card("Import PGN", "Review a saved game", Icon::Import, [this]() { leaveOnlineFirst([this]() { openImport(); }); });

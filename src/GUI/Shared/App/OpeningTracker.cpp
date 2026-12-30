@@ -1,6 +1,6 @@
-#include "GUI/Shared/App/OpeningTracker.hpp"
-
 #include <algorithm>
+
+#include "GUI/Shared/App/OpeningTracker.hpp"
 
 using namespace Chess;
 

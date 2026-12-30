@@ -15,6 +15,8 @@ def code = Math.max(1, numbers[0] * 10000 + numbers[1] * 100 + numbers[2])
 def keystore = System.getenv('ANDROID_KEYSTORE_FILE')
 def keystorePassword = System.getenv('ANDROID_KEYSTORE_PASSWORD')
 
+def testBuild = findProperty('testBuild') != null
+
 def launcherRes = layout.buildDirectory.dir('generated/launcher').get().asFile
 def icon = new File(repo, config.icon)
 if (!icon.exists()) throw new GradleException("No icon at ${icon}, see icon= in app.properties")
@@ -31,7 +33,7 @@ android {
     ndkVersion config.ndkVersion
 
     defaultConfig {
-        applicationId config.applicationId
+        applicationId config.applicationId + (testBuild ? '.test' : '')
         minSdk config.minSdk as int
         targetSdk config.targetSdk as int
         versionCode code
@@ -45,12 +47,10 @@ android {
             installLocation: config.installLocation
         ]
 
-        resValue 'string', 'app_name', config.appName
+        resValue 'string', 'app_name', config.appName + (testBuild ? ' Test' : '')
         resValue 'string', 'app_description', config.description
         resValue 'color', 'icon_background', config.iconBackground
         resValue 'color', 'window_background', config.windowBackground
-        resValue 'color', 'text_box_background', config.textBoxColor
-        resValue 'color', 'text_box_text', config.textColor
         resValue 'color', 'accent', config.accentColor
         resValue 'bool', 'dark_bar_icons', config.darkBarIcons
         resValue 'fraction', 'icon_inset', config.iconInset
