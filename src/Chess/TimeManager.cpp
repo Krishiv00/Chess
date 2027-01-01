@@ -15,6 +15,8 @@ static constexpr inline const int DecidedScore = 700;
 static constexpr inline const float WonScale = 0.5f;
 static constexpr inline const float FreeMaterialEase = 0.25f;
 static constexpr inline const int EasyMinDepth = 8;
+// the share of the soft budget an ordinary position gets before it is stretched or cut
+static constexpr inline const double ClockBase = 0.815;
 // bounds on how far one position can shrink or stretch its time
 static constexpr inline const float MinScale = 0.3f;
 static constexpr inline const float MaxScale = 2.5f;
@@ -24,9 +26,9 @@ static constexpr inline const double MoveHorizon = 50.51;
 // stockfish score units per centipawn, roughly
 static constexpr inline const double ScoreUnit = 3.5;
 // share of stockfish's base budget to aim for, lower keeps more clock in reserve
-static constexpr inline const double SoftShare = 0.5;
+static constexpr inline const double SoftShare = 0.7;
 // share the hard limit is a multiple of, apart so the longest think doesn't grow with the target
-static constexpr inline const double StretchShare = 0.35;
+static constexpr inline const double StretchShare = 0.55;
 // low on the clock one move gets at most this share of it, plus most of the increment
 static constexpr inline const double LowClockShare = 0.05;
 static constexpr inline const double LowClockIncrement = 0.75;
@@ -96,10 +98,7 @@ void SoftLimit::observeClock(const IterationResult& result) noexcept {
     m_RootChanges = m_RootChanges / 2.f + static_cast<float>(result.BestMoveChanges);
     const double instability = 1.077 + 2.229 * m_RootChanges;
 
-    // nearly all nodes under one move, the rest were easy to refute
-    const double effort = std::clamp(0.969 + (result.RootEffort - 0.758) * (0.714 - 0.969) / (1.0451 - 0.758), 0.693, 0.838);
-
-    m_ClockScale = static_cast<float>(falling * reduction * instability * effort);
+    m_ClockScale = static_cast<float>(ClockBase * falling * reduction * instability);
 
     m_Scores[m_ScoreSlot] = result.Score;
     m_ScoreSlot = (m_ScoreSlot + 1) % static_cast<int>(std::size(m_Scores));

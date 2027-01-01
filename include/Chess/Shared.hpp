@@ -106,7 +106,7 @@ namespace Chess {
         [[nodiscard]]
         // besides the squares, only the promotion piece matters
         inline bool operator==(Move other) const noexcept {
-            if (StartingSquare != other.StartingSquare || TargetSquare != other.TargetSquare) return false;
+            if ((StartingSquare ^ other.StartingSquare) | (TargetSquare ^ other.TargetSquare)) return false;
             if (!IsPromotion(Flag) || !IsPromotion(other.Flag)) return true;
 
             return (static_cast<uint8_t>(Flag) & FlagGroupMask) == (static_cast<uint8_t>(other.Flag) & FlagGroupMask);

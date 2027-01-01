@@ -56,6 +56,10 @@ namespace Chess::MoveGen {
     void Legal(const Board& board, uint64_t checkMask, Move* out, unsigned int& count);
     void Captures(const Board& board, uint64_t checkMask, Move* out, unsigned int& count);
 
+    // like Legal but without MoveFlag::Check, which FlagChecks can add to the moves that need it
+    void LegalUnflagged(const Board& board, uint64_t checkMask, Move* out, unsigned int& count);
+    void FlagChecks(const Board& board, Move* moves, unsigned int count);
+
     void QueenPromotions(const Board& board, uint64_t checkMask, Move* out, unsigned int& count);
 
     // ~0 no check, 0 double check, else squares that capture or block the checker

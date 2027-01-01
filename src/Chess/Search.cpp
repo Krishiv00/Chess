@@ -433,11 +433,21 @@ static inline int DepthReduction(int depth, int moveNumber) noexcept {
 }
 
 static inline void PickBestMove(ScoredMove* moves, unsigned int count, unsigned int start) noexcept {
-    unsigned int best = start;
+    // score in the high half, position counted down in the low half so the earliest of equals wins
+    const auto key = [&](unsigned int j) {
+        return (static_cast<int64_t>(moves[j].Score) << 32) | (MaxLegalMoves - j);
+        };
 
+    int64_t bestKey = key(start);
     for (unsigned int j = start + 1u; j < count; ++j) {
-        if (moves[j].Score > moves[best].Score) best = j;
+        bestKey = std::max(bestKey, key(j));
+#if defined(__GNUC__)
+        // keeps the loop scalar, vectorising it costs more than it saves on lists this short
+        __asm__("" : "+r"(bestKey));
+#endif
     }
+
+    const unsigned int best = MaxLegalMoves - static_cast<uint32_t>(bestKey);
 
     if (best != start) std::swap(moves[start], moves[best]);
 }
@@ -634,7 +644,7 @@ private:
 
         for (unsigned int i = 1u; i < count; ++i) sum += *entries[i];
 
-        return sum / (CorrGrain * 6);
+        return sum / CorrectionDivisor;
     }
 
     [[nodiscard]]
@@ -710,7 +720,7 @@ private:
 #pragma region Move Ranking
 
     [[nodiscard]]
-        int see(const Board& b, Move move) const;
+        bool see(const Board& b, Move move, int threshold) const;
 
     [[nodiscard]]
     int scoreMove(const Board& b, Move move) const noexcept;
@@ -746,8 +756,8 @@ public:
     }
 
     [[nodiscard]]
-    inline int Exchange(const Board& board, Move move) const {
-        return see(board, move); // material won or lost
+    inline bool Wins(const Board& board, Move move, int material) const {
+        return see(board, move, material);
     }
 
     [[nodiscard]]
@@ -820,98 +830,100 @@ static constexpr inline bool IsUnderPromotion(MoveFlag flag) noexcept {
 
 #pragma region SEE
 
-[[nodiscard]]
-static uint64_t SeeAttackers(
-    const Board& b, int pos, uint64_t knights, uint64_t diagSliders,
-    uint64_t orthSliders, uint64_t kings, uint64_t occupancy
-) noexcept {
-    return occupancy & (
-        // white pawn attackers sit where a black pawn on pos would attack
-        (MoveGen::LUTs::PawnAttacks[1][pos] & b.GetPieceMask(Idx::Pawn)) |
-        // black pawn attackers sit where a white pawn on pos would attack
-        (MoveGen::LUTs::PawnAttacks[0][pos] & b.GetPieceMask(Idx::Black + Idx::Pawn)) |
-        // attackers of pos still on the board
-        (MoveGen::LUTs::KnightAttacks[pos] & knights) |
-        (MoveGen::MagicBitboard::DiagonalAttacks(pos, occupancy) & diagSliders) |
-        (MoveGen::MagicBitboard::OrthogonalAttacks(pos, occupancy) & orthSliders) |
-        (MoveGen::LUTs::KingAttacks[pos] & kings)
-    );
-}
-
-int Worker::see(const Board& b, Move move) const {
+// static exchange evaluation: does the capture sequence on the target square net at least
+// threshold? both sides capture with their cheapest piece and may stop when it suits them.
+// answered without playing out more of the exchange than it takes
+bool Worker::see(const Board& b, Move move, int threshold) const {
     const bool isEnPassant = HasFlag(move.Flag, MoveFlag::EnPassant);
-
     const int toSq = move.TargetSquare;
     const int fromSq = move.StartingSquare;
 
     const PieceType capturedType = isEnPassant ? PieceType::Pawn : b.GetPieceAt(toSq).Type;
 
-    // static exchange evaluation
-    // play out every capture on this square, cheapest attacker first
-    // gain[d] is the balance for whoever made capture d, if it stopped there
-    int gain[32];
-    int depth = 0;
-    gain[0] = capturedType == PieceType::None ? 0 : PieceValue[static_cast<int>(capturedType)];
+    const auto value = [](PieceType type) {
+        return type == PieceType::King ? SeeKingValue : PieceValue[static_cast<int>(type)];
+        };
+
+    // short even if the piece is never taken back
+    int swap = (capturedType == PieceType::None ? 0 : value(capturedType)) - threshold;
+    if (swap < 0) return false;
+
+    // enough even if it is lost for nothing
+    const Piece mover = b.GetPieceAt(fromSq);
+    swap = value(mover.Type) - swap;
+    if (swap <= 0) return true;
 
     // occupancy with attacker and ep victim
     uint64_t occ = b.GetOccupancyMap() & ~IndexToMask(fromSq);
     if (isEnPassant) occ &= ~IndexToMask(EnPassantVictim(move));
 
-    const uint64_t bishopsMask = b.GetPieceMask(Idx::Bishop) | b.GetPieceMask(Idx::Black + Idx::Bishop);
-    const uint64_t knightsMask = b.GetPieceMask(Idx::Knight) | b.GetPieceMask(Idx::Black + Idx::Knight);
-    const uint64_t rooksMask = b.GetPieceMask(Idx::Rook) | b.GetPieceMask(Idx::Black + Idx::Rook);
-    const uint64_t queensMask = b.GetPieceMask(Idx::Queen) | b.GetPieceMask(Idx::Black + Idx::Queen);
-    const uint64_t kingsMask = b.GetPieceMask(Idx::King) | b.GetPieceMask(Idx::Black + Idx::King);
+    const auto both = [&](int type) { return b.GetPieceMask(type) | b.GetPieceMask(Idx::Black + type); };
 
-    const uint64_t diagSliders = bishopsMask | queensMask;
-    const uint64_t orthSliders = rooksMask | queensMask;
+    const uint64_t diagSliders = both(Idx::Bishop) | both(Idx::Queen);
+    const uint64_t orthSliders = both(Idx::Rook) | both(Idx::Queen);
+
+    uint64_t attackers = occ & (
+        // white pawn attackers sit where a black pawn on toSq would attack, and the other way round
+        (MoveGen::LUTs::PawnAttacks[1][toSq] & b.GetPieceMask(Idx::Pawn)) |
+        (MoveGen::LUTs::PawnAttacks[0][toSq] & b.GetPieceMask(Idx::Black + Idx::Pawn)) |
+        (MoveGen::LUTs::KnightAttacks[toSq] & both(Idx::Knight)) |
+        (MoveGen::LUTs::KingAttacks[toSq] & both(Idx::King)) |
+        (MoveGen::MagicBitboard::DiagonalAttacks(toSq, occ) & diagSliders) |
+        (MoveGen::MagicBitboard::OrthogonalAttacks(toSq, occ) & orthSliders)
+    );
 
     static constexpr PieceType Order[] = {
         PieceType::Pawn, PieceType::Knight, PieceType::Bishop,
         PieceType::Rook, PieceType::Queen, PieceType::King
     };
 
-    uint64_t attackers = SeeAttackers(b, toSq, knightsMask, diagSliders, orthSliders, kingsMask, occ);
-    PieceType lastMoved = b.GetPieceAt(fromSq).Type;
-    PieceColor side = InvertColor(b.GetPieceAt(fromSq).Color);
+    PieceColor side = mover.Color;
+    bool result = true;
 
     while (true) {
+        side = InvertColor(side);
         const int colorOff = side == PieceColor::Black ? Idx::Black : 0;
 
         // least valuable attacker of side
         uint64_t attacker = 0ull;
-        PieceType attackerType = PieceType::None;
+        PieceType type = PieceType::None;
 
         for (const PieceType pt : Order) {
-            if (uint64_t candidates = attackers & b.GetPieceMask(static_cast<int>(pt) + colorOff)) {
+            if (const uint64_t candidates = attackers & b.GetPieceMask(static_cast<int>(pt) + colorOff)) {
                 // lowest set bit
                 attacker = candidates & ~(candidates - 1);
-                attackerType = pt;
-
+                type = pt;
                 break;
             }
         }
 
         if (!attacker) break;
 
-        gain[depth + 1] = (lastMoved == PieceType::King ? SeeKingValue : PieceValue[static_cast<int>(lastMoved)]) - gain[depth];
-        ++depth;
+        result = !result;
+
+        // the king can only take if nothing takes it back
+        if (type == PieceType::King) {
+            const uint64_t theirs = b.GetOccupancyMap(InvertColor(side));
+            return (attackers & theirs) ? !result : result;
+        }
+
+        swap = value(type) - swap;
+        if (swap < static_cast<int>(result)) break;
 
         occ &= ~attacker;
-        lastMoved = attackerType;
-        // recompute, a slider may be uncovered
-        attackers = SeeAttackers(b, toSq, knightsMask, diagSliders, orthSliders, kingsMask, occ);
 
-        side = InvertColor(side);
+        // a slider behind the piece that just captured may now reach the square
+        if (type == PieceType::Pawn || type == PieceType::Bishop || type == PieceType::Queen) {
+            attackers |= MoveGen::MagicBitboard::DiagonalAttacks(toSq, occ) & diagSliders;
+        }
+        if (type == PieceType::Rook || type == PieceType::Queen) {
+            attackers |= MoveGen::MagicBitboard::OrthogonalAttacks(toSq, occ) & orthSliders;
+        }
+
+        attackers &= occ;
     }
 
-    // walk back, each side only recaptures if it pays
-    while (depth > 0) {
-        gain[depth - 1] = -std::max(-gain[depth - 1], gain[depth]);
-        --depth;
-    }
-
-    return gain[0];
+    return result;
 }
 
 #pragma region Move Ranking
@@ -1067,7 +1079,7 @@ int Worker::quiescence(const Board& b, int alpha, int beta, int ply) {
             if (standPat + gain + deltaMargin < alpha) continue;
 
             // skip captures that lose by SEE
-            if (!IsPromotion(move.Flag) && see(b, move) < 0) continue;
+            if (!IsPromotion(move.Flag) && !see(b, move, 0)) continue;
         }
 
         int moveScore = scoreMove(b, move);
@@ -1276,7 +1288,6 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
         depth >= NullMinDepth &&
         std::abs(beta) < MateThreshold &&
         pruneEval >= beta &&
-        endgameWeight < NullMaxEndgameWeight &&
         // not with only pawns + king, zugzwang
         (b.GetPieceMask(myOff + Idx::Bishop) | b.GetPieceMask(myOff + Idx::Knight) | b.GetPieceMask(myOff + Idx::Rook) | b.GetPieceMask(myOff + Idx::Queen))
     ) {
@@ -1317,7 +1328,7 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
         for (unsigned int i = 0; i < numCaptures; ++i) {
             const Move move = captureMoves[i];
 
-            if (IsUnderPromotion(move.Flag) || see(b, move) < probcutBeta - pruneEval) {
+            if (IsUnderPromotion(move.Flag) || !see(b, move, probcutBeta - pruneEval)) {
                 continue;
             }
 
@@ -1388,24 +1399,43 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
         }
     }
 
-    // generate and score
+    UninitArray<Move, MaxLegalMoves> legalMoves;
+    unsigned int numLegal = 0u;
+    MoveGen::LegalUnflagged(b, checkMask, legalMoves, numLegal);
 
     UninitArray<ScoredMove, MaxLegalMoves> moves;
     unsigned int numMoves = 0u;
 
-    {
-        UninitArray<Move, MaxLegalMoves> legalMoves;
-        unsigned int numLegal = 0u;
+    // orders the moves from index first on, appending them to the ones already in the list
+    const auto scoreRest = [&](unsigned int first) noexcept {
+        MoveGen::FlagChecks(b, legalMoves + first, numLegal - first);
 
-        MoveGen::Legal(b, checkMask, legalMoves, numLegal);
+        // squares where a piece would be hit by something cheaper, per piece type
+        uint64_t cheaper[6]{};
+        {
+            const int them = static_cast<int>(sideToMove) ^ 1;
+            const int off = them * Idx::Black;
+            const uint64_t occ = b.GetOccupancyMap();
+            const uint64_t pawns = b.GetPieceMask(off + Idx::Pawn);
 
-        for (unsigned int i = 0u; i < numLegal; ++i) {
+            uint64_t attacked = them
+                ? (((pawns & ~FileMask(0)) << 7) | ((pawns & ~FileMask(7)) << 9))
+                : (((pawns & ~FileMask(0)) >> 9) | ((pawns & ~FileMask(7)) >> 7));
+            cheaper[Idx::Knight] = cheaper[Idx::Bishop] = attacked;
+
+            for (uint64_t m = b.GetPieceMask(off + Idx::Knight); m; m &= m - 1) attacked |= MoveGen::LUTs::KnightAttacks[MaskToIndex(m)];
+            for (uint64_t m = b.GetPieceMask(off + Idx::Bishop); m; m &= m - 1) attacked |= MoveGen::MagicBitboard::DiagonalAttacks(MaskToIndex(m), occ);
+            cheaper[Idx::Rook] = attacked;
+
+            for (uint64_t m = b.GetPieceMask(off + Idx::Rook); m; m &= m - 1) attacked |= MoveGen::MagicBitboard::OrthogonalAttacks(MaskToIndex(m), occ);
+            cheaper[Idx::Queen] = attacked;
+        }
+
+        for (unsigned int i = first; i < numLegal; ++i) {
             const Move move = legalMoves[i];
-
             if (move == td.ExcludedMove[ply]) continue;
 
             int moveScore = scoreMove(b, move);
-
             const bool isCapture = HasFlag(move.Flag, MoveFlag::Capture);
 
             // tt move first
@@ -1420,11 +1450,16 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
 
                 if (victimValue < PieceValue[static_cast<int>(b.GetPieceAt(move.StartingSquare).Type)]) {
                     // really losing captures go after quiets
-                    moveScore += see(b, move) >= 0 ? SeeSafeCapture : BadCapture;
+                    moveScore += see(b, move, 0) ? SeeSafeCapture : BadCapture;
                 }
             } else if (!IsPromotion(move.Flag)) {
                 const int key = ContinuationKey(b.GetPieceAt(move.StartingSquare), move.TargetSquare);
                 moveScore += contSum(key) / QuietOrderDiv;
+
+                // rescue attacked pieces first, don't walk into cheap attacks
+                const int type = static_cast<int>(b.GetPieceAt(move.StartingSquare).Type);
+                moveScore += ThreatOrderBonus[type] * (static_cast<int>((cheaper[type] >> move.StartingSquare) & 1ull)
+                    - static_cast<int>((cheaper[type] >> move.TargetSquare) & 1ull));
 
                 // quiet killers
                 if (!HasFlag(move.Flag, MoveFlag::Check)) {
@@ -1435,7 +1470,24 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
 
             moves[numMoves++] = ScoredMove(move, moveScore);
         }
+        };
+
+    // the table move usually cuts off on its own, so it goes first and the rest wait
+    bool unscored = false;
+
+    if (ttMove && !excluded) {
+        for (unsigned int i = 0u; i < numLegal; ++i) {
+            if (!(legalMoves[i] == ttMove)) continue;
+
+            std::swap(legalMoves[0], legalMoves[i]);
+            MoveGen::FlagChecks(b, legalMoves, 1u);
+            moves[numMoves++] = ScoredMove(legalMoves[0], Inf);
+            unscored = true;
+            break;
+        }
     }
+
+    if (!unscored) scoreRest(0u);
 
     // mate or stalemate
     if (numMoves == 0u) {
@@ -1459,7 +1511,13 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
     unsigned int quietsSeen = 0u;
 
     // main loop
-    for (unsigned int i = 0u; i < numMoves; ++i) {
+    for (unsigned int i = 0u; i < numMoves || unscored; ++i) {
+        if (unscored && i == 1u) {
+            unscored = false;
+            scoreRest(1u);
+            if (i >= numMoves) break;
+        }
+
         // order lazily, only reached moves
         PickBestMove(moves, numMoves, i);
 
@@ -1503,13 +1561,13 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
             }
 
             // quiets that drop material
-            if (isQuiet && !IsCastle(move.Flag) && depth <= SeeQuietMaxDepth && see(b, move) < -SeeQuietPerDepth * depth) continue;
+            if (isQuiet && !IsCastle(move.Flag) && depth <= SeeQuietMaxDepth && !see(b, move, -SeeQuietPerDepth * depth)) continue;
 
             // low depth: skip moves that lose a lot by SEE
             if (!pvNode && isCapture && depth <= SeePruneMaxDepth) {
                 const int threshold = static_cast<int>(SeePrunePerDepth * depth * (1.f + ease * EaseMarginScale));
 
-                if (see(b, move) < -threshold) continue;
+                if (!see(b, move, -threshold)) continue;
             }
         }
 
@@ -1525,7 +1583,7 @@ int Worker::negamax(const Board& b, int depth, int alpha, int beta, int ply, int
 
         // extensions: safe checks and a singular tt move
         int extension = 0;
-        if (ext < MaxExt && HasFlag(move.Flag, MoveFlag::Check)) extension += see(b, move) >= 0;
+        if (ext < MaxExt && HasFlag(move.Flag, MoveFlag::Check)) extension += see(b, move, 0);
         if (move == ttMove) extension += singularExtension;
         extension = std::min(extension, MaxExtensionPerMove);
 
@@ -1720,8 +1778,6 @@ bool Worker::searchRoot(
     const Board& root, Move* moves, unsigned int numMoves, int depth,
     Move& bestMove, int& bestScore, bool allowPartial
 ) {
-    int rootScores[MaxLegalMoves];
-
     Move rootNodeMove[MaxLegalMoves];
     uint64_t rootNodeCount[MaxLegalMoves];
     const uint64_t nodesAtStart = m_Nodes.load(std::memory_order_relaxed);
@@ -1766,10 +1822,6 @@ bool Worker::searchRoot(
         iterationScore = -Inf;
         bool failedHigh = false;
         unsigned int failedIndex = 0u;
-
-        for (unsigned int i = 0u; i < numMoves; ++i) {
-            rootScores[i] = -Inf;
-        }
 
         for (unsigned int i = 0u; i < numMoves; ++i) {
             const Move move = moves[i];
@@ -1833,8 +1885,6 @@ bool Worker::searchRoot(
                 return false;
             }
 
-            rootScores[i] = score;
-
             if (i > 0u && score > iterationScore && score > alpha) ++m_BestMoveChanges;
 
             if (score > iterationScore) {
@@ -1888,15 +1938,30 @@ bool Worker::searchRoot(
         m_RootEffort = total ? static_cast<float>(mine) / static_cast<float>(total) : 0.f;
     }
 
-    // best move first, then by this iteration's scores
+    // best move first, then by the nodes each move took this iteration.
+    // not by score: a move that failed low only has a rough upper bound, often
+    // from a single pruned node, and sorting it late reduces it more next time
+    const auto nodesFor = [&](Move move) {
+        for (unsigned int k = 0u; k < numMoves && rootNodeMove[k]; ++k) {
+            if (rootNodeMove[k] == move) return rootNodeCount[k];
+        }
+
+        return uint64_t{0};
+        };
+
     unsigned int order[MaxLegalMoves];
-    for (unsigned int i = 0u; i < numMoves; ++i) order[i] = i;
+    uint64_t effort[MaxLegalMoves];
+
+    for (unsigned int i = 0u; i < numMoves; ++i) {
+        order[i] = i;
+        effort[i] = nodesFor(moves[i]);
+    }
 
     std::stable_sort(order, order + numMoves, [&](unsigned int a, unsigned int c) {
         const bool aBest = moves[a] == bestMove;
         const bool cBest = moves[c] == bestMove;
         if (aBest != cBest) return aBest;
-        return rootScores[a] > rootScores[c];
+        return effort[a] > effort[c];
     });
 
     Move sorted[MaxLegalMoves];
@@ -1981,6 +2046,7 @@ int Worker::DeepenUntilCancelled(const Board& root) {
 #pragma region Engine
 
 static constexpr inline const int OnlyMoveMinDepth = 8;
+
 static constexpr inline const int OnlyMoveMargin = 150;
 static constexpr inline const int SacrificeMargin = 50;
 static constexpr inline const int FreeMaterialMargin = 300;
@@ -2011,6 +2077,11 @@ struct Engine::Impl {
     std::atomic<int> LastScore{0};
     std::atomic<uint64_t> LastRoot{0};
     std::atomic<float> LastTimeReduction{1.f};
+
+    // mate announced by the last move, in moves (0 = none), and the position it was for.
+    // each move after it has to get closer, so a won game can't be shuffled away
+    std::atomic<int> MateDue{0};
+    std::atomic<uint64_t> MateRoot{0};
 
     // below: owned by the search holding the mutex
     std::mutex SearchMutex;
@@ -2048,6 +2119,7 @@ struct Engine::Impl {
 
         if (ForgetRequested.exchange(false)) {
             LastRoot = 0;
+            MateDue = 0;
             TT.Clear();
             MainData->PawnTT.Clear();
             MainData->Forget();
@@ -2337,6 +2409,9 @@ SearchResult Engine::Impl::search(
 
         report(1, onlyScore, rootMoves[0]);
 
+        // a forced move on the way to mate still counts toward it
+        if (!ponder && MateDue > 1) --MateDue;
+
         return {onlyMove, replyTo(game, onlyMove, main.GetReply())};
     }
 
@@ -2400,6 +2475,14 @@ SearchResult Engine::Impl::search(
     std::vector<std::pair<Move, int>> extra;
     for (unsigned int k = 1u; k < lines; ++k) extra.emplace_back(rootMoves[k], -Inf);
 
+    // longest mate that may be played without looking further. the same position again
+    // keeps the mate it had, a later one needs a shorter mate
+    const int mateDue = MateDue.load();
+    const int mateAllowed = !mateDue ? MaxDepth : root.GetHash() == MateRoot.load() ? mateDue : mateDue - 1;
+
+    // analysis wants the shortest mate, a move only needs one that makes progress
+    const bool quickMate = !analysis && !infinite && lines == 1u;
+
     // iterative deepening
     for (int depth = firstDepth; depth <= maxDepth && !state.IsCancelled(); ++depth) {
         state.CheckDeadline();
@@ -2433,8 +2516,7 @@ SearchResult Engine::Impl::search(
             if (!(testedMove == bestMove)) onlyGoodMove = false;
 
             // worth testing once the move has settled, and early enough to still save time
-            const int exchange = main.Exchange(root, bestMove);
-            const bool winsMaterial = exchange >= FreeMaterialMargin;
+            const bool winsMaterial = main.Wins(root, bestMove, FreeMaterialMargin);
 
             bool worthIt = !timer.Budget().Clock && !(testedMove == bestMove) && depth >= OnlyMoveMinDepth && stableIterations >= 2 &&
                 std::abs(bestScore) < MateThreshold && !winsMaterial;
@@ -2449,9 +2531,9 @@ SearchResult Engine::Impl::search(
 
             traits.WinsMaterial = winsMaterial;
             traits.LegalMoves = static_cast<int>(numMoves);
-            traits.Recapture = takesBack(bestMove) && exchange >= 0;
+            traits.Recapture = takesBack(bestMove) && main.Wins(root, bestMove, 0);
             traits.OnlyRecapture = traits.Recapture && recaptures == 1;
-            traits.Sacrifice = exchange < -SacrificeMargin;
+            traits.Sacrifice = !main.Wins(root, bestMove, -SacrificeMargin);
             traits.OnlyGoodMove = onlyGoodMove;
 
             // observed while pondering too, so a hit can judge right away
@@ -2462,12 +2544,37 @@ SearchResult Engine::Impl::search(
             if (timer.ShouldStop()) break;
         }
 
+        // already winning by force and closer than before: no need to hunt for a shorter one
+        if (quickMate && bestScore > MateThreshold && *MateDistance(bestScore) <= mateAllowed) break;
+
         // fully searched mate that held can't improve
         if (!infinite && bestScore > MateThreshold && depth >= Inf - bestScore) {
             if (Inf - bestScore <= 1 || bestScore == lastMate) break;
         }
 
         lastMate = bestScore > MateThreshold ? bestScore : 0;
+    }
+
+    if (quickMate && bestScore > -Inf) {
+        const bool mating = bestScore > MateThreshold;
+        const int found = mating ? *MateDistance(bestScore) : 0;
+
+        int due = 0;
+
+        if (mating && found <= mateAllowed) {
+            due = found;
+        } else if (mating || bestScore >= StillWinning) {
+            // a longer mate, or one out of sight for a move, doesn't move the deadline back
+            due = mateDue ? std::max(1, mateDue - 1) : 0;
+        }
+
+        if (ponder) {
+            ponder->m_MateDue = due;
+            ponder->m_MateRoot = root.GetHash();
+        } else {
+            MateDue = due;
+            MateRoot = root.GetHash();
+        }
     }
 
     // the next move notices if the score drops from this
@@ -2631,6 +2738,11 @@ SearchResult Engine::ponder(const Game& game, PonderControl& control, bool timed
     control.waitForHit(stop);
 
     // a ponder only counts once it is hit
+    if (control.m_Hit && control.m_MateDue) {
+        m_Impl->MateDue = *control.m_MateDue;
+        m_Impl->MateRoot = control.m_MateRoot;
+    }
+
     if (control.m_Hit && control.m_Score) {
         m_Impl->LastScore = *control.m_Score;
         m_Impl->LastTimeReduction = control.m_TimeReduction;

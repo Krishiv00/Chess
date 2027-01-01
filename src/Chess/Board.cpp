@@ -87,8 +87,8 @@ static inline void UpdateIncremental(int& mg, int& eg, int& phase, PieceType typ
     // sign 1 adds, -1 removes
     const int s = black ? -sign : sign;
 
-    mg += s * (Tables::Eval::PieceValue[t].mg + Tables::Pst::Mg(t, sq, black));
-    eg += s * (Tables::Eval::PieceValue[t].eg + Tables::Pst::Eg(t, sq, black));
+    mg += s * (Tables::Eval::PieceValue[t].mg() + Tables::Pst::Mg(t, sq, black));
+    eg += s * (Tables::Eval::PieceValue[t].eg() + Tables::Pst::Eg(t, sq, black));
 
     phase += sign * Tables::Eval::PhaseWeight[t];
 }

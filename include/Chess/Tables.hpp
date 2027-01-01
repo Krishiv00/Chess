@@ -9,18 +9,30 @@ namespace Chess::Tables {
 #pragma region Eval Weights
 
     namespace Eval {
+        // middlegame and endgame value packed into one word, so both are added by one instruction:
+        // endgame in the upper half, middlegame in the lower
         struct Score {
-            int mg{0};
-            int eg{0};
+            int64_t packed{0};
 
             constexpr Score() = default;
-            constexpr Score(int m, int e) : mg(m), eg(e) {}
+            constexpr Score(int m, int e) : packed(static_cast<int64_t>(e) * (int64_t{1} << 32) + m) {}
+
+            [[nodiscard]]
+            constexpr int mg() const noexcept {
+                return static_cast<int32_t>(packed);
+            }
+
+            // the middlegame half borrows from the upper one when negative
+            [[nodiscard]]
+            constexpr int eg() const noexcept {
+                return static_cast<int>((packed - mg()) >> 32);
+            }
 
             constexpr Score& operator+=(const Score& o) noexcept {
-                mg += o.mg; eg += o.eg; return *this;
+                packed += o.packed; return *this;
             }
             constexpr Score& operator-=(const Score& o) noexcept {
-                mg -= o.mg; eg -= o.eg; return *this;
+                packed -= o.packed; return *this;
             }
         };
 
@@ -32,162 +44,159 @@ namespace Chess::Tables {
             return a -= b;
         }
 
-        constexpr Score operator*(const Score& a, int k) noexcept {
-            return Score(a.mg * k, a.eg * k);
+        constexpr Score operator*(Score a, int k) noexcept {
+            a.packed *= k;
+            return a;
+        }
+
+        constexpr Score operator/(const Score& a, int k) noexcept {
+            return Score(a.mg() / k, a.eg() / k);
         }
 
         // material (middlegame, endgame), indexed by piece type: pawn, bishop, knight, rook, queen, king
         constexpr inline const Score PieceValue[] = {
-            {103, 105}, {286, 402}, {300, 318}, {439, 678},
-            {961, 1143}, {0, 0}
+            {14, 87}, {156, 387}, {279, 316}, {394, 715},
+            {884, 1005}, {0, 0}
         };
 
         // pawn structure
-        constexpr inline const Score Isolated{-3, -11};
-        constexpr inline const Score IsolatedOpen{-6, -7};
-        constexpr inline const Score Backward{1, -8};
-        constexpr inline const Score BackwardOpen{-16, 0};
-        constexpr inline const Score Doubled{-1, -7};
-        constexpr inline const Score DoubledPassed{6, -23};
-        constexpr inline const Score ConnectedPassers{2, 8};
+        constexpr inline const Score IsolatedOpen{-1, -16};
+        constexpr inline const Score BackwardOpen{-13, -11};
+        constexpr inline const Score Doubled{0, -31};
+        constexpr inline const Score DoubledPassed{-7, -44};
 
         // pawn structure, indexed by how far the pawn has advanced (1 = starting rank)
         constexpr inline const Score Supported[] = {
-            {0, 0}, {0, 0}, {13, 13}, {15, 8},
-            {23, 16}, {27, 56}, {122, 47}, {0, 0}
+            {0, 0}, {0, 0}, {16, 15}, {9, 10},
+            {11, 24}, {35, 61}, {122, 31}, {0, 0}
         };
 
         constexpr inline const Score Phalanx[] = {
-            {0, 0}, {2, 1}, {6, 3}, {8, 9},
-            {14, 24}, {12, 87}, {43, 81}, {0, 0}
+            {0, 0}, {3, 1}, {6, 4}, {7, 10},
+            {11, 31}, {26, 73}, {44, 97}, {0, 0}
         };
 
         constexpr inline const Score Candidate[] = {
-            {0, 0}, {0, 0}, {0, 0}, {3, 13},
-            {-4, 14}, {-32, 29}, {18, 45}, {0, 0}
+            {0, 0}, {0, 0}, {0, 0}, {3, 17},
+            {2, 17}, {-27, 10}, {18, 45}, {0, 0}
         };
 
-        // king pawn shield and open files in front of the king
-        constexpr inline const Score ShieldMissing1{-8, 5};
-        constexpr inline const Score ShieldMissing2{-4, 1};
-        constexpr inline const Score KingFileSemi{-14, 0};
-        constexpr inline const Score KingFileOpen{-19, -6};
+        // pawns on the king's file and the two beside it, by the file's distance from the edge (a/h to d/e)
+        // and the rank of the nearest pawn not behind the king, seen from its side (0 = none)
+        constexpr inline const Score Shelter[4][7] = {
+            {{-12, 19}, {2, -5}, {10, 0}, {14, -4}, {17, -7}, {19, 21}, {5, 9}},
+            {{-17, 9}, {17, 1}, {3, -6}, {2, -8}, {1, -5}, {-2, -7}, {-2, 3}},
+            {{-9, 7}, {14, 6}, {-3, 2}, {-1, -10}, {11, -16}, {-5, 0}, {-6, 11}},
+            {{-12, 4}, {-10, 4}, {-8, 1}, {-6, -6}, {-4, -15}, {-19, -12}, {2, 8}}
+        };
+        // their nearest pawn, free to advance or stopped by ours
+        constexpr inline const Score Storm[4][7] = {
+            {{-8, -6}, {4, 32}, {15, 26}, {1, 16}, {-4, 4}, {0, 3}, {-1, 3}},
+            {{-7, 0}, {-2, -5}, {3, 41}, {-7, 13}, {-12, 5}, {8, 6}, {-1, -1}},
+            {{5, 0}, {5, -4}, {-5, 20}, {1, 11}, {-2, 7}, {2, 7}, {7, -4}},
+            {{-7, 4}, {-7, -19}, {-1, 11}, {-10, 3}, {-16, 2}, {-5, 11}, {-6, -4}}
+        };
+        constexpr inline const Score BlockedStorm[4][7] = {
+            {{0, 0}, {0, 0}, {-10, -13}, {23, -12}, {15, -17}, {6, -2}, {14, -2}},
+            {{0, 0}, {0, 0}, {-8, -27}, {11, -16}, {4, -17}, {7, -14}, {6, 1}},
+            {{0, 0}, {0, 0}, {0, -1}, {-12, -15}, {1, -15}, {0, -10}, {-2, 3}},
+            {{0, 0}, {0, 0}, {-4, 1}, {-8, -10}, {2, -6}, {8, -1}, {-2, -8}}
+        };
 
         // passed pawns: base value by advancement, bonus by file
         constexpr inline const Score PassedBase[] = {
-            {0, 0}, {-7, -2}, {-9, 6}, {-12, 28},
-            {-2, 41}, {-17, 96}, {-26, 242}, {251, 502}
+            {0, 0}, {-2, 10}, {-15, 8}, {-26, 20},
+            {-13, 25}, {-2, 89}, {-40, 237}, {251, 502}
         };
 
         constexpr inline const Score PassedFile[] = {
-            {5, 18}, {4, 15}, {0, 8}, {2, 4},
-            {6, 3}, {14, 8}, {1, 26}, {0, 22}
+            {16, 12}, {20, 14}, {14, 5}, {7, 0},
+            {-5, 6}, {-4, 12}, {-1, 26}, {10, 18}
         };
 
         // passed pawns: blocked / path / king distance / rule of the square
         constexpr inline const int PassedBlockedPct = 77;
         constexpr inline const int PassedBehindPct = 55;
-        constexpr inline const int KingProxOpp = 43;
-        constexpr inline const int KingProxOwn = 7;
-        constexpr inline const int PathFree = 61;
-        constexpr inline const int PathClear = 30;
-        constexpr inline const int PathStop = 7;
-        constexpr inline const int PathDefended = 17;
+        // passed pawns: king distance, free path and unstoppable bonuses
+        constexpr inline const Score KingProxOpp{2, 40};
+        constexpr inline const Score KingProxOwn{-5, 28};
+        constexpr inline const Score PathFree{-113, 94};
+        constexpr inline const Score PathClear{-10, 44};
+        constexpr inline const Score PathDefended{6, 22};
         constexpr inline const int PathDiv = 6;
-        constexpr inline const int UnstoppableEg = 255;
+        constexpr inline const Score Unstoppable{-11, 161};
 
-        // mobility, indexed by the number of safe squares attacked
+        // mobility, indexed by the number of squares attacked that are neither covered by an enemy pawn
+        // nor held by our own king, queen or blocked pawns
         constexpr inline const Score KnightMobility[] = {
-            {6, -49}, {19, 5}, {27, 21}, {31, 30},
-            {36, 36}, {39, 44}, {42, 44}, {44, 44},
-            {50, 39}
+            {-10, -75}, {6, -33}, {17, 14}, {28, 33},
+            {35, 40}, {40, 52}, {45, 58}, {53, 64},
+            {58, 60}
         };
 
         constexpr inline const Score BishopMobility[] = {
-            {31, -47}, {44, -27}, {51, -10}, {57, 0},
-            {58, 7}, {61, 10}, {62, 15}, {59, 17},
-            {59, 19}, {59, 17}, {65, 12}, {43, 26},
-            {0, 47}, {44, 20}
+            {3, -63}, {20, -44}, {31, -22}, {38, -4},
+            {46, 7}, {50, 13}, {53, 20}, {56, 23},
+            {55, 21}, {55, 22}, {55, 24}, {55, 26},
+            {17, 47}, {45, 29}
         };
 
         constexpr inline const Score RookMobility[] = {
-            {-6, -43}, {1, -11}, {5, 8}, {8, 8},
-            {5, 16}, {9, 26}, {9, 32}, {12, 33},
-            {14, 38}, {12, 44}, {15, 47}, {20, 49},
-            {24, 49}, {21, 54}, {38, 49}
+            {-35, -39}, {-23, -41}, {-2, -11}, {5, 5},
+            {6, 17}, {6, 32}, {9, 34}, {11, 39},
+            {13, 44}, {21, 46}, {26, 51}, {26, 58},
+            {29, 60}, {24, 67}, {36, 60}
         };
 
         constexpr inline const Score QueenMobility[] = {
-            {20, -36}, {18, -36}, {21, -80}, {19, -52},
-            {20, -45}, {22, -26}, {19, -7}, {20, 6},
-            {20, 14}, {21, 27}, {21, 38}, {24, 39},
-            {23, 47}, {26, 53}, {24, 59}, {26, 65},
-            {22, 77}, {41, 55}, {30, 71}, {59, 54},
-            {50, 58}, {67, 44}, {46, 48}, {95, 15},
-            {62, 33}, {64, 49}, {40, 52}, {68, 53}
+            {7, -36}, {8, -44}, {4, -72}, {12, -53},
+            {3, -47}, {7, -25}, {13, -15}, {15, -6},
+            {15, 7}, {16, 25}, {18, 22}, {21, 31},
+            {23, 39}, {27, 44}, {31, 45}, {30, 55},
+            {29, 54}, {39, 49}, {29, 60}, {54, 49},
+            {55, 52}, {60, 51}, {60, 57}, {91, 18},
+            {74, 46}, {64, 44}, {46, 55}, {67, 46}
         };
 
         // minor pieces
-        constexpr inline const Score BishopPair{-36, 84};
-        constexpr inline const Score KnightFork{59, 219};
-        constexpr inline const Score KnightOutpost{24, 7};
-        constexpr inline const Score KnightReach{14, 10};
-        constexpr inline const Score BishopOutpost{22, 5};
-        constexpr inline const Score BishopReach{16, -1};
-        constexpr inline const Score MinorBehind{5, 11};
-        constexpr inline const Score KingProtector{-3, 3};
-        constexpr inline const Score BadBishop{-1, -3};
-        constexpr inline const Score LongDiagonal{15, 23};
+        constexpr inline const Score KnightOutpost{15, 13};
+        constexpr inline const Score KnightReach{17, 10};
+        constexpr inline const Score BishopOutpost{28, 7};
+        constexpr inline const Score BishopReach{13, 6};
+        constexpr inline const Score MinorBehind{5, 8};
+        constexpr inline const Score BadBishop{-1, -4};
+        constexpr inline const Score LongDiagonal{22, 24};
 
         // rooks
-        constexpr inline const Score RookOpen{41, -2};
-        constexpr inline const Score RookSemi{16, -3};
-        constexpr inline const Score TrappedRook{-19, 2};
-        constexpr inline const Score RookOnPawn{-2, 5};
-        constexpr inline const Score RookBehindPasser{10, 13};
+        constexpr inline const Score RookOpen{29, 7};
+        constexpr inline const Score RookSemi{19, 3};
+        constexpr inline const Score TrappedRook{-17, 0};
+        constexpr inline const Score RookBehindPasser{7, 12};
 
-        // king safety: attack units per attacking piece / safe check, scaled by the number of attackers
-        constexpr inline const int UnitBishop = -6;
-        constexpr inline const int UnitKnight = 17;
-        constexpr inline const int UnitRook = 4;
-        constexpr inline const int UnitQueen = 0;
-        constexpr inline const int CheckKnight = 184;
-        constexpr inline const int CheckBishop = 56;
-        constexpr inline const int CheckRook = 224;
-        constexpr inline const int CheckQueen = 128;
-        constexpr inline const int AttackerScale[] = {49, 48, 65, 100, 177, 177, 177, 177, 177};
-        constexpr inline const int ZoneHitUnit = 6;
-        constexpr inline const int QueenlessPct = 54;
+        // king safety: attack units per attacking piece, scaled by the number of attackers
+        constexpr inline const int UnitKnight = 21;
+        constexpr inline const int UnitRook = 17;
+        constexpr inline const int AttackerScale[] = {46, 42, 66, 101, 174, 174, 174, 174, 174};
+        constexpr inline const int QueenlessPct = 52;
         constexpr inline const int DangerCap = 425;
-        constexpr inline const int WeakRingUnit = 35;
-        constexpr inline const int KnightDefUnit = -64;
-        constexpr inline const int BishopDefUnit = -40;
-        constexpr inline const Score FlankAttack{4, -2};
+        constexpr inline const int WeakRingUnit = 32;
+        constexpr inline const int KnightDefUnit = -30;
+        constexpr inline const int BishopDefUnit = -23;
+        constexpr inline const Score FlankAttack{3, -3};
 
         // threats
-        constexpr inline const Score PawnAttackMinor{67, 43};
-        constexpr inline const Score PawnAttackRook{105, -6};
-        constexpr inline const Score PawnAttackQueen{66, 15};
-        constexpr inline const Score MinorAttackRook{47, 11};
-        constexpr inline const Score MinorAttackQueen{42, -13};
-        constexpr inline const Score RookAttackQueen{57, 12};
-        constexpr inline const Score WeakPawnByMinor{1, 10};
-        constexpr inline const Score WeakKnightByMinor{13, 34};
-        constexpr inline const Score WeakBishopByMinor{16, 28};
-        constexpr inline const Score WeakPawnByRook{0, 14};
-        constexpr inline const Score WeakMinorByRook{20, 33};
-        constexpr inline const Score WeakRookByRook{13, -15};
-        constexpr inline const Score KingThreat{-9, 31};
-        constexpr inline const Score HangingPiece{10, 17};
-        constexpr inline const Score HangingPawn{7, 22};
+        constexpr inline const Score WeakPawnByMinor{3, 13};
+        constexpr inline const Score WeakPawnByRook{8, 14};
+        constexpr inline const Score WeakMinorByRook{21, 30};
+        constexpr inline const Score KingThreat{32, 13};
+        constexpr inline const Score HangingPawn{-9, 24};
         constexpr inline const Score Restricted{4, 1};
-        constexpr inline const Score PawnPush{16, 11};
-        constexpr inline const Score KnightOnQueen{8, -5};
-        constexpr inline const Score SliderOnQueen{17, -6};
+        constexpr inline const Score PawnPush{15, 15};
+        constexpr inline const Score KnightOnQueen{9, 2};
+        constexpr inline const Score SliderOnQueen{15, 4};
 
-        // material imbalance: per pawn above / below five
-        constexpr inline const Score KnightPerPawn{11, 2};
-        constexpr inline const Score RookPerPawn{12, -6};
+        // knights: per own pawn above / below five
+        constexpr inline const Score KnightPerPawn{54, -1};
 
         // endgame scaling (out of 64) and tempo
         constexpr inline const int ScaleNoPawnsWeakPawns = 4;
@@ -200,20 +209,136 @@ namespace Chess::Tables {
         constexpr inline const int ScaleLastPawnMinors = 13;
 
         // positional extras
-        constexpr inline const Score EnemyRookBehindPasser{-18, -24};
-        constexpr inline const Score RookTrapsRookPawn{12, 60};
-        constexpr inline const Score RookOnSeventh{-6, -8};
-        constexpr inline const Score ConnectedRooks{15, 12};
-        constexpr inline const Score PawnIsland{-9, 8};
-        constexpr inline const Score Space{6, -19};
-        constexpr inline const Score PawnlessFlank{-3, -79};
-        constexpr inline const Score QueenInfiltration{7, -11};
-        constexpr inline const Score BishopPairPawns{6, -2};
-        constexpr inline const Score RookAheadOfPasser[]{{-6, 3}, {20, 12}, {34, 162}};
-        constexpr inline const Score PawnStorm[]{{-67, 21}, {-24, 23}, {3, 0}, {4, -3}, {11, -10}};
-        constexpr inline const Score BlockedStorm[]{{0, 0}, {-10, -33}, {11, -14}, {16, -19}, {18, -16}};
-        constexpr inline const Score BlockedPawnAdvanced[]{{-12, -6}, {-31, -29}};
-        constexpr inline const int Tempo = 29;
+        constexpr inline const Score EnemyRookBehindPasser{-41, -18};
+        constexpr inline const Score ConnectedRooks{13, -10};
+        constexpr inline const Score PawnIsland{-13, 6};
+        constexpr inline const Score Space{3, -14};
+        constexpr inline const Score PawnlessFlank{10, -70};
+        constexpr inline const Score RookAheadOfPasser[]{{1, 4}, {17, 0}, {10, 77}};
+        constexpr inline const Score BlockedPawnAdvanced[]{{-12, -11}, {-38, -19}};
+        constexpr inline const Score Tempo{17, 25};
+
+        // king and pawn geometry, by distance to the nearest pawn
+        constexpr inline const Score KingOwnPawnDist[] = {{-6, -5}, {0, 17}, {-3, 21}, {0, 9}, {-2, -2}, {16, -6}, {0, -13}, {-4, -21}};
+        constexpr inline const Score KingEnemyPawnDist[] = {{6, 5}, {-5, 24}, {13, -1}, {13, 2}, {2, 1}, {-3, -6}, {-15, -8}, {-11, -14}};
+        constexpr inline const Score Lever[] = {{0, 0}, {-7, -13}, {-5, -8}, {-11, 11}, {-2, 7}, {24, 21}, {0, 0}, {0, 0}};
+        constexpr inline const Score PasserOutside[] = {{5, -7}, {13, -3}, {13, -6}, {7, 0}, {2, 5}, {-5, 14}, {-10, 6}, {-3, -20}};
+
+        // pins and x-rays, by pinned piece type
+        constexpr inline const Score Pinned[] = {{9, -11}, {19, 51}, {25, 58}, {59, 29}, {61, 22}};
+        constexpr inline const Score WeakQueen{16, -3};
+
+        // piece activity
+        constexpr inline const Score KingMobility[] = {{-4, -41}, {-6, 0}, {-4, 11}, {1, 14}, {4, 13}, {2, 8}, {-5, 11}, {12, 3}, {-1, -20}};
+        constexpr inline const Score PasserBlocker[] = {{0, 0}, {3, -28}, {-5, -19}, {1, 5}, {8, 15}, {1, 3}};
+
+        // checks available to the attacker, by piece: bishop, knight, rook, queen
+        constexpr inline const Score SafeCheck[] = {{16, 41}, {67, 16}, {66, 13}, {20, 93}};
+        constexpr inline const Score UnsafeCheck[] = {{7, 23}, {5, 2}, {15, -2}, {-5, 19}};
+
+        // weaknesses that only hurt later
+        constexpr inline const Score CampHole{-4, -7};
+        constexpr inline const Score LoosePiece{-4, -6};
+        constexpr inline const Score KnightPerRam{-5, 10};
+
+        // king safety seen ahead of the attack
+        constexpr inline const Score KingColorHole{-8, 0};
+        constexpr inline const Score KingDefenders[] = {{-16, 6}, {-4, 2}, {5, -2}, {16, -7}};
+
+        // pawns by ranks advanced (rows) and files away from their own king
+        constexpr inline const Score PawnOwnKing[] = {
+            {0, 0}, {0, 0}, {0, 0}, {0, 0}, {0, 0}, {0, 0}, {0, 0}, {0, 0},
+            {29, -11}, {10, -3}, {3, -4}, {4, -6}, {-20, 4}, {-31, 2}, {-26, -2}, {-13, -16},
+            {28, 2}, {5, 10}, {6, 1}, {-1, 1}, {-10, 2}, {-29, 3}, {-26, 1}, {-7, -12},
+            {11, 20}, {1, 20}, {5, 5}, {4, 2}, {-6, 0}, {-9, -1}, {-9, -9}, {3, -19},
+            {6, 27}, {-4, 27}, {4, 2}, {9, -1}, {1, -3}, {0, -7}, {2, -9}, {-5, -11},
+            {-4, 20}, {-4, 25}, {-10, 6}, {-2, -4}, {-3, -7}, {11, -16}, {11, -5}, {11, 7},
+            {7, -5}, {-50, 17}, {-4, -4}, {-6, -23}, {-19, -17}, {9, -26}, {18, -18}, {14, 16},
+            {0, 0}, {0, 0}, {0, 0}, {0, 0}, {0, 0}, {0, 0}, {0, 0}, {0, 0}
+        };
+        // same, files away from the enemy king
+        constexpr inline const Score PawnEnemyKing[] = {
+            {0, 0}, {0, 0}, {0, 0}, {0, 0}, {0, 0}, {0, 0}, {0, 0}, {0, 0},
+            {-19, 2}, {-4, -1}, {-4, -3}, {-5, -4}, {-1, -7}, {3, -9}, {1, -8}, {-13, -6},
+            {-20, 11}, {-7, 9}, {-4, -1}, {-4, -1}, {-1, -4}, {6, -3}, {4, -1}, {-11, 0},
+            {-16, 5}, {1, 3}, {3, -1}, {1, 2}, {7, 1}, {11, -1}, {0, 4}, {-7, 5},
+            {-2, -3}, {16, -3}, {10, -5}, {9, -3}, {10, -2}, {-6, 10}, {-8, 16}, {-14, 18},
+            {5, 9}, {17, 7}, {17, -10}, {17, -20}, {-2, 10}, {-6, 23}, {-16, 11}, {-22, -4},
+            {-25, -8}, {-1, -15}, {10, -28}, {-9, 15}, {-13, 24}, {11, 20}, {6, -35}, {-13, -31},
+            {0, 0}, {0, 0}, {0, 0}, {0, 0}, {0, 0}, {0, 0}, {0, 0}, {0, 0}
+        };
+        // bishop, knight, rook, queen (rows) by distance to their own king
+        constexpr inline const Score PieceOwnKing[] = {
+            {0, 0}, {-16, 1}, {-20, 2}, {-16, -4}, {-18, -1}, {-23, 0}, {-19, -2}, {-19, -12},
+            {0, 0}, {2, 4}, {6, 5}, {1, 0}, {-6, 4}, {-3, -3}, {-6, -4}, {-16, -5},
+            {0, 0}, {-7, 1}, {-1, 7}, {3, 4}, {-2, 6}, {-12, 10}, {-14, 9}, {-12, 0},
+            {0, 0}, {3, -32}, {-6, -26}, {-14, -19}, {-16, -18}, {-15, -17}, {-11, -16}, {-18, -11}
+        };
+        // same, distance to the enemy king
+        constexpr inline const Score PieceEnemyKing[] = {
+            {0, 0}, {-2, -7}, {-12, -3}, {-27, 1}, {-25, 1}, {-22, 0}, {-22, 2}, {-21, -8},
+            {0, 0}, {39, -16}, {12, -4}, {-1, 12}, {-9, 9}, {-15, 7}, {-20, 0}, {-29, -9},
+            {0, 0}, {17, -1}, {7, -4}, {-6, 2}, {-8, 4}, {-15, 9}, {-17, 12}, {-25, 16},
+            {0, 0}, {0, 0}, {8, -7}, {-6, -16}, {-15, -17}, {-18, -25}, {-23, -35}, {-22, -38}
+        };
+        // passed pawns by ranks advanced (rows) and own king distance
+        constexpr inline const Score PasserOwnKing[] = {
+            {0, 0}, {0, 0}, {0, 0}, {0, 0}, {0, 0}, {0, 0}, {0, 0}, {0, 0},
+            {0, 0}, {18, -10}, {-1, 3}, {-24, 9}, {-19, 5}, {-5, -2}, {10, -15}, {4, 4},
+            {0, 0}, {14, 11}, {1, 3}, {-2, 3}, {5, -8}, {-3, -2}, {14, -12}, {-6, 11},
+            {0, 0}, {42, 16}, {12, 7}, {-6, 0}, {-4, 1}, {-2, -9}, {7, 4}, {-16, 17},
+            {0, 0}, {26, 9}, {1, 5}, {7, -6}, {-9, 5}, {5, 2}, {-8, 19}, {10, 13},
+            {0, 0}, {7, -10}, {6, -22}, {0, -26}, {-10, -12}, {-32, 12}, {6, 16}, {9, 13},
+            {0, 0}, {-39, -9}, {-14, -22}, {4, -50}, {13, -26}, {-4, 3}, {-5, 29}, {14, 16},
+            {0, 0}, {0, 0}, {0, 0}, {0, 0}, {0, 0}, {0, 0}, {0, 0}, {0, 0}
+        };
+        // same, enemy king distance
+        constexpr inline const Score PasserEnemyKing[] = {
+            {0, 0}, {0, 0}, {0, 0}, {0, 0}, {0, 0}, {0, 0}, {0, 0}, {0, 0},
+            {0, 0}, {1, 7}, {9, 3}, {-3, -2}, {-9, -5}, {-6, -13}, {1, -15}, {-10, 19},
+            {0, 0}, {4, 6}, {-10, 1}, {-2, 1}, {-6, -3}, {-1, -12}, {13, -5}, {23, 17},
+            {0, 0}, {-11, 13}, {-13, 5}, {9, -4}, {9, -5}, {5, 1}, {33, 1}, {1, 24},
+            {0, 0}, {0, 33}, {5, 6}, {2, 11}, {7, 12}, {9, -3}, {11, -6}, {-2, -5},
+            {0, 0}, {-21, 19}, {16, -17}, {-11, 38}, {8, 18}, {-9, -21}, {2, -26}, {-3, -42},
+            {0, 0}, {0, -26}, {7, -1}, {3, 37}, {-25, 9}, {-9, -30}, {5, -17}, {-13, -31},
+            {0, 0}, {0, 0}, {0, 0}, {0, 0}, {0, 0}, {0, 0}, {0, 0}, {0, 0}
+        };
+        // attacker (pawn, minor, rook, queen) x victim x (loose, defended)
+        constexpr inline const Score ThreatOn[] = {
+            {7, -20}, {-5, 2}, {51, 48}, {54, 59}, {55, 19}, {60, 45}, {54, 9}, {54, 33},
+            {50, 9}, {56, 15}, {15, -7}, {-3, 2}, {33, 20}, {38, 31}, {34, 27}, {20, 48},
+            {53, 8}, {54, 37}, {45, 17}, {39, 38}, {1, 5}, {-11, 4}, {-8, 22}, {7, 2},
+            {1, 6}, {6, -7}, {-16, 1}, {4, -5}, {56, 0}, {29, 52}, {29, -40}, {3, -2},
+            {24, -1}, {4, -3}, {31, -20}, {2, 9}, {15, -7}, {-3, 3}, {2, 11}, {-2, -11}
+        };
+
+        // material imbalance
+        // products of piece counts, so a trade is judged by what it leaves on the board.
+        // own x own, then own x theirs, lower triangle in piece type order
+        constexpr inline const Score ImbalanceOwn[] = {{5, 4}, {30, 9}, {0, 36}, {-16, 6}, {5, -9}, {17, -13}, {34, 13}, {-41, 10}, {2, 3}, {-20, -25}, {53, 26}, {-63, -36}, {1, -36}, {-82, -145}, {-158, -190}};
+        constexpr inline const Score ImbalanceTheirs[] = {{25, 1}, {22, 1}, {-25, 32}, {28, 1}, {-15, 6}, {5, -25}, {27, 44}, {38, 108}, {40, 55}, {-22, 167}};
+
+        // how winnable the position is, added in favour of the side ahead in the endgame
+        constexpr inline const Score WinnableBase{-18, -64};
+        constexpr inline const Score WinnablePawns{-4, 4};
+        constexpr inline const Score WinnableBothFlanks{75, 26};
+        constexpr inline const Score WinnablePawnEnding{0, 65};
+
+        // share of the endgame score the stronger side keeps (out of 64), by the kind of
+        // ending and how many pawns it has left (0, 1, 2, 3+)
+        constexpr inline const int EndgameScale[7][4] = {
+            {64, 64, 64, 64},
+            {14, 64, 70, 74},
+            {64, 59, 46, 66},
+            {25, 70, 72, 69},
+            {64, 64, 64, 64},
+            {14, 70, 79, 75},
+            {28, 56, 70, 69}
+        };
+
+        // a king and pawn ending known to be won: base plus a little per rank the pawn has made
+        constexpr inline const int KpkWin = 700;
+        constexpr inline const int KpkWinPerRank = 40;
 
         // how much a piece counts towards the game phase, indexed by piece type
         constexpr inline const int PhaseWeight[6] = {0, 1, 1, 2, 4, 0};
@@ -230,134 +355,134 @@ namespace Chess::Tables {
             // pawn, middlegame
             {
                 -48, -48, -48, -48, -48, -48, -48, -48,
-                7, 35, 21, 83, 31, 127, -58, -68,
-                -30, -42, -15, -23, 1, 13, -9, -46,
-                -63, -67, -57, -58, -52, -51, -63, -64,
-                -83, -85, -70, -64, -61, -60, -75, -77,
-                -89, -87, -75, -82, -69, -65, -56, -69,
-                -84, -71, -74, -72, -77, -46, -42, -67,
+                7, 23, 27, 76, 31, 118, -52, -59,
+                -33, -38, -21, -16, -1, 14, -13, -42,
+                -66, -69, -72, -59, -45, -45, -53, -63,
+                -84, -84, -72, -67, -55, -60, -72, -79,
+                -85, -75, -83, -77, -79, -69, -59, -74,
+                -71, -68, -71, -75, -81, -59, -52, -64,
                 -48, -48, -48, -48, -48, -48, -48, -48
             },
             // bishop, middlegame
             {
-                -31, -8, -72, -84, -84, -72, -8, -31,
-                -36, -30, 3, -25, -25, 3, -30, -36,
-                25, 26, 22, 26, 26, 22, 26, 25,
-                21, 38, 32, 33, 33, 32, 38, 21,
-                23, 24, 24, 41, 41, 24, 24, 23,
-                15, 19, 17, 15, 15, 17, 19, 15,
-                13, 21, 24, 11, 11, 24, 21, 13,
-                -11, 8, -1, 3, 3, -1, 8, -11
+                -27, -13, -69, -80, -79, -65, -8, -30,
+                -24, -27, 6, -29, -18, 1, -36, -36,
+                13, 23, 9, 27, 17, 26, 25, 18,
+                9, 19, 30, 37, 34, 36, 26, 14,
+                8, 31, 25, 40, 38, 30, 25, 34,
+                14, 40, 3, 16, 18, 2, 16, 23,
+                35, 10, 23, 2, 12, 18, 12, 14,
+                6, 18, 3, -4, 11, -12, 8, -2
             },
             // knight, middlegame
             {
-                -141, -125, -102, -59, -59, -102, -125, -141,
-                -53, -42, -5, -20, -20, -5, -42, -53,
-                -23, 25, 20, 13, 13, 20, 25, -23,
-                4, 15, 9, 19, 19, 9, 15, 4,
-                -3, 10, 19, 13, 13, 19, 10, -3,
-                -25, 0, -1, -3, -3, -1, 0, -25,
-                -21, -14, -9, -5, -5, -9, -14, -21,
-                -50, -24, -34, -22, -22, -34, -24, -50
+                -144, -122, -99, -56, -54, -103, -123, -140,
+                -44, -41, 2, -10, -22, -6, -40, -54,
+                -17, 18, 20, 13, 10, 21, 11, -18,
+                6, 7, 8, 23, 5, 20, 11, 21,
+                0, 14, 3, 3, 2, 12, 18, -2,
+                -14, -14, -11, -15, -11, -16, -9, -28,
+                -22, -10, -1, -15, -14, -12, -2, -21,
+                -49, -15, -26, -18, -8, -24, -20, -50
             },
             // rook, middlegame
             {
-                -52, -24, -65, -21, -14, -37, -32, -42,
-                -27, -13, -20, -12, -4, 0, -42, -21,
-                -52, -39, -44, -50, -55, -44, 14, -46,
-                -61, -39, -40, -41, -35, -24, -38, -54,
-                -72, -51, -57, -49, -43, -46, -21, -61,
-                -59, -48, -42, -40, -38, -26, -29, -50,
-                -63, -40, -53, -38, -28, -25, -30, -75,
-                -57, -50, -49, -38, -37, -36, -57, -38
+                -49, -23, -62, -23, -23, -37, -30, -43,
+                -30, -25, -11, -13, -9, -1, -50, -25,
+                -47, -39, -28, -22, -39, -39, 11, -40,
+                -52, -40, -45, -36, -44, -29, -36, -56,
+                -71, -51, -53, -54, -49, -43, -23, -65,
+                -64, -40, -54, -52, -38, -34, -30, -39,
+                -66, -49, -49, -46, -42, -33, -32, -68,
+                -48, -47, -48, -47, -37, -40, -45, -31
             },
             // queen, middlegame
             {
-                -38, -41, -14, -14, -14, -14, -41, -38,
-                -44, -59, -37, -90, -90, -37, -59, -44,
-                -23, -22, -17, -38, -38, -17, -22, -23,
-                -54, -44, -52, -55, -55, -52, -44, -54,
-                -40, -38, -34, -46, -46, -34, -38, -40,
-                -46, -26, -37, -34, -34, -37, -26, -46,
-                -43, -34, -27, -23, -23, -27, -34, -43,
-                -42, -41, -38, -32, -32, -38, -41, -42
+                -50, -45, -23, -23, -18, -18, -41, -29,
+                -49, -70, -52, -88, -98, -44, -56, -34,
+                -26, -24, -21, -46, -43, -12, -22, -27,
+                -48, -44, -48, -59, -56, -49, -46, -30,
+                -34, -37, -43, -54, -46, -36, -23, -30,
+                -36, -27, -39, -40, -42, -36, -29, -31,
+                -44, -30, -28, -28, -30, -33, -23, -27,
+                -27, -37, -41, -36, -32, -41, -48, -35
             },
             // king, middlegame
             {
-                149, 116, 139, 90, 57, 86, 118, 145,
-                53, 10, 9, 7, -22, 9, -1, -54,
-                -11, -9, 37, -27, 3, 31, 49, -44,
-                2, 5, 22, -6, -8, -2, 11, -42,
-                -37, 14, 10, -15, -36, 0, 5, -61,
-                5, 34, 28, 11, -1, 14, 39, -7,
-                33, 60, 30, -6, 7, 35, 71, 52,
-                13, 86, 49, -7, 38, 26, 77, 53
+                146, 114, 135, 90, 57, 82, 118, 140,
+                53, 12, 10, 9, -20, 11, 3, -53,
+                -10, -6, 38, -25, 6, 18, 46, -44,
+                2, 8, 20, -7, -9, -4, 6, -43,
+                -35, 16, 10, -14, -39, 1, 4, -61,
+                13, 38, 27, 10, -2, 14, 37, -2,
+                46, 60, 30, -16, -2, 34, 81, 61,
+                42, 86, 47, -21, 14, 19, 76, 63
             },
             // pawn, endgame
             {
                 -93, -93, -93, -93, -93, -93, -93, -93,
-                23, 29, 42, 15, 61, -2, 68, 68,
-                68, 66, 56, 48, 43, 37, 50, 63,
-                32, 24, 20, 19, 19, 17, 23, 27,
-                23, 21, 7, 11, 10, 4, 9, 7,
-                8, 9, 6, 15, 12, 7, -5, -6,
-                21, 9, 25, 22, 38, 15, 1, -4,
+                14, 23, 46, 29, 64, -2, 69, 48,
+                68, 51, 50, 61, 42, 48, 54, 60,
+                35, 27, 27, 13, 16, 14, 22, 29,
+                27, 25, 8, 4, -1, 9, 14, 9,
+                18, 9, 8, 1, 6, 4, 1, 2,
+                33, 14, 15, 5, 24, 6, 2, 20,
                 -93, -93, -93, -93, -93, -93, -93, -93
             },
             // bishop, endgame
             {
-                -12, 22, 35, 49, 49, 35, 22, -12,
-                28, 17, 37, 48, 48, 37, 17, 28,
-                21, 28, 12, 37, 37, 12, 28, 21,
-                24, 23, 36, 49, 49, 36, 23, 24,
-                12, 26, 37, 36, 36, 37, 26, 12,
-                13, 27, 11, 39, 39, 11, 27, 13,
-                -2, -10, 17, 27, 27, 17, -10, -2,
-                -9, 13, 22, 25, 25, 22, 13, -9
+                -3, 26, 43, 49, 49, 41, 24, -7,
+                30, 9, 44, 46, 49, 38, 15, 25,
+                23, 35, 5, 36, 43, 17, 27, 27,
+                23, 28, 37, 35, 43, 34, 36, 23,
+                11, 26, 35, 37, 33, 31, 20, 10,
+                20, 19, 18, 31, 38, 4, 22, 10,
+                5, -10, 14, 33, 20, 15, -17, 2,
+                -9, 13, 19, 23, 22, 26, 12, -12
             },
             // knight, endgame
             {
-                6, 40, 61, 60, 60, 61, 40, 6,
-                30, 64, 54, 80, 80, 54, 64, 30,
-                33, 50, 71, 81, 81, 71, 50, 33,
-                49, 63, 84, 90, 90, 84, 63, 49,
-                51, 64, 73, 82, 82, 73, 64, 51,
-                45, 48, 56, 76, 76, 56, 48, 45,
-                24, 43, 50, 58, 58, 50, 43, 24,
-                29, 30, 45, 56, 56, 45, 30, 29
+                10, 43, 71, 65, 68, 55, 43, 7,
+                46, 71, 49, 83, 73, 54, 64, 31,
+                37, 54, 66, 78, 66, 61, 45, 41,
+                64, 64, 76, 82, 82, 74, 64, 49,
+                57, 56, 74, 77, 85, 61, 67, 52,
+                38, 46, 50, 65, 65, 51, 39, 45,
+                33, 53, 47, 56, 59, 58, 47, 40,
+                32, 38, 47, 57, 55, 48, 34, 28
             },
             // rook, endgame
             {
-                38, 29, 51, 38, 44, 38, 31, 35,
-                38, 35, 39, 35, 30, 45, 55, 38,
-                34, 35, 34, 33, 34, 29, 14, 24,
-                37, 25, 42, 29, 34, 38, 32, 36,
-                37, 36, 40, 31, 30, 32, 26, 24,
-                18, 20, 14, 12, 13, 5, 9, 0,
-                12, 5, 18, 12, 3, 5, -2, 9,
-                10, 14, 18, 7, 6, 6, 12, -13
+                37, 36, 51, 43, 44, 43, 36, 31,
+                33, 30, 37, 37, 24, 37, 43, 33,
+                36, 35, 36, 33, 38, 34, 20, 30,
+                40, 34, 46, 41, 43, 42, 32, 39,
+                42, 33, 39, 32, 38, 37, 28, 30,
+                15, 12, 16, 16, 12, 8, 13, 2,
+                10, 1, 8, 5, 9, -1, -8, 10,
+                6, 7, 9, 5, -3, 5, 9, -15
             },
             // queen, endgame
             {
-                33, 57, 50, 58, 58, 50, 57, 33,
-                30, 54, 70, 134, 134, 70, 54, 30,
-                29, 38, 37, 96, 96, 37, 38, 29,
-                58, 79, 72, 89, 89, 72, 79, 58,
-                32, 50, 58, 72, 72, 58, 50, 32,
-                31, 7, 42, 34, 34, 42, 7, 31,
-                1, -12, 4, 2, 2, 4, -12, 1,
-                -21, -20, -2, 1, 1, -2, -20, -21
+                30, 52, 40, 49, 50, 46, 56, 41,
+                34, 56, 59, 120, 126, 63, 56, 33,
+                31, 42, 38, 90, 91, 43, 44, 33,
+                61, 71, 72, 88, 87, 71, 82, 62,
+                27, 49, 57, 77, 74, 55, 48, 40,
+                29, 2, 33, 35, 38, 48, 9, 32,
+                -2, -9, -3, 9, 9, 7, -10, 1,
+                -23, -15, 2, 4, -2, -7, -20, -19
             },
             // king, endgame
             {
-                -117, -38, -19, -34, -22, 31, -25, -76,
-                -15, 29, 48, 55, 65, 61, 18, 15,
-                21, 45, 48, 71, 60, 80, 62, 23,
-                6, 43, 49, 63, 56, 60, 42, 13,
-                -3, 14, 42, 54, 52, 36, 15, 3,
-                -24, 1, 23, 36, 30, 20, 3, -8,
-                -45, -25, 5, 15, 10, -4, -25, -39,
-                -85, -62, -28, -13, -39, -25, -54, -77
+                -124, -37, -23, -29, -13, 20, -21, -83,
+                -16, 28, 54, 58, 64, 68, 29, 17,
+                23, 47, 51, 82, 70, 52, 53, 28,
+                11, 38, 49, 58, 54, 53, 31, 13,
+                -4, 18, 32, 38, 40, 28, 13, 8,
+                -10, 4, 19, 27, 19, 17, 3, -6,
+                -39, -17, -1, 9, 7, -7, -27, -34,
+                -61, -52, -24, -17, -34, -24, -49, -60
             }
         };
 
@@ -388,16 +513,10 @@ namespace Chess::Tables {
         constexpr inline const int CancelScore = 2000000;
         constexpr inline const int NoEval = 1 << 30;
 
-        // values used by SEE and move ordering, the eval's material averaged over the phases,
-        // indexed by piece type: pawn, bishop, knight, rook, queen, king
-        constexpr inline const int PieceValue[] = {
-            (Eval::PieceValue[0].mg + Eval::PieceValue[0].eg) / 2,
-            (Eval::PieceValue[1].mg + Eval::PieceValue[1].eg) / 2,
-            (Eval::PieceValue[2].mg + Eval::PieceValue[2].eg) / 2,
-            (Eval::PieceValue[3].mg + Eval::PieceValue[3].eg) / 2,
-            (Eval::PieceValue[4].mg + Eval::PieceValue[4].eg) / 2,
-            0
-        };
+        // values used by SEE and move ordering, indexed by piece type: pawn, bishop, knight,
+        // rook, queen, king. kept apart from the eval's material, which only makes sense
+        // together with its square tables and imbalance terms
+        constexpr inline const int PieceValue[] = {104, 344, 309, 558, 1052, 0};
         constexpr inline const int SeeKingValue = 20000;
 
     #pragma region Draws
@@ -416,82 +535,88 @@ namespace Chess::Tables {
     #pragma region Pruning
 
         // loosens pruning when root side is losing
-        constexpr inline const float EaseMarginScale = 1.f;
-        constexpr inline const float EaseLmpScale = 2.f;
+        constexpr inline const float EaseMarginScale = 1.03f;
+        constexpr inline const float EaseLmpScale = 2.39f;
         constexpr inline const int DesperationStart = 200;
         constexpr inline const int DesperationRange = 400;
 
         constexpr inline const int RfpMaxDepth = 4;
-        constexpr inline const int RfpMargin = 82;
-        constexpr inline const int RfpImprovingBonus = 47;
+        constexpr inline const int RfpMargin = 84;
+        constexpr inline const int RfpImprovingBonus = 41;
 
         constexpr inline const int NullMinDepth = 3;
-        constexpr inline const float NullMaxEndgameWeight = 0.566f;
         constexpr inline const int NullBaseReduction = 3;
         constexpr inline const int NullDepthDiv = 4;
-        constexpr inline const int NullEvalDiv = 69;
+        constexpr inline const int NullEvalDiv = 53;
         constexpr inline const int NullEvalMaxBonus = 1;
 
         constexpr inline const int ProbcutMinDepth = 5;
-        constexpr inline const int ProbcutMargin = 157;
+        constexpr inline const int ProbcutMargin = 167;
         constexpr inline const int ProbcutDepthReduction = 4;
 
-        constexpr inline const int IirMinDepth = 4;
+        constexpr inline const int IirMinDepth = 5;
 
         constexpr inline const int LmpMaxDepth = 4;
-        constexpr inline const int LmpTable[] = {0, 9, 15, 28, 38};
+        constexpr inline const int LmpTable[] = {0, 6, 11, 20, 27};
 
-        constexpr inline const int FutilityMaxDepth = 4;
-        constexpr inline const int FutilityBase = 48;
-        constexpr inline const int FutilityPerDepth = 61;
+        constexpr inline const int FutilityMaxDepth = 5;
+        constexpr inline const int FutilityBase = 42;
+        constexpr inline const int FutilityPerDepth = 63;
 
         constexpr inline const int SeePruneMaxDepth = 5;
         constexpr inline const int SeePrunePerDepth = 87;
         constexpr inline const int SeeQuietMaxDepth = 6;
-        constexpr inline const int SeeQuietPerDepth = 33;
+        constexpr inline const int SeeQuietPerDepth = 40;
 
         constexpr inline const int HistoryPruneMaxDepth = 4;
-        constexpr inline const int HistoryPrunePerDepth = 4087;
+        constexpr inline const int HistoryPrunePerDepth = 4444;
         constexpr inline const int RazorMaxDepth = 3;
-        constexpr inline const int RazorPerDepth = 338;
+        constexpr inline const int RazorPerDepth = 380;
 
     #pragma region Extensions
 
         constexpr inline const int SingularMinDepth = 5;
         constexpr inline const int SingularTTDepthMargin = 3;
         constexpr inline const int SingularBetaPerDepth = 1;
-        constexpr inline const int SingularDoubleMargin = 27;
+        constexpr inline const int SingularDoubleMargin = 31;
         constexpr inline const int MaxExtensionPerMove = 2;
 
         // a shorter mate is searched for without reductions only this close to it
         constexpr inline const int MateHuntMaxPly = 6;
+
+        // below this a mate seen earlier is taken to be gone, not just out of sight
+        constexpr inline const int StillWinning = 600;
 
     #pragma region Reductions
 
         constexpr inline const int LmrMinDepth = 3;
         constexpr inline const int LmrMinMoveIndex = 1;
         // reduction = base + ln(depth) * ln(move number) / divisor
-        constexpr inline const float LmrBase = 0.395f;
-        constexpr inline const float LmrDivisor = 1.374f;
+        constexpr inline const float LmrBase = 0.379f;
+        constexpr inline const float LmrDivisor = 1.423f;
         // quiet root moves from this index get a reduced depth
         constexpr inline const unsigned int RootLmrMinMoveIndex = 4;
-        constexpr inline const int LmrHistoryDiv = 9100;
+        constexpr inline const int LmrHistoryDiv = 9453;
         constexpr inline const int LmrHistoryClamp = 2;
-        constexpr inline const int LmrDeeperMargin = 63;
+        constexpr inline const int LmrDeeperMargin = 67;
         constexpr inline const int LmrShallowerMargin = 15;
 
     #pragma region History
 
         constexpr inline const int HistoryBonusMult = 7;
         constexpr inline const int HistoryBonusMax = 1627;
-        constexpr inline const int KillerBonus[] = {5209, 3900};
+        constexpr inline const int KillerBonus[] = {2605, 1950};
+        // divides the summed correction history into centipawns
+        constexpr inline const int CorrectionDivisor = 873;
 
     #pragma region Move Ordering
 
         constexpr inline const int PromotionMult = 40;
         constexpr inline const int UnderPromotion = -30000;
         constexpr inline const int BadCapture = -20000;
-        constexpr inline const int QuietOrderDiv = 8;
+        constexpr inline const int QuietOrderDiv = 7;
+        // by piece type: pawn, bishop, knight, rook, queen, king
+        constexpr inline const int ThreatOrderBonus[] = {0, 3780, 3780, 5040, 7560, 0};
         constexpr inline const int WinningCapture = 20000;
         constexpr inline const int EqualCapture = 14000;
         constexpr inline const int LosingCapture = 6000;
@@ -501,7 +626,7 @@ namespace Chess::Tables {
 
     #pragma region Quiescence
 
-        constexpr inline const int DeltaMargin = 224;
+        constexpr inline const int DeltaMargin = 288;
 
     #pragma region Root
 

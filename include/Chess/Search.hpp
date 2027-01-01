@@ -62,6 +62,8 @@ namespace Chess {
         // what the search learned, only its own thread touches these
         std::optional<int> m_Score;
         float m_TimeReduction{1.f};
+        std::optional<int> m_MateDue;
+        uint64_t m_MateRoot{0};
 
         void hit(std::optional<TimeBudget> budget) noexcept;
         void waitForHit(std::stop_token stop);

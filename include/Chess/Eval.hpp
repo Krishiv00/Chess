@@ -18,6 +18,8 @@ namespace Chess::Eval {
             uint64_t Passed[2]{0, 0}; // per color
             int16_t Mg{0};
             int16_t Eg{0};
+            // central squares free for each color, counts only while the other side has a queen
+            uint8_t Space[2]{0, 0};
         };
 
     private:

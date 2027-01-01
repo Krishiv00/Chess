@@ -390,6 +390,8 @@ bool MoveGen::CanCaptureEnPassant(const Board& board) noexcept {
 #pragma region Generation
 
 struct CheckDetector {
+    // piece mask offset of the side giving check
+    int MyOff;
     int KingSq;
     uint64_t KingMask;
     // squares where our pawn gives direct check
@@ -406,6 +408,7 @@ static CheckDetector BuildCheckDetector(const Board& b, bool attackerIsBlack, in
 
     // built once per node, so flagging checks is cheap
     CheckDetector cd;
+    cd.MyOff = myOff;
     cd.KingSq = enemyKingSq;
     cd.KingMask = IndexToMask(enemyKingSq);
 
@@ -475,9 +478,8 @@ struct Gen {
 };
 
 [[nodiscard]]
-static bool MoveGivesCheck(const Gen& g, Move move) {
-    const Board& b = g.B;
-    const CheckDetector& cd = g.Cd;
+static bool MoveGivesCheck(const Board& b, const CheckDetector& cd, uint64_t occ, Move move) {
+    const int myOff = cd.MyOff;
 
     // direct or discovered check, without making the move
     const uint64_t fromMask = IndexToMask(move.StartingSquare);
@@ -499,7 +501,7 @@ static bool MoveGivesCheck(const Gen& g, Move move) {
     if ((landingType == PieceType::Pawn || landingType == PieceType::Knight) && !isDC) return false;
 
     // new occupancy, shared by slider check and dc check
-    uint64_t newOcc = (g.Occ & ~fromMask) | toMask;
+    uint64_t newOcc = (occ & ~fromMask) | toMask;
 
     if (isEnPassant) newOcc &= ~IndexToMask(EnPassantVictim(move));
 
@@ -520,8 +522,8 @@ static bool MoveGivesCheck(const Gen& g, Move move) {
 
     // discovered check, only dc candidates pay for it
     if (isDC) {
-        const uint64_t myBQ = (b.GetPieceMask(g.MyOff + Idx::Bishop) | b.GetPieceMask(g.MyOff + Idx::Queen)) & ~fromMask;
-        const uint64_t myRQ = (b.GetPieceMask(g.MyOff + Idx::Rook) | b.GetPieceMask(g.MyOff + Idx::Queen)) & ~fromMask;
+        const uint64_t myBQ = (b.GetPieceMask(myOff + Idx::Bishop) | b.GetPieceMask(myOff + Idx::Queen)) & ~fromMask;
+        const uint64_t myRQ = (b.GetPieceMask(myOff + Idx::Rook) | b.GetPieceMask(myOff + Idx::Queen)) & ~fromMask;
 
         if (MagicBitboard::DiagonalAttacks(cd.KingSq, newOcc) & myBQ) return true;
         if (MagicBitboard::OrthogonalAttacks(cd.KingSq, newOcc) & myRQ) return true;
@@ -534,7 +536,7 @@ template <bool CapturesOnly>
 static inline void Push(Gen& g, Move move) {
     // qsearch captures never read the check flag
     if constexpr (!CapturesOnly) {
-        if (g.FlagChecks && MoveGivesCheck(g, move)) move.Flag = AddFlag(move.Flag, MoveFlag::Check);
+        if (g.FlagChecks && MoveGivesCheck(g.B, g.Cd, g.Occ, move)) move.Flag = AddFlag(move.Flag, MoveFlag::Check);
     }
 
     g.Out[g.Count++] = move;
@@ -767,6 +769,25 @@ void MoveGen::Legal(const Board& board, Move* out, unsigned int& count) {
 
 void MoveGen::Legal(const Board& board, uint64_t checkMask, Move* out, unsigned int& count) {
     Generate<false>(board, board.GetSideToMove(), checkMask, -1, out, count);
+}
+
+void MoveGen::LegalUnflagged(const Board& board, uint64_t checkMask, Move* out, unsigned int& count) {
+    Generate<false>(board, board.GetSideToMove(), checkMask, -1, out, count, false);
+}
+
+void MoveGen::FlagChecks(const Board& board, Move* moves, unsigned int count) {
+    if (!count) return;
+
+    const PieceColor side = board.GetSideToMove();
+    const uint64_t friendly = board.GetOccupancyMap(side);
+    const uint64_t occ = friendly | board.GetOccupancyMap(InvertColor(side));
+    const bool isBlack = side == PieceColor::Black;
+    const int enemyKing = MaskToIndex(board.GetPieceMask((isBlack ? 0 : Idx::Black) + Idx::King));
+    const CheckDetector cd = BuildCheckDetector(board, isBlack, enemyKing, occ, friendly);
+
+    for (unsigned int i = 0u; i < count; ++i) {
+        if (MoveGivesCheck(board, cd, occ, moves[i])) moves[i].Flag = AddFlag(moves[i].Flag, MoveFlag::Check);
+    }
 }
 
 void MoveGen::Captures(const Board& board, Move* out, unsigned int& count) {
